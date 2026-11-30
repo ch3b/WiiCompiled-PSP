@@ -1,5 +1,8 @@
 #include "memory.h"
 #include "hle/hollywood_gpio.h"
+#if defined(MKW_PSP_BOOT_SAMPLER)
+#include "guest_abi/psp_boot_trace_points.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -37,13 +40,29 @@ const MemoryInline::SparseWritablePageTable*
     MemoryInline::g_sparseWritablePageTables[MemoryInline::kPageCount]{};
 uint8_t MemoryInline::g_deferredReadCoveredPages[MemoryInline::kPageCount]{};
 #if defined(MKW_PSP_BOOT_SAMPLER)
-extern "C" void PspTraceBootEpilogue(const char* phase, uint32_t address, uint32_t value) noexcept
+extern "C" void PspTraceBootEpilogue(PspBootTracePoint phase, uint32_t address, uint32_t value) noexcept
 {
+    constexpr const char* names[] = {
+        "802436C4 virtual return", "802436C4 read r0", "802436C4 read r0 done",
+        "802436C4 read r31", "802436C4 read r31 done", "802436C4 read r30",
+        "802436C4 read r30 done", "802436C4 read r29", "802436C4 read r29 done",
+        "802436C4 native return", "ProcessMeter child dispatch", "ProcessMeter child returned",
+        "ProcessMeter GPR restore starts", "ProcessMeter restore pair +0",
+        "ProcessMeter restore pair +8", "ProcessMeter restore pair +16",
+        "ProcessMeter restore pair +24", "ProcessMeter restore pair +32",
+        "ProcessMeter restore pair +40", "ProcessMeter restore pair +48",
+        "ProcessMeter saved LR read", "ProcessMeter saved LR read done",
+        "ProcessMeter native return", "caller ProcessMeter dispatch",
+        "caller ProcessMeter returned", "caller next virtual call",
+    };
+    static_assert(std::size(names) == static_cast<uint32_t>(PspBootTracePoint::Count));
+    const auto index = static_cast<uint32_t>(phase);
     static unsigned records = 0;
-    if (records++ >= 64) return;
+    if (index >= std::size(names) || records >= 192) return;
+    ++records;
     if (auto* log = std::fopen("wiicompiled-boot.log", "a")) {
-        std::fprintf(log, "startup 802436C4 %s address=%08lx value=%08lx\n",
-                     phase, static_cast<unsigned long>(address), static_cast<unsigned long>(value));
+        std::fprintf(log, "startup %s address=%08lx value=%08lx\n",
+                     names[index], static_cast<unsigned long>(address), static_cast<unsigned long>(value));
         std::fclose(log);
     }
 }

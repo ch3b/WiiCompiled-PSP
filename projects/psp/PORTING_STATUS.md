@@ -845,3 +845,36 @@ instruction bytes, restoring the existing following boundary. These
 sizes were checked in the layout output. The EBOOT linked at
 `build-psp/race-resident-fit-split125/package`; its replay is queued
 after the depth probe and the exact hardware diagnostic smoke run.
+
+### Hardware epilogue trace result
+
+The installed EBOOT hash matches the detailed package. The physical log
+records the virtual call returning, then all four saved-register reads
+completing. Saved guest LR is `0x80238a78` and guest SP is restored to
+`0x803990f8`. The last line is the inner native-return checkpoint.
+The Allegrex compiler tail-calls that logger after restoring its native
+frame, so this line does not prove that ProcessMeter resumed. No
+ProcessMeter restore lines, allocation failure or game framebuffer
+copy followed it. Next isolate native return to the banked caller and
+its first post-call instruction. Local log:
+`build-psp/psp-split156-hardware-epilogue/physical-latest.log`.
+
+### Complete startup return-chain trace installed
+
+Added 26 bounded checkpoints across the inner return, ProcessMeter
+constructor and startup caller. The trace distinguishes child dispatch,
+child return, each GPR restore pair, saved LR read and native return,
+then the caller resuming or reaching its next virtual dispatch. It
+retains the boot sampler, heap/stack, bank failure and first GX/scanout
+checkpoints. Checkpoint names live in resident code so banked calls
+do not need local string relocations.
+
+Recompiled the three affected shards, linked the split-bank package,
+verified all installed files and archived the prior triplet and boot
+log. Installed EBOOT SHA-256:
+`c5439d92ff6f2b98a23bf6b6e8b123dcd307b0ccf5b8b2645f0072247301da58`.
+Staged copy: `build-psp/psp-startup-complete-log/UPDATE`.
+The ProcessMeter residency variation remains a separate candidate.
+The depth probe at race frame 615 affected 55 draws and changed depth
+coverage from 266 to 161 samples, while color remained at 35. Its
+post-fade screenshot still shows a dark course and broken intro text.
