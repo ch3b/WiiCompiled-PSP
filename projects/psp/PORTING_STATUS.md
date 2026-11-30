@@ -639,3 +639,26 @@ control, the candidate EBOOT is 8,272 bytes larger and the bank file is
 28,248 bytes larger. The full-render PPSSPP comparison is running under
 `build-psp/fast-single-widen`. The next race build waits for that
 benchmark so no compiler load affects its timings.
+
+### Scalar widening result and checked read groups
+
+Program-wide fast widening reduced linked `__extendsfdf2` call relocation
+sites from 25,053 to 3,112. Full-render frames 90–120 measured 2.401 FPS
+control and 2.411 candidate, with 4,785 native draws per interval and
+zero bank loads. The earlier 30–45 window was 3.700 versus 3.687 FPS.
+Reported kernel free memory dropped from 786,432 to 557,056 bytes, and
+the largest free block from 524,288 to 294,912 bytes. Leave it opt-in.
+The small timing differences do not justify the memory result.
+
+The next opt-in translation build, `MKW_PSP_RESOLVE_READ_RANGES=1`,
+allows the existing resolver to reuse a published readable bias for
+read-only groups within one page. Missing or deferred mappings, page
+crossings, wrapped and empty ranges, and all writes use the previous
+paths. The current local shards have 5,043 read-only range sites.
+Host checks of the resolver logic and a PSP assembly probe passed.
+The full rebuild and matched menu replay are under
+`build-psp/resolve-read-ranges`.
+
+On the separate race track, the linked bank-156 split was verified:
+55,912 / 55,396 / 57,324 / 57,148 / 3,356 instruction bytes. Its
+EBOOT is running the course replay with the original memory budget.

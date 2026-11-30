@@ -51,6 +51,7 @@ if [ "${MKW_PSP_AX_CURSOR_NORMALIZE:-0}" = 1 ]; then
 fi
 export MKW_PSP_STREAM_CURSOR_SHARD MKW_PSP_AX_CURSOR_SHARD
 export MKW_PSP_FAST_SINGLE_WIDEN="${MKW_PSP_FAST_SINGLE_WIDEN:-0}"
+export MKW_PSP_RESOLVE_READ_RANGES="${MKW_PSP_RESOLVE_READ_RANGES:-0}"
 printf '%s\n' "$@" | xargs -P 6 -I '{}' sh -c '
     set -eu
     name=${1##*/}
@@ -80,7 +81,9 @@ printf '%s\n' "$@" | xargs -P 6 -I '{}' sh -c '
     # Switch jump tables land in read-only sections that are not banked with
     # their translated function. Use branches so banked code never jumps
     # through an unresident table.
-    psp-g++ -std=c++20 -DMKW_PSP_RUNTIME $MKW_PSP_TRANSLATED_TRACE_FLAG $widen_flag "-$MKW_PSP_OPT" -fno-jump-tables \
+    range_flag=
+    if [ "$MKW_PSP_RESOLVE_READ_RANGES" = 1 ]; then range_flag=-DMKW_PSP_RESOLVE_READ_RANGES; fi
+    psp-g++ -std=c++20 -DMKW_PSP_RUNTIME $MKW_PSP_TRANSLATED_TRACE_FLAG $widen_flag $range_flag "-$MKW_PSP_OPT" -fno-jump-tables \
         -ffunction-sections -fdata-sections -Iruntime/include -Igenerated -I. -I"${1%/*}" \
         -c "$source" -o "$object.tmp" 2>"$object.log"
     mv "$object.tmp" "$object"

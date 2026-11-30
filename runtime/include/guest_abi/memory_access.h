@@ -224,11 +224,21 @@ MKW_MEMORY_FORCE_INLINE bool TryGetWritablePointerFast(
 // Two checks stay inline: a wrapped guest address can't survive 64-bit `host + rangeOffset`, and an MMIO write's value isn't recoverable from a
 // fault record, so a write touching that window must resolve null and fall back to Memory::Write*. Checking both range endpoints is a complete
 // proof since length <= kPageSize (1 MiB) can't straddle the 32 MiB MMIO window.
-MKW_MEMORY_FORCE_INLINE uint8_t* ResolveRangeHost(uint32_t base, int32_t minOffset, uint32_t length,
+static MKW_MEMORY_FORCE_INLINE uint8_t* ResolveRangeHost(uint32_t base, int32_t minOffset, uint32_t length,
                                                  bool needsRead, bool needsWrite) {
     (void)needsRead;
     const uint32_t guestStart = base + static_cast<uint32_t>(minOffset);
     if (length == 0 || length > kPageSize || guestStart > UINT32_MAX - (length - 1)) return nullptr;
+#if defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_RESOLVE_READ_RANGES)
+    // A published readable bias proves the whole page is direct and has
+    // no pending deferred reads. Hoist that check for read-only groups
+    // inside one page. Stores keep their existing per-access guard policy.
+    if (needsRead && !needsWrite && length <= kPageSize - (guestStart & kPageMask)) {
+        const uintptr_t encodedBias = g_fullReadablePageBias[guestStart >> kPageShift];
+        if (encodedBias != 0)
+            return reinterpret_cast<uint8_t*>((encodedBias - 1u) + guestStart);
+    }
+#endif
     if (GuestFlat::RequiresCheckedAccess()) {
         // A host page can cover multiple independently-special Wii pages.
         // Returning null keeps resolved accesses on the checked Memory::*
