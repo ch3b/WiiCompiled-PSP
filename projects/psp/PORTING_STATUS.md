@@ -484,3 +484,20 @@ cannot distinguish a depth pass from a black color pass. The main
 display copy is already sparse before scanout. The queued instrumented
 run will identify whether scanout preserves those samples and how the
 texture copy regions differ.
+
+The control reached frame 630 and exited at its intended checkpoint.
+Frame 630 still has 35 nonblack EFB samples and 266 depth samples with
+no full-screen fade quad, reproducing frame 615 after another 15 race
+updates. The combined scanout and bank-access replay is now running.
+
+### GX alpha comparison CPU experiment
+
+The fallback for dual GX alpha comparisons evaluated both predicates for
+all 256 byte values. The candidate evaluates the same predicate across
+at most five constant intervals split at the two references and their
+successors. The existing PSP compare selection and unsupported cases
+keep their prior behavior. Host comparison against the original loop
+matched all four output fields over 1,764,864 combinations, including
+all comparison operators and reference extremes. Matched PSP builds
+are staged under `build-psp/alpha-compare-check` as they finish linking.
+Measure frames 90–120 after the race replay before attributing any FPS gain.

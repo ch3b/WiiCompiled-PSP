@@ -362,8 +362,14 @@ extern "C" void GXSetAlphaCompare(GXCompare c0, u8 r0, GXAlphaOp op, GXCompare c
     }
     constexpr unsigned levels = 256;
     unsigned count = 0, first = levels, last = 0, rejected = 0;
-    for (unsigned value = 0; value < levels; ++value) {
-        const bool a = AlphaMatches(c0, value, r0), b = AlphaMatches(c1, value, r1);
+    // Each comparison can change truth value only at its reference or the
+    // next value. Evaluate the combined predicate once per constant interval.
+    std::array<unsigned, 4> edges{r0, unsigned(r0) + 1, r1, unsigned(r1) + 1};
+    std::sort(edges.begin(), edges.end());
+    unsigned begin = 0;
+    const auto accumulate = [&](unsigned end) {
+        if (begin == end) return;
+        const bool a = AlphaMatches(c0, begin, r0), b = AlphaMatches(c1, begin, r1);
         bool pass = false;
         switch (op) {
         case GX_AOP_AND: pass = a && b; break;
@@ -373,13 +379,16 @@ extern "C" void GXSetAlphaCompare(GXCompare c0, u8 r0, GXAlphaOp op, GXCompare c
         default: break;
         }
         if (pass) {
-            ++count;
-            first = std::min(first, value);
-            last = value;
+            count += end - begin;
+            first = std::min(first, begin);
+            last = end - 1;
         } else {
-            rejected = value;
+            rejected = end - 1;
         }
-    }
+        begin = end;
+    };
+    for (const auto edge : edges) accumulate(edge);
+    accumulate(levels);
     raster.alphaCompare = GX_ALWAYS;
     raster.alphaReference = 0;
     if (!count) raster.alphaCompare = GX_NEVER;
