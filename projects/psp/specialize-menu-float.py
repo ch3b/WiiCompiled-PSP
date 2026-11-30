@@ -6,7 +6,9 @@ import re
 from pathlib import Path
 
 
-def transform(source, profile=False, resolve_fields=False, optimize_o2=False):
+def transform(source, profile=False, resolve_fields=False, optimize_o2=False,
+              profile_child_targets=False, profile_dirty_states=False,
+              direct_self_recursion=False):
     if optimize_o2:
         for address in ("80078EF0", "800791F0", "8007A970", "8007A990"):
             decl = f'extern "C" void func_{address}(CpuContext* MKW_RESTRICT ctx)\n{{'
@@ -62,7 +64,7 @@ def transform(source, profile=False, resolve_fields=False, optimize_o2=False):
             pane_body = pane_body.replace(reload, reload + f"\n    if (r{register} != {base}) {pointer} = nullptr;")
         return before + start + pane_body + tail + after
 
-    if profile:
+    if profile or profile_child_targets or profile_dirty_states or direct_self_recursion:
         replace(
             'void func_80078EF0(CpuContext* MKW_RESTRICT ctx)\n{',
             'void func_80078EF0(CpuContext* MKW_RESTRICT ctx)\n{\n    PaneTiming paneTiming;',
@@ -71,12 +73,53 @@ def transform(source, profile=False, resolve_fields=False, optimize_o2=False):
         dispatch = body.index("    InvokeIndirectCpu(ctr, ctx);", label)
         if dispatch > body.index("loc_800791A8:\n", label):
             raise ValueError("missing indirect child call in Pane::CalculateMtx")
+        if profile_dirty_states:
+            replace(
+                "    r0 = (r6 & 1);",
+                "    r0 = (r6 & 1);\n"
+                "    if (r0 != 0) RecordPaneDirtyState(0);",
+            )
+            parent_flag = "    r0 = MemoryInline::FlatRead8((r4 + 80));"
+            parent_pos = body.index(parent_flag, body.index("loc_80078F20:"))
+            body = (body[:parent_pos]
+                    + body[parent_pos:].replace(
+                        parent_flag,
+                        parent_flag + "\n    RecordPaneDirtyState((r0 & 16) != 0 ? 1 : 2);",
+                        1))
+        # Dirty-state instrumentation above changes the body length; recompute
+        # the insertion point so child timing stays on the call boundary.
+        dispatch = body.index("    InvokeIndirectCpu(ctr, ctx);", body.index("loc_8007918C:\n"))
+        target_profile = profile_child_targets
+        target_capture = "    const uint32_t childTarget = ctr;\n" if target_profile else ""
+        target_record = (
+            "    RecordPaneChildTarget(childTarget, sceKernelGetSystemTimeWide() - childStart);\n"
+            if target_profile else ""
+        )
+        dispatch_call = "    InvokeIndirectCpu(ctr, ctx);\n"
+        if direct_self_recursion:
+            if not target_profile:
+                target_capture = "    const uint32_t childTarget = ctr;\n"
+            dispatch_call = (
+                "    if (childTarget == 0x80078EF0u) {\n"
+                "        InvokeDirectCpu<0x80078EF0u>(ctx);\n"
+                "    } else {\n"
+                "        InvokeIndirectCpu(ctr, ctx);\n"
+                "    }\n"
+            )
         body = (body[:dispatch]
+                + target_capture
                 + "    const uint64_t childStart = sceKernelGetSystemTimeWide();\n"
-                + "    InvokeIndirectCpu(ctr, ctx);\n"
-                + "    paneTiming.childMicros += sceKernelGetSystemTimeWide() - childStart;\n"
+                + dispatch_call
+                + "    const uint64_t childElapsed = sceKernelGetSystemTimeWide() - childStart;\n"
+                + "    paneTiming.childMicros += childElapsed;\n"
+                + target_record
                 + body[dispatch + len("    InvokeIndirectCpu(ctr, ctx);\n"):])
-        return before + PANE_PROFILER + start + body + after
+        profiler = PANE_PROFILER
+        if target_profile:
+            profiler += PANE_CHILD_TARGET_PROFILER
+        if profile_dirty_states:
+            profiler += PANE_DIRTY_STATE_PROFILER
+        return before + profiler + start + body + after
 
     replace(
         """    f3.d = MemoryInline::FlatReadFloat32((r1 + 8));
@@ -161,13 +204,76 @@ struct PaneTiming {
 """
 
 
+PANE_CHILD_TARGET_PROFILER = """
+namespace {
+struct PaneChildTargetStat { uint32_t target, calls; uint64_t micros; };
+void __attribute__((noinline)) RecordPaneChildTarget(uint32_t target, uint64_t elapsed) {
+    static PaneChildTargetStat stats[64]{};
+    static uint32_t total = 0;
+    uint32_t slot = (target >> 2) & 63u;
+    for (uint32_t probes = 0; probes < 64; ++probes, slot = (slot + 1) & 63u) {
+        PaneChildTargetStat& stat = stats[slot];
+        if (stat.target != 0 && stat.target != target)
+            continue;
+        stat.target = target;
+        ++stat.calls;
+        stat.micros += elapsed;
+        if (++total % 4096 == 0) {
+            std::fputs("[psp pane target] window begin\\n", stderr);
+            for (PaneChildTargetStat& item : stats) {
+                if (item.target == 0)
+                    continue;
+                char line[128];
+                std::snprintf(line, sizeof(line),
+                              "[psp pane target] target=%08x calls=%u micros=%llu\\n",
+                              item.target, item.calls,
+                              static_cast<unsigned long long>(item.micros));
+                std::fputs(line, stderr);
+                item = {};
+            }
+            std::fputs("[psp pane target] window end\\n", stderr);
+        }
+        return;
+    }
+}
+}
+"""
+
+
+PANE_DIRTY_STATE_PROFILER = """
+namespace {
+void __attribute__((noinline)) RecordPaneDirtyState(uint32_t state) {
+    static uint32_t calls = 0, dirty = 0, skipped = 0, recalculated = 0;
+    ++calls;
+    if (state == 0) ++dirty;
+    else if (state == 1) ++skipped;
+    else ++recalculated;
+    if (calls == 4096) {
+        std::fprintf(stderr,
+                     "[psp pane state] calls=%u dirty=%u clean_skip=%u recalculate=%u\\n",
+                     calls, dirty, skipped, recalculated);
+        calls = dirty = skipped = recalculated = 0;
+    }
+}
+}
+"""
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--profile", action="store_true", help="Measure pane work and child calls")
     mode.add_argument("--resolve-fields", action="store_true", help="Reuse read-only mappings for pane and draw fields")
     mode.add_argument("--optimize-o2", action="store_true", help="Compile selected layout routines at -O2")
+    mode.add_argument("--profile-child-targets", action="store_true",
+                      help="Measure indirect child targets in Pane::CalculateMtx")
+    mode.add_argument("--profile-dirty-states", action="store_true",
+                      help="Count Pane::CalculateMtx clean and recalculated paths")
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--direct-self-recursion", action="store_true",
+                        help="Use guarded direct dispatch for recursive Pane::CalculateMtx calls")
     args = parser.parse_args()
-    args.output.write_text(transform(args.source.read_text(), args.profile, args.resolve_fields, args.optimize_o2))
+    args.output.write_text(transform(args.source.read_text(), args.profile, args.resolve_fields,
+                                     args.optimize_o2, args.profile_child_targets,
+                                     args.profile_dirty_states, args.direct_self_recursion))

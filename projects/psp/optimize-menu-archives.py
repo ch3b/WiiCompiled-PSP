@@ -139,7 +139,7 @@ def hide_picture_panes(data, names):
     return bytes(result)
 
 
-def simplify_license_animation(data, is_glint_loop):
+def simplify_animation(data, is_glint_loop=False):
     if data[:8] != b"RLAN\xfe\xff\x00\x0a":
         return data
     offset, count = struct.unpack_from(">HH", data, 12)
@@ -329,10 +329,16 @@ def compact_u8(archive, archive_name, grand_prix_only):
         if (grand_prix_only and archive_name == "MenuSingle" and
                 path.endswith("/model_set_p.brlyt")):
             payload = hide_picture_panes(payload, (b"model_set_p",))
-        if grand_prix_only and license_card and path.endswith((
+        simplify_license = grand_prix_only and license_card and path.endswith((
                 "_loop.brlan", "_free_to_select.brlan", "_select_to_free.brlan",
-                "_text_light_01_ok.brlan", "_text_light_02_select.brlan")):
-            payload = simplify_license_animation(payload, path.endswith("_loop.brlan"))
+                "_text_light_01_ok.brlan", "_text_light_02_select.brlan"))
+        static_menu_background = (grand_prix_only and archive_name == "MenuSingle" and
+                                  path.endswith("/bg/anim/bg_Loop.brlan"))
+        if simplify_license or static_menu_background:
+            before = payload
+            payload = simplify_animation(payload, simplify_license and path.endswith("_loop.brlan"))
+            if static_menu_background and payload != before:
+                print(f"Static menu background animation: {path}")
         if grand_prix_only and archive_name == "Font" and path.endswith("/kart_kanji_font.brfnt"):
             payload = compact_pal_font(payload)
         if grand_prix_only and "/pad_recognize/timg/" in path:

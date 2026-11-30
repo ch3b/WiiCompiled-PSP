@@ -6,7 +6,7 @@ This directory contains the experimental PSP port work for WiiCompiled. It is an
 
 Last verified on November 30, 2026:
 
-- PPSSPP reaches the original 50cc, character, vehicle, drift, and cup selection screens. Matched full-render menu windows measured 1.24–3.69 FPS. The target is 15 newly presented frames per second.
+- PPSSPP reaches the original 50cc, character, vehicle, drift, and cup selection screens. Recent matched QA windows spent about 3.54 seconds drawing 15 presentations (roughly 3.3 wall FPS); the target is 15 newly presented frames per second and the short-term goal is 5.
 - Automated QA loads Luigi Circuit, enters the race scene and runs kart physics, collision, and AI controller updates through game counter 652. A dark course and broken intro text still prevent visual confirmation of the grid and manual driving.
 - The packager reclassifies an orphan all-zero PRX relocation section and preserves real relocation records. The revised EBOOT boots in PPSSPP. The physical PSP previously reported `80020001` and later powered off during startup. The current hardware build awaits verification.
 - Audio is deferred. Visual/menu cuts are limited to nonessential effects and previews; original selection and race logic must remain intact.
@@ -30,11 +30,11 @@ The executable, resident map, and bank image are a matched set: `EBOOT.PBP`, `St
 | Review area | Result and remaining work |
 |---|---|
 | Single precision, memory reads, compiler | Five float sites in `Pane::CalculateMtx` passed arithmetic checks and the automated cup route. Matched timing changed by less than 1%. Grouped field reads and targeted `-O2` also gave no meaningful gain. Broader type inference and faster guest-memory access are candidates once profiling identifies a larger exclusive cost. |
-| Scene and GPU | Opt-in `qa-batch-gx` cut waits from 4,800 to 240 per 15 frames at the same 4,785 native submissions. The matched window improved from 2.398 to 2.474 FPS. Timing the dynamic draw call isolated `RendererMenu::Draw`. One slow window took 10.19 s for scene draw, 0.49 s for native submission and 0.66 s for geometry processing. The timers overlap. Profile the two `Section::Draw` passes and `Page::Draw` to identify the next native replacement. |
+| Scene and GPU | Opt-in `qa-batch-gx` cut waits from 4,800 to 240 per 15 frames at the same 4,785 native submissions. The matched window improved from 2.398 to 2.474 FPS. Recent profiling ruled out menu depth sorting (7 ms over 704 calls) and generic recursive dispatch (<1% change). The pane matrix routine recursively calls itself for all sampled child panes; the next PSP-native target is this traversal/calculation, while preserving translated fallback. Flattening menu animations did not improve the measured window. |
 | Code banks and memory | Compact relocation records reduce the bank image from 42.3 to 34.1 MB with unchanged cache limits. All 189 banks produced identical relocated instructions at two test addresses. Race relocation time fell from 34.8 to 19.1 seconds over a matched 15-presentation transition, with about 12,500 bank loads in each run. Instruction reads still took about 32 seconds. Reduce repeated loads within the current memory budget and measure heap and stack headroom before adopting fixed overlays. |
 | Race and hardware | Fixed a failed allocation that zeroed archive links and restored shared HUD resources required by Grand Prix. A PSP stream guard lets the race pass the old frame-611 stall. The source-level AX candidate normalizes a physical byte address before computing its DSP sample index. The GX copy fix restricts clears to the source rectangle. Early race frames retain more depth with that fix and still show a dark course. Manual controls and physical PSP startup remain unverified. |
 
-The next FPS comparison should use default clock, full rendering, and one PPSSPP instance. Compare the same presented-frame windows and manually verify selection, highlight, accept, and Back. The fast-menu marker is for reaching the race sooner during diagnosis. Use the race color and depth trace to determine whether geometry disappears before framebuffer copy or at scanout.
+The next FPS comparison should use default clock, full rendering, and one PPSSPP instance. Compare the same presented-frame windows and manually verify selection, highlight, accept, and Back. The fast-menu marker is for reaching the race sooner during diagnosis. Use the race color and depth trace to determine whether geometry disappears before framebuffer copy or at scanout. `projects/psp/PORTING_STATUS.md` records the latest pane timings and the evidence for the native matrix traversal target.
 
 ## Local assets and build outputs
 
@@ -46,7 +46,7 @@ The PSP scripts use PSPDEV/PSPSDK (`psp-g++`, `psp-config`, `psp-ld`, and relate
 2. `projects/psp/build-translated-shards.sh` compiles generated translation shards for the PSP.
 3. `projects/psp/build-code-banks.sh` lays out and packages translated code banks, then links the resident EBOOT.
 
-Environment variables in the scripts select optimization mode, layout, output, memory budget, trace flags, and resident-symbol lists. `MKW_PSP_COMPACT_BANK_RELOCS=1` selects the compact bank format. `MKW_PSP_STREAM_CURSOR_GUARD=1` applies the stream diagnostic and `MKW_PSP_AX_CURSOR_NORMALIZE=1` enables the separate source correction in the PAL build. Use separate output directories for experiments. Keep QA macros and markers such as `qa-auto-confirm`, `qa-race-trace`, `qa-race-gx`, and `qa-batch-gx` in diagnostic packages.
+Environment variables in the scripts select optimization mode, layout, output, memory budget, trace flags, and resident-symbol lists. `MKW_PSP_COMPACT_BANK_RELOCS=1` selects the compact bank format. `MKW_PSP_STREAM_CURSOR_GUARD=1` applies the stream diagnostic and `MKW_PSP_AX_CURSOR_NORMALIZE=1` enables the separate source correction in the PAL build. Use separate output directories for experiments. Keep QA macros and markers such as `qa-auto-confirm`, `qa-race-trace`, `qa-race-gx`, and `qa-batch-gx` in diagnostic packages. `stage-qa-build.py --menu-single` creates a one-archive `DATA-PSP` override for menu asset comparisons.
 
 ## Regression and sharing rules
 

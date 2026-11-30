@@ -6,7 +6,7 @@ import shutil
 from pathlib import Path
 
 
-def stage(template, build, destination, fast_menu, race_hud):
+def stage(template, build, destination, fast_menu, race_hud, menu_single):
     assets = ("DATA", "StaticR.linked.rel", "main.dol", "dsp_coef.bin", "wii_bootstrap")
     required = ("EBOOT.PBP", "StaticR.map", "StaticR.banks")
     for name in required:
@@ -17,6 +17,8 @@ def stage(template, build, destination, fast_menu, race_hud):
             raise ValueError(f"missing template entry {template / name}")
     if race_hud and not race_hud.is_file():
         raise ValueError(f"missing replacement Race.szs {race_hud}")
+    if menu_single and not menu_single.is_file():
+        raise ValueError(f"missing replacement MenuSingle.szs {menu_single}")
 
     destination.mkdir(parents=True)
     for name in assets:
@@ -32,20 +34,36 @@ def stage(template, build, destination, fast_menu, race_hud):
 
     source_data = template / "DATA-PSP"
     target_data = destination / "DATA-PSP"
-    if not race_hud:
+    replacements = {}
+    if race_hud:
+        race_path = Path("files/Scene/UI/Race.szs")
+        if (source_data / race_path).is_dir():
+            race_path /= "Race.szs"
+        replacements[race_path] = race_hud
+    if menu_single:
+        replacements[Path("files/Scene/UI/MenuSingle.szs")] = menu_single
+    if not replacements:
         target_data.symlink_to(source_data)
         return
 
-    # Only the directories leading to Race.szs need real directory entries.
-    # Every sibling is linked directly to the input package.
-    for branch in ("files", "Scene", "UI", "Race.szs"):
-        target_data.mkdir()
-        for sibling in source_data.iterdir():
-            if sibling.name != branch:
-                (target_data / sibling.name).symlink_to(sibling)
-        source_data /= branch
-        target_data /= branch
-    shutil.copy2(race_hud, target_data)
+    def overlay_dir(source, target, entries):
+        target.mkdir()
+        children = {}
+        direct = set()
+        for relative, replacement in entries.items():
+            head = relative.parts[0]
+            if len(relative.parts) == 1:
+                direct.add(head)
+                shutil.copy2(replacement, target / head)
+            else:
+                children.setdefault(head, {})[Path(*relative.parts[1:])] = replacement
+        for sibling in source.iterdir() if source.is_dir() else ():
+            if sibling.name not in children and sibling.name not in direct:
+                (target / sibling.name).symlink_to(sibling)
+        for name, nested in children.items():
+            overlay_dir(source / name, target / name, nested)
+
+    overlay_dir(source_data, target_data, replacements)
 
 
 def main():
@@ -55,9 +73,10 @@ def main():
     parser.add_argument("destination", type=Path, help="new package directory")
     parser.add_argument("--fast-menu", action="store_true", help="skip menu draws in a race diagnostic")
     parser.add_argument("--race-hud", type=Path, help="replacement expanded Race.szs")
+    parser.add_argument("--menu-single", type=Path, help="replacement Grand Prix menu archive")
     args = parser.parse_args()
     stage(args.template.resolve(), args.build.resolve(), args.destination.resolve(),
-          args.fast_menu, args.race_hud)
+          args.fast_menu, args.race_hud, args.menu_single)
 
 
 if __name__ == "__main__":
