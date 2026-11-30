@@ -795,3 +795,31 @@ records how many draws were affected. Built with the same split bank
 layout at `build-psp/race-depth-probe`. Its replay waits behind the
 trace-guided residency candidate. The marker is absent from the
 installed hardware build.
+
+The extended physical trace verified a successful initial black
+scanout and vblank. No game framebuffer copy was recorded. The last
+timed sample reported 73,984 free kernel bytes, a 58,368-byte largest
+block, and 172,708 bytes of boot-thread stack headroom. The final
+call to guest `0x80008E80` completed its bank lease release. Its
+guest LR `0x802436C4` identifies the four stack reads and return in
+`func_802435DC`, nested under the ProcessMeter startup path. This
+is a more precise checkpoint than the earlier constructor restore
+hypothesis. There is no recorded bank failure or explicit fatal.
+Local log: `build-psp/psp-split156-hardware-full-trace/physical-latest.log`.
+
+### Exact startup return instrumentation
+
+The next hardware diagnostic brackets the indirect virtual return in
+`func_802435DC`, each of the four saved stack reads at `0x802436C4`,
+and the final native return. The PSP-only logger caps this path at
+64 records. `probe-boot-epilogue.py` validates the original shard
+patterns before inserting the checkpoints. Recompiled that shard
+against the previous AX layout inputs and rebuilt the split-bank
+package. The bank packaging script now uses the explicitly selected
+startup service directory in both link stages.
+
+The linked PRX contains the intended checkpoint strings. The matched
+boot triplet is staged at `build-psp/psp-split156-hardware-epilogue/UPDATE`.
+A standalone PPSSPP startup check is queued after the current race
+trials and will look for both the native return and first GX present.
+The card still holds the earlier diagnostics build.

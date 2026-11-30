@@ -36,6 +36,19 @@ uintptr_t MemoryInline::g_fullWritablePageBias[MemoryInline::kPageCount]{};
 const MemoryInline::SparseWritablePageTable*
     MemoryInline::g_sparseWritablePageTables[MemoryInline::kPageCount]{};
 uint8_t MemoryInline::g_deferredReadCoveredPages[MemoryInline::kPageCount]{};
+#if defined(MKW_PSP_BOOT_SAMPLER)
+extern "C" void PspTraceBootEpilogue(const char* phase, uint32_t address, uint32_t value) noexcept
+{
+    static unsigned records = 0;
+    if (records++ >= 64) return;
+    if (auto* log = std::fopen("wiicompiled-boot.log", "a")) {
+        std::fprintf(log, "startup 802436C4 %s address=%08lx value=%08lx\n",
+                     phase, static_cast<unsigned long>(address), static_cast<unsigned long>(value));
+        std::fclose(log);
+    }
+}
+#endif
+
 template <typename T>
 T MemoryInline::ReadResolvedFallback(uint32_t addr) {
     if constexpr (sizeof(T) == 1) return Memory::Read8(addr);

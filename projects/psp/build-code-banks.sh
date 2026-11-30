@@ -8,6 +8,7 @@ fi
 cd "$root"
 layout=${MKW_PSP_BANK_LAYOUT_DIR:-build-psp/bank-layout}
 translated=${MKW_PSP_TRANSLATED_DIR:-build-psp/translated-size-objects}
+services=${MKW_PSP_STARTUP_SERVICES_DIR:-build-psp/startup-services}
 sdk=$(psp-config --pspsdk-path)
 # Keep PSP course preload, minimap, course shadow, and section startup hooks
 # visible across banks. Same-bank calls resolve directly to translated code.
@@ -27,7 +28,7 @@ python3 projects/psp/layout-code-banks.py "$translated/game-translation.o" "$lay
 # by translated banks. The resident linker resolves their duplicate guest
 # entrypoints separately via the replacement object.
 psp-ld -r -o "$layout/startup-services.o" "$layout/game-translation.o" \
-    build-psp/startup-services/*.o
+    "$services"/*.o
 make -C "$layout" -f "$root/projects/psp/Makefile" TARGET=wiicompiled_game \
     "OBJS=$root/$layout/startup-services.o" \
     "LDFLAGS=-L$sdk/lib -L$PSPDEV/psp/lib -specs=$sdk/lib/prxspecs -Wl,-q,--gc-sections,-zmax-page-size=128,-T,$root/$layout/banks.ld" \
