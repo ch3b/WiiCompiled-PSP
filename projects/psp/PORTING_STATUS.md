@@ -715,3 +715,21 @@ actual result. The trial links the complete resident bodies (all 12
 verified in the ELF) against the split layout, with the same cache and
 guest arena sizes. Replay `build-psp/race-resident-fit` after the neutral
 RGB probe and compare observed misses, bytes and largest free block.
+
+### Grouped PSP read range result
+
+Full-render frames 90–120 measured 2.398 FPS control and 2.401 FPS
+with grouped checked reads. Both had zero bank loads during the measured
+windows and submitted 4,785 native draws per interval. The approximately
+2.3 MB bank file cost does not justify this result. It remains opt-in.
+
+The exact control EBOOT reported 557,056 free kernel bytes in this
+replay, versus 786,432 in the earlier scalar-widen comparison. The
+grouped-read candidate reported 557,312 bytes. This demonstrates that
+the earlier scalar free-memory difference does not isolate the effect
+of that executable change. Retain those measurements as run-specific
+and compare peak arena use and loaded bank buffers as well as kernel
+free blocks before drawing a memory conclusion.
+
+The neutral vertex RGB race probe has started in PPSSPP. Its matched
+control reproduces 35 nonblack EFB samples at the post-fade checkpoint.
