@@ -46,8 +46,9 @@ bool profileRaceBanks = false;
 bool preferRaceBankBufferReuse = false;
 
 bool traceRaceBankAccess = false;
+bool traceRaceBankEntries = false;
 
-void TraceRaceBankAccess(size_t bank)
+void TraceRaceBankAccess(size_t bank, uint32_t linkedEntry)
 {
     // Consecutive requests to the same bank cannot change an ideal or LRU
     // simulation. Capture a bounded window past the opening fade.
@@ -59,6 +60,7 @@ void TraceRaceBankAccess(size_t bank)
     static size_t count = 0, buffered = 0, written = 0;
     static size_t previous = PspCode::kMaxBanks;
     static std::FILE* capture = nullptr;
+    const size_t recordSize = traceRaceBankEntries ? 4 : 1;
     const auto flush = [&] {
         if (capture && buffered)
             written += std::fwrite(sequence.data(), 1, buffered, capture);
@@ -73,8 +75,8 @@ void TraceRaceBankAccess(size_t bank)
             capture = nullptr;
             char line[112];
             std::snprintf(line, sizeof(line),
-                          "[psp race bank access] frame=%d transitions=%zu written=%zu\n",
-                          frame, count, written);
+                          "[psp race bank access] frame=%d transitions=%zu written=%zu record_bytes=%zu\n",
+                          frame, count, written, recordSize);
             std::fputs(line, stderr);
         }
         frame = current;
@@ -82,13 +84,16 @@ void TraceRaceBankAccess(size_t bank)
         previous = PspCode::kMaxBanks;
         if (current >= firstFrame && current <= lastFrame) {
             char path[64];
-            std::snprintf(path, sizeof(path), "race-bank-access-%d.bin", current);
+            std::snprintf(path, sizeof(path), "race-bank-%s-%d.bin",
+                          traceRaceBankEntries ? "entries" : "access", current);
             capture = std::fopen(path, "wb");
         }
     }
     if (current < firstFrame || current > lastFrame || bank == previous) return;
     previous = bank;
-    sequence[buffered++] = static_cast<uint8_t>(bank);
+    const uint32_t value = traceRaceBankEntries ? linkedEntry : static_cast<uint32_t>(bank);
+    for (size_t byte = 0; byte < recordSize; ++byte)
+        sequence[buffered++] = static_cast<uint8_t>(value >> (8 * byte));
     ++count;
     if (buffered == capacity) flush();
 }
@@ -568,7 +573,7 @@ BankCache::Lease BankCache::Acquire(uint32_t linkedEntry)
 {
     const size_t bank = banks_.FindBank(linkedEntry);
 #if defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_QA_PERF)
-    if (traceRaceBankAccess) TraceRaceBankAccess(bank);
+    if (traceRaceBankAccess) TraceRaceBankAccess(bank, linkedEntry);
 #endif
 
     size_t selected = bankSlots_[bank] ? bankSlots_[bank] - 1u : slotCount_;
@@ -883,6 +888,11 @@ void StartRaceBankProfile() noexcept
     if (auto* marker = std::fopen("qa-race-bank-access", "rb")) {
         std::fclose(marker);
         traceRaceBankAccess = true;
+    }
+    if (auto* marker = std::fopen("qa-race-bank-entry-access", "rb")) {
+        std::fclose(marker);
+        traceRaceBankAccess = true;
+        traceRaceBankEntries = true;
     }
     if (auto* marker = std::fopen("qa-profile-race-banks", "rb")) {
         std::fclose(marker);

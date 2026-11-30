@@ -542,3 +542,24 @@ The refreshed TEV candidate linked at
 `build-psp/race-tev-stage0-full-access/package` and replaced the older
 queued test. Use the complete captures to choose which banks or
 translated routines to group before changing the eviction policy.
+
+### Race bank placement inputs
+
+The first frame 615 prefix switches between banks 132/133 494 times and
+91/122 448 times. Their combined instruction sizes are 357,076 and
+289,876 bytes respectively, both beyond the existing 229,376-byte bank
+cap. Whole-bank merges are therefore a poor fit for the current memory
+budget. The new `qa-race-bank-entry-access` marker records the linked
+function target at each bank transition, using the same 8 KiB buffer.
+The reporter resolves those entries to their original banks and to
+function symbols from the matching layout ELF, while preserving the
+existing single-byte trace mode.
+
+Host checks matched entries from the actual 189-bank directory and
+rejected an address outside the code ranges. The patched TEV candidate
+linked at `build-psp/race-tev-stage0-entries/package` with the new marker
+and replaced the earlier queued test. When a capture is available, pass
+`--entry-records --banks StaticR.banks --elf LAYOUT_ELF` and the logged
+transition count to the analyzer. The control reproduced 35 nonblack
+EFB samples at frame 630. The alpha menu comparison took over the
+emulator after that checkpoint.
