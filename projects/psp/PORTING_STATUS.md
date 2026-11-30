@@ -823,3 +823,25 @@ boot triplet is staged at `build-psp/psp-split156-hardware-epilogue/UPDATE`.
 A standalone PPSSPP startup check is queued after the current race
 trials and will look for both the native return and first GX present.
 The card still holds the earlier diagnostics build.
+
+Installed the detailed epilogue diagnostic on the mounted PSP. The three
+files compare with the staged update. Installed EBOOT SHA-256:
+`f16e3d5e6e5ad1aab3bf27f42c0ea8ca038f563c17ae0e33255f9d7423a4b692`.
+Backed up the previous triplet and device log. The new run should
+produce a fresh `wiicompiled-boot.log` and include the startup,
+memory, GX and bank checkpoints in addition to the per-read trace.
+
+### Race residency allocation follow-up
+
+The 12-function trial reached race frame 598, then exited. Bank 125
+needed 229,148 contiguous bytes; only 228,864 were available in the
+largest block (311,296 bytes total). The failed entry `0x0152b2d8`
+resolves to `func_80035400`. The trial stopped before the matched late
+capture, so the modeled residency gain remains unverified.
+
+The next build keeps the same resident list, cache limits and guest
+memory. It splits only the affected bank into 113,692 and 115,456
+instruction bytes, restoring the existing following boundary. These
+sizes were checked in the layout output. The EBOOT linked at
+`build-psp/race-resident-fit-split125/package`; its replay is queued
+after the depth probe and the exact hardware diagnostic smoke run.
