@@ -14,7 +14,7 @@ enum class Primitive { Points, Lines, LineStrip, Triangles, TriangleStrip, Trian
 // Positions are normalized device coordinates. GX transform and clipping
 // belong to the command processor before submission.
 bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured = false);
-#if defined(MKW_PSP_BOOT_TRACE)
+#if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_PERF)
 bool SkipQaMenuFrame();
 #endif
 struct TextureView {
@@ -24,6 +24,7 @@ struct TextureView {
     unsigned sampleStep = 1;
 };
 void BindTexture(TextureView texture);
+void FlushDrawBatch();
 void RefreshTexture();
 void ClearDecodedTextureCache();
 void InvalidateTextureRange(const uint8_t* start, uint32_t size);

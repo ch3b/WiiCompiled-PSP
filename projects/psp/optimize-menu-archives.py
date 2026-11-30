@@ -72,6 +72,11 @@ def halve_tpl(data):
     return bytes(result)
 
 
+def shared_race_hud_texture(path):
+    filename = path.rsplit("/", 1)[-1].lower()
+    return filename.endswith(".tpl") and filename.startswith(("st_battle_icon_", "tt_mario_battle_font_"))
+
+
 def omit_file(archive_name, path):
     parts = path.split("/")
     filename = parts[-1].lower()
@@ -101,6 +106,10 @@ def omit_file(archive_name, path):
         # These models are loaded by GlobeMii for the online globe.
         if filename in ("ma_mii_f.brres", "ma_mii_m.brres"):
             return True
+    if archive_name == "Race" and shared_race_hud_texture(path):
+        # Grand Prix initializes the shared HUD materials from this archive,
+        # including the inactive battle controls. Their textures must exist.
+        return False
     return filename.endswith(".tpl") and (
         filename.startswith(("st_battle_icon_", "tt_mario_battle_font_", "tt_ghost_data_")) or
         (archive_name == "MenuOther" and "ending" in parts)
@@ -297,6 +306,11 @@ def compact_u8(archive, archive_name, grand_prix_only):
         if start > len(archive) or size > len(archive) - start:
             raise ValueError("file extends beyond U8 archive")
         payload = halve_tpl(archive[start:start + size])
+        if grand_prix_only and archive_name == "Race" and shared_race_hud_texture(path):
+            # The shared materials bind these palettes at startup, but Grand
+            # Prix never draws the battle controls. Keep their valid TPLs small.
+            while (smaller := halve_tpl(payload)) != payload:
+                payload = smaller
         if (grand_prix_only and archive_name == "Title" and
                 ("/title/timg/tt_title_screen_" in path or
                  path.endswith("/tt_title_bokeboke.tpl"))):

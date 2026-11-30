@@ -30,6 +30,10 @@
 #include <pspgu.h>
 #include <pspkernel.h>
 
+#if defined(MKW_PSP_QA_PERF)
+extern "C" int g_gxFrameCount;
+#endif
+
 namespace {
 constexpr unsigned kWidth = 480, kHeight = 272, kStride = 512;
 constexpr unsigned kPixels = kStride * kHeight;
@@ -40,6 +44,7 @@ constexpr unsigned kEnd = kDepth + kPixels * sizeof(uint16_t);
 constexpr unsigned kListWords = 64 * 1024;
 alignas(64) uint32_t commands[kListWords];
 bool ready = false;
+bool listOpen = false;
 #if defined(MKW_PSP_BOOT_TRACE)
 unsigned displayDraws = 0;
 unsigned fullScreenDraw = 0;
@@ -174,14 +179,31 @@ bool AlphaMatches(GXCompare compare, unsigned value, unsigned reference)
     return false;
 }
 
-bool Start()
+bool Finish()
 {
+    if (!listOpen) return true;
+    PSP_TIME_SCOPE(gpuWait);
+    sceGuFinish();
+    listOpen = false;
+    return sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE) >= 0;
+}
+
+bool Start(size_t drawBytes = 0)
+{
+    // Reserve space for GE state, the inline vertices, and the list terminator.
+    // sceGuCheckList reports the actual byte cursor, including inline data.
+    if (listOpen && drawBytes) {
+        const int used = sceGuCheckList();
+        if (used >= 0 && size_t(used) + drawBytes + 4096 <= sizeof(commands)) return true;
+    }
+    if (!Finish()) return false;
     const bool first = !ready;
     if (first) {
         if (sceGeEdramGetSize() < kEnd || sceGuInit() < 0) return false;
         ready = true;
     }
     if (sceGuStart(GU_DIRECT, commands) < 0) return false;
+    listOpen = true;
     sceGuDrawBuffer(GU_PSM_8888, reinterpret_cast<void*>(kColor), kStride);
     sceGuDepthBuffer(reinterpret_cast<void*>(kDepth), kStride);
     sceGuOffset(2048 - kWidth / 2, 2048 - kHeight / 2);
@@ -196,12 +218,57 @@ bool Start()
     return true;
 }
 
-void Finish()
+bool UseDrawBatch()
 {
-    PSP_TIME_SCOPE(gpuWait);
-    sceGuFinish();
-    sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
+#if defined(MKW_PSP_QA_PERF) && !defined(MKW_PSP_BOOT_TRACE)
+    static const bool enabled = [] {
+        auto* marker = std::fopen("qa-batch-gx", "rb");
+        if (marker) std::fclose(marker);
+        return marker != nullptr;
+    }();
+    return enabled;
+#else
+    return false;
+#endif
 }
+
+#if defined(MKW_PSP_QA_PERF)
+struct RaceDrawStats {
+    unsigned draws, depthColors, fullBlack, clears, textureCopies;
+};
+RaceDrawStats raceDrawStats{};
+
+bool TraceRaceDraw()
+{
+    static const bool enabled = [] {
+        auto* marker = std::fopen("qa-race-gx", "rb");
+        if (marker) std::fclose(marker);
+        return marker != nullptr;
+    }();
+    return enabled && g_gxFrameCount >= 588;
+}
+
+void ReportRaceDraw(const uint32_t* color, const uint16_t* depth, uint32_t address,
+                    unsigned width, unsigned height, unsigned field)
+{
+    unsigned colored = 0, depthWritten = 0;
+    for (unsigned y = 4; y < kHeight; y += 8) {
+        for (unsigned x = 4; x < kWidth; x += 8) {
+            const auto index = y * kStride + x;
+            colored += (color[index] & 0xffffffu) != 0;
+            depthWritten += depth[index] != copyClearDepth;
+        }
+    }
+    char line[240];
+    std::snprintf(line, sizeof(line),
+                  "[psp race gx] frame=%d color_samples=%u depth_samples=%u draws=%u depth_color=%u "
+                  "black_quads=%u clears=%u tex_copies=%u xfb=%08x size=%ux%u field=%u\n",
+                  g_gxFrameCount, colored, depthWritten, raceDrawStats.draws, raceDrawStats.depthColors,
+                  raceDrawStats.fullBlack, raceDrawStats.clears, raceDrawStats.textureCopies,
+                  address, width, height, field);
+    std::fputs(line, stderr);
+}
+#endif
 
 unsigned Channel(uint32_t pixel, unsigned shift) { return (pixel >> shift) & 255; }
 
@@ -240,7 +307,9 @@ void EnsureAuroraFrameActive()
 
 extern "C" void GXDrawDone()
 {
-    if (ready && sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE) < 0)
+    const bool synced = listOpen ? Finish() :
+        !ready || sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE) >= 0;
+    if (!synced)
         throw std::runtime_error("PSP GX draw synchronization failed");
 }
 
@@ -621,13 +690,15 @@ namespace PspGx {
 bool Clear(uint32_t rgba, unsigned depth)
 {
     if (!Start()) return false;
+#if defined(MKW_PSP_QA_PERF)
+    if (TraceRaceDraw()) ++raceDrawStats.clears;
+#endif
     sceGuPixelMask(0);
     sceGuDepthMask(GU_FALSE);
     sceGuClearColor(rgba);
     sceGuClearDepth(depth);
     sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
-    Finish();
-    return true;
+    return Finish();
 }
 
 bool ClearAfterCopy() { return Clear(copyClearColor, copyClearDepth); }
@@ -635,6 +706,11 @@ bool ClearAfterCopy() { return Clear(copyClearColor, copyClearDepth); }
 void BindTexture(TextureView view)
 {
     texture = view;
+}
+
+void FlushDrawBatch()
+{
+    if (!Finish()) throw std::runtime_error("PSP GX draw batch synchronization failed");
 }
 
 bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
@@ -669,7 +745,8 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
     PSP_TIME_SCOPE(nativeDraw);
     const size_t outputCount = expand ? vertices.size() / step * 6 : vertices.size();
     if (textured) RefreshTexture();
-    if (!Start()) return false;
+    const bool batch = UseDrawBatch();
+    if (!Start(batch ? outputCount * sizeof(DrawVertex) : 0)) return false;
     const int modes[] = {GU_POINTS, GU_LINES, GU_LINE_STRIP, GU_TRIANGLES,
                          GU_TRIANGLE_STRIP, GU_TRIANGLE_FAN};
     auto* target = static_cast<DrawVertex*>(sceGuGetMemory(outputCount * sizeof(DrawVertex)));
@@ -796,6 +873,15 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
     sceGuDrawArray(expand ? GU_TRIANGLES : modes[static_cast<unsigned>(primitive)],
                    GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
                    outputCount, nullptr, target);
+#if defined(MKW_PSP_QA_PERF)
+    if (TraceRaceDraw()) {
+        ++raceDrawStats.draws;
+        raceDrawStats.depthColors += raster.colorWrite && raster.depthWrite && !depthOnly;
+        raceDrawStats.fullBlack += !textured && !depthOnly && raster.colorWrite &&
+            (target[0].rgba & 0xffffffu) == 0 && left <= 1 && top <= 1 &&
+            right >= kWidth - 1 && bottom >= kHeight - 1;
+    }
+#endif
 #if defined(MKW_PSP_BOOT_TRACE)
     ++displayDraws;
     if (!textured && !depthOnly && raster.colorWrite && left <= 1 && top <= 1 &&
@@ -814,7 +900,7 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
                      unsigned(textured && texture.pixels), unsigned(raster.colorWrite), unsigned(depthOnly));
     }
 #endif
-    Finish();
+    if (!batch && !Finish()) return false;
 #if defined(MKW_PSP_BOOT_TRACE)
     if (displayCopies == 119 && (displayDraws <= 4 || displayDraws % 20 == 0 || fullScreenDraw == displayDraws)) {
         const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
@@ -855,6 +941,9 @@ bool CopyTexture(uint32_t guestAddress, unsigned left, unsigned top,
         return false;
     if (!ready && !Clear(0xff000000u)) return false;
     GXDrawDone();
+#if defined(MKW_PSP_QA_PERF)
+    if (TraceRaceDraw()) ++raceDrawStats.textureCopies;
+#endif
     RecompMod::CheckExecutableWrite(guestAddress, bytes, 0);
     auto* output = Memory::GetPointer(guestAddress, bytes);
     const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
@@ -888,6 +977,7 @@ bool CopyDisplay(uint32_t guestAddress, unsigned width, unsigned height)
     PSP_TIME_SCOPE(copy);
     if (!width || !height || width > 720 || height > 576) return false;
     if (!ready && !Clear(0xff000000u)) return false;
+    if (!Finish()) return false;
     const auto source = ToScreen(copySource);
     if (source.left >= source.right || source.top >= source.bottom) return false;
     const unsigned sourceWidth = source.right - source.left;
@@ -899,6 +989,14 @@ bool CopyDisplay(uint32_t guestAddress, unsigned width, unsigned height)
     auto* output = Memory::GetPointer(guestAddress, bytes);
     const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
     const auto* input = reinterpret_cast<const uint32_t*>(vram + kColor);
+#if defined(MKW_PSP_QA_PERF)
+    if (TraceRaceDraw()) {
+        if (g_gxFrameCount < 596 || g_gxFrameCount % 15 == 0)
+            ReportRaceDraw(input, reinterpret_cast<const uint16_t*>(vram + kDepth),
+                           guestAddress, width, height, displayField);
+        raceDrawStats = {};
+    }
+#endif
 #if defined(MKW_PSP_BOOT_TRACE)
     if (++displayCopies <= 3 || displayCopies % 30 == 0) {
         uint32_t sampledColor = 0;

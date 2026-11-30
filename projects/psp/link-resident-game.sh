@@ -35,11 +35,16 @@ if [ "${MKW_PSP_QA_PERF:-0}" = 1 ]; then
 fi
 set_layout_profile=
 if [ -n "$set_trace$set_qa_perf" ]; then
-    layout_entry=$(psp-nm --defined-only "$layout/wiicompiled_game.elf" |
-        awk '$3 == "func_80078EF0" { print $1 }')
-    if [ -n "$layout_entry" ]; then
-        set_layout_profile="-DMKW_PSP_LAYOUT_PROFILE_ENTRY=0x${layout_entry}u"
-    fi
+    set_layout_profile=$(psp-nm --defined-only "$layout/wiicompiled_game.elf" |
+        awk '
+            $3 == "func_80078EF0" { print "-DMKW_PSP_PANE_CALC_ENTRY=0x" $1 "u" }
+            $3 == "func_8019A188" { print "-DMKW_PSP_ROTATION_ENTRY=0x" $1 "u" }
+            $3 == "func_8007A970" { print "-DMKW_PSP_LAYOUT_CALC_ENTRY=0x" $1 "u" }
+            $3 == "func_8007A990" { print "-DMKW_PSP_LAYOUT_DRAW_ENTRY=0x" $1 "u" }
+            $3 == "func_800791F0" { print "-DMKW_PSP_PANE_DRAW_ENTRY=0x" $1 "u" }
+            $3 == "func_80564D60" { print "-DMKW_PSP_SCENE_MAIN_ENTRY=0x" $1 "u" }
+            $3 == "func_8051B9D4" { print "-DMKW_PSP_SCENE_CAPTURE_ENTRY=0x" $1 "u" }
+        ')
 fi
 cat >> "$output/weaken.txt" <<'EOF'
 func_8051D4D4
@@ -177,7 +182,8 @@ for source in runtime/src/memory.cpp runtime/src/platform/psp/psp_guest_memory.c
         -Iruntime/third_party/toml11 -I. -c "$source" -o "$output/$unit.o"
     set -- "$@" "$output/$unit.o"
 done
-for object in build-psp/startup-services/*.o; do
+services=${MKW_PSP_STARTUP_SERVICES_DIR:-build-psp/startup-services}
+for object in "$services"/*.o; do
     case "${object##*/}" in
         psp_game_boot.o|memory.o|psp_guest_memory.o) ;;
         *) set -- "$@" "$object" ;;
@@ -204,9 +210,12 @@ python3 projects/psp/bank-address-map.py "$layout/wiicompiled_game.elf" "$output
 # The final map binds external translated calls to resident PSP addresses. Bake
 # those stable addresses into the external bank file to avoid millions of
 # cache/hash lookups while loading and relocating menu code at runtime.
+set --
+if [ "${MKW_PSP_COMPACT_BANK_RELOCS:-0}" = 1 ]; then set -- --compact-jumps; fi
 python3 projects/psp/prelink-bank-relocations.py "$layout/StaticR.banks" \
-    "$output/StaticR.map" "$output/StaticR.banks"
+    "$output/StaticR.map" "$output/StaticR.banks" "$@"
 psp-prxgen "$output/wiicompiled_game.elf" "$output/wiicompiled_game.prx"
+python3 projects/psp/fix-prx-relocations.py "$output/wiicompiled_game.prx"
 mksfoex -d MEMSIZE=1 'WiiCompiled PSP - Banked Development' "$output/PARAM.SFO"
 pack-pbp "$output/EBOOT.PBP" "$output/PARAM.SFO" NULL NULL NULL NULL NULL \
     "$output/wiicompiled_game.prx" NULL

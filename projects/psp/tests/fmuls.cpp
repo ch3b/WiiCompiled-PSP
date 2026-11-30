@@ -19,10 +19,22 @@ int main()
                PpcBitCastToU64Inline(static_cast<double>(static_cast<float>(product))));
     };
 
+    unsigned loadedCases = 0;
+    const auto checkLoaded = [&loadedCases](uint32_t a, uint32_t c) {
+        double result;
+        if (!PspTryMultiplyLoadedSingles(a, c, result)) return;
+        ++loadedCases;
+        const double wideA = PpcBitCastToDoubleInline(PpcConvertToDoubleBitsInline(a));
+        const double wideC = PpcBitCastToDoubleInline(PpcConvertToDoubleBitsInline(c));
+        const double reference = PpcForceSingleValueInline(wideA * PpcForce25BitInline(wideC));
+        assert(PpcBitCastToU64Inline(result) == PpcBitCastToU64Inline(reference));
+    };
+
     std::mt19937 random(0x505350);
     for (unsigned i = 0; i < 100000; ++i) {
         const auto a = PpcBitCastToFloatInline(static_cast<uint32_t>(random()));
         const auto c = PpcBitCastToFloatInline(static_cast<uint32_t>(random()));
+        checkLoaded(PpcBitCastToU32Inline(a), PpcBitCastToU32Inline(c));
         check(a, c);
         check(a, static_cast<double>(c) + 0x1p-40);
     }
@@ -33,5 +45,16 @@ int main()
     assert(!PspTryMultiplyExactSingles(0x1p-126, 0.5, result));
     assert(!PspTryMultiplyExactSingles(1.0 + 0x1p-40, 2.0, result));
     assert(!PspTryMultiplyExactSingles(-0.0, 2.0, result));
+    constexpr uint32_t edges[] = {
+        0, 0x80000000, 1, 0x007fffff, 0x00800000, 0x3f000000, 0x3f800000,
+        0x7f7fffff, 0x7f800000, 0x7fc00000,
+    };
+    for (uint32_t a : edges)
+        for (uint32_t c : edges)
+            checkLoaded(a, c);
+    assert(loadedCases > 50000);
+    assert(!PspTryMultiplyLoadedSingles(0x00800000, 0x3f000000, result));
+    assert(!PspTryMultiplyLoadedSingles(0, 0x7f800000, result));
+    assert(PspTryMultiplyLoadedSingles(0x80000000, 0x3f800000, result) && std::signbit(result));
     assert(hardwareCases > 50000);
 }

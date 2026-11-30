@@ -14,6 +14,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("banks", type=Path, help="bank file produced from the layout ELF")
 parser.add_argument("resident_map", type=Path, help="StaticR.map from the final resident PRX")
 parser.add_argument("output", type=Path)
+parser.add_argument("--compact-jumps", action="store_true", help="store prelinked J26 locations as one word each")
 args = parser.parse_args()
 
 bank_data = bytearray(args.banks.read_bytes())
@@ -60,6 +61,45 @@ for bank_address, bank_size, code_offset, record_count, record_offset in directo
         if prelinked_kind:
             RELOCATION.pack_into(bank_data, position, offset, prelinked_kind, target)
             counts[prelinked_kind] += 1
+
+if args.compact_jumps:
+    # Version 2 splits the directory's count field into a high 16-bit count
+    # of compact J26 offsets and a low 16-bit count of ordinary records.
+    # Prelinked J26 targets can live in the instruction's own 26-bit field.
+    compact_data = bytearray(BANK_HEADER.pack(magic, 2, bank_count, directory_size))
+    compact_data.extend(bytes(directory_size))
+    offsets = struct.Struct("<I")
+    for bank_index, (address, size, code_at, count, records_at) in enumerate(directory):
+        code = bytearray(bank_data[code_at:code_at + size])
+        jumps = bytearray()
+        other = bytearray()
+        patched = set()
+        for item in range(count):
+            at = records_at + item * RELOCATION.size
+            offset, kind, target = RELOCATION.unpack_from(bank_data, at)
+            if offset in patched:
+                parser.error("compact relocation stream requires unique instruction locations")
+            patched.add(offset)
+            if kind == 8 and target % 4 == 0 and target >> 28 == 0:
+                word, = offsets.unpack_from(code, offset)
+                if word >> 26 not in (2, 3):
+                    parser.error("invalid prelinked J26 instruction")
+                offsets.pack_into(code, offset, (word & 0xfc000000) | (target >> 2))
+                jumps.extend(offsets.pack(offset))
+            else:
+                other.extend(bank_data[at:at + RELOCATION.size])
+        jump_count = len(jumps) // offsets.size
+        other_count = len(other) // RELOCATION.size
+        if jump_count > 0xffff or other_count > 0xffff:
+            parser.error("too many relocations in one bank for the compact stream")
+        output_at = len(compact_data)
+        BANK_ENTRY.pack_into(compact_data, BANK_HEADER.size + bank_index * BANK_ENTRY.size,
+                             address, size, output_at, jump_count << 16 | other_count, output_at + size)
+        compact_data.extend(code)
+        compact_data.extend(jumps)
+        compact_data.extend(other)
+    print(f"Compact bank file: {len(bank_data):,} → {len(compact_data):,} bytes")
+    bank_data = compact_data
 
 args.output.parent.mkdir(parents=True, exist_ok=True)
 args.output.write_bytes(bank_data)

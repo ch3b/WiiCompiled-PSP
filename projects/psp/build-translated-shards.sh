@@ -9,7 +9,8 @@ cd "$root"
 case "${1:-all}" in
     all) set -- generated/build_shards/base_common/*.cpp generated/build_shards/base_registration/*.cpp ;;
     registration) set -- generated/build_shards/base_registration/*.cpp ;;
-    *) echo "Usage: $0 [all|registration]" >&2; exit 2 ;;
+    generated/build_shards/base_common/*.cpp) set -- "$1" ;;
+    *) echo "Usage: $0 [all|registration|generated/build_shards/base_common/SHARD.cpp]" >&2; exit 2 ;;
 esac
 if [ ! -f "$1" ]; then
     echo "Generate the base game translation shards first." >&2
@@ -30,15 +31,31 @@ if [ "${MKW_PSP_BOOT_TRACE:-0}" = 1 ]; then
     MKW_PSP_TRANSLATED_TRACE_FLAG=-DMKW_PSP_BOOT_TRACE
 fi
 export MKW_PSP_TRANSLATED_TRACE_FLAG
+MKW_PSP_STREAM_CURSOR_SHARD=
+if [ "${MKW_PSP_STREAM_CURSOR_GUARD:-0}" = 1 ]; then
+    if command -v rg >/dev/null 2>&1; then
+        MKW_PSP_STREAM_CURSOR_SHARD=$(rg -l '^#line 1 "func_800A7410.cpp"$' generated/build_shards/base_common)
+    else
+        MKW_PSP_STREAM_CURSOR_SHARD=$(grep -El '^#line 1 "func_800A7410.cpp"$' generated/build_shards/base_common/*.cpp)
+    fi
+    test -f "$MKW_PSP_STREAM_CURSOR_SHARD"
+fi
+export MKW_PSP_STREAM_CURSOR_SHARD
 printf '%s\n' "$@" | xargs -P 6 -I '{}' sh -c '
     set -eu
     name=${1##*/}
     object="$MKW_PSP_OBJECT_OUTPUT/${name%.cpp}.o"
+    source="$1"
+    if [ "$source" = "$MKW_PSP_STREAM_CURSOR_SHARD" ]; then
+        source="$object.cursor.cpp"
+        trap '\''rm -f "$source"'\'' 0
+        python3 projects/psp/guard-stream-cursor.py "$1" "$source"
+    fi
     # Switch jump tables land in read-only sections that are not banked with
     # their translated function. Use branches so banked code never jumps
     # through an unresident table.
     psp-g++ -std=c++20 -DMKW_PSP_RUNTIME $MKW_PSP_TRANSLATED_TRACE_FLAG "-$MKW_PSP_OPT" -fno-jump-tables \
-        -ffunction-sections -fdata-sections -Iruntime/include -Igenerated -I. \
-        -c "$1" -o "$object.tmp" 2>"$object.log"
+        -ffunction-sections -fdata-sections -Iruntime/include -Igenerated -I. -I"${1%/*}" \
+        -c "$source" -o "$object.tmp" 2>"$object.log"
     mv "$object.tmp" "$object"
 ' sh '{}'

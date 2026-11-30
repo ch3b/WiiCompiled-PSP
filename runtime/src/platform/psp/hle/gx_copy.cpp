@@ -95,7 +95,7 @@ PPC_NATIVE_OVERRIDE_VOID(8016fc24, GX__SetDispCopyGamma_8016fc24, (uint32_t g), 
 // Copy Execution
 // ============================================================================
 
-#if defined(MKW_PSP_BOOT_TRACE)
+#if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_PERF)
 void PspQaAdvanceRetrace();
 
 bool PspGx::SkipQaMenuFrame()
@@ -117,7 +117,7 @@ bool PspGx::SkipQaMenuFrame()
 #endif
 
 extern "C" void GX__CopyDisp_8016fc38(uint32_t da, uint32_t c) {
-#if defined(MKW_PSP_BOOT_TRACE)
+#if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_PERF)
     if (PspGx::SkipQaMenuFrame()) {
         ++g_gxFrameCount;
         PspQaAdvanceRetrace();

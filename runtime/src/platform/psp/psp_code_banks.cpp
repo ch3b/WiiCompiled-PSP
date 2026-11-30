@@ -41,6 +41,56 @@ void TraceStartupBankCall(const char* phase, uint32_t linked, uint32_t address) 
 }
 #endif
 
+#if defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_QA_PERF)
+bool profileRaceBanks = false;
+bool preferRaceBankBufferReuse = false;
+
+void ProfileRaceBankMiss(size_t bank, uint32_t entry, size_t bytes, bool evictedOther,
+                         unsigned idleReleases, bool reusedBuffer)
+{
+    if (!profileRaceBanks) return;
+    struct Miss {
+        uint32_t count, bytes, entry;
+    };
+    static std::array<Miss, PspCode::kMaxBanks> misses{};
+    static unsigned total = 0, replacements = 0, pressureReleases = 0, reused = 0;
+    static int firstFrame = 0;
+    if (bank >= misses.size()) return;
+    if (!total) firstFrame = g_gxFrameCount;
+    auto& record = misses[bank];
+    ++record.count;
+    record.bytes += static_cast<uint32_t>(bytes);
+    record.entry = entry;
+    replacements += evictedOther;
+    pressureReleases += idleReleases;
+    reused += reusedBuffer;
+    if (++total < 4096) return;
+
+    char line[384];
+    size_t used = std::snprintf(line, sizeof(line),
+                               "[psp race banks] frames=%d-%d misses=%u replacements=%u pressure_releases=%u reused=%u top=",
+                               firstFrame, g_gxFrameCount, total, replacements, pressureReleases, reused);
+    for (size_t rank = 0; rank < 8; ++rank) {
+        const auto hottest = std::max_element(misses.begin(), misses.end(), [](const Miss& a, const Miss& b) {
+            return a.count < b.count;
+        });
+        if (!hottest->count) break;
+        const int wrote = std::snprintf(line + used, sizeof(line) - used,
+                                       "%s%zu:%u:%u:%08x", rank ? "," : "",
+                                       static_cast<size_t>(hottest - misses.begin()), hottest->count,
+                                       hottest->bytes / 1024, hottest->entry);
+        if (wrote < 0 || static_cast<size_t>(wrote) >= sizeof(line) - used - 1) break;
+        used += static_cast<size_t>(wrote);
+        hottest->count = 0;
+    }
+    line[used++] = '\n';
+    line[used] = '\0';
+    std::fputs(line, stderr);
+    misses.fill({});
+    total = replacements = pressureReleases = reused = 0;
+}
+#endif
+
 #if defined(MKW_PSP_RUNTIME) && (defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_PERF))
 void ProfileMenuMiss(uint32_t entry)
 {
@@ -80,18 +130,28 @@ void Seek(std::FILE* file, uint32_t offset)
 namespace PspCode {
 #if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_PERF)
 namespace {
-void RecordHotFunctionTime(uint64_t elapsed)
+constexpr const char* kProfiledFunctionNames[] = {
+    "", "func_80078EF0", "func_8019A188", "func_8007A970", "func_8007A990",
+    "func_800791F0", "func_80564D60", "func_8051B9D4",
+};
+void RecordHotFunctionTime(uint8_t kind, uint64_t elapsed)
 {
-    static unsigned calls = 0;
-    static uint64_t totalMicros = 0;
-    static uint64_t maxMicros = 0;
-    totalMicros += elapsed;
-    maxMicros = std::max(maxMicros, elapsed);
-    if (++calls % 512 == 0) {
+    struct Timing {
+        unsigned calls;
+        uint64_t totalMicros;
+        uint64_t maxMicros;
+    };
+    static Timing timings[std::size(kProfiledFunctionNames)]{};
+    auto& timing = timings[kind];
+    timing.totalMicros += elapsed;
+    timing.maxMicros = std::max(timing.maxMicros, elapsed);
+    const unsigned period = kind >= 3 ? 64 : 512;
+    if (++timing.calls % period == 0) {
         char line[160];
-        std::snprintf(line, sizeof(line), "[psp hot] func_80078EF0 calls=%u inclusive_ms=%llu max_us=%llu\n",
-                     calls, static_cast<unsigned long long>(totalMicros / 1000),
-                     static_cast<unsigned long long>(maxMicros));
+        std::snprintf(line, sizeof(line), "[psp hot] %s calls=%u inclusive_ms=%llu max_us=%llu\n",
+                     kProfiledFunctionNames[kind],
+                     timing.calls, static_cast<unsigned long long>(timing.totalMicros / 1000),
+                     static_cast<unsigned long long>(timing.maxMicros));
         std::fputs(line, stderr);
     }
 }
@@ -108,10 +168,11 @@ Banks::Banks(const char* path) : file_(nullptr)
     Seek(file.get(), 0);
     uint32_t header[4];
     Read(file.get(), header, sizeof(header));
-    if (std::memcmp(header, "MKWB", 4) != 0 || header[1] != 1 ||
+    if (std::memcmp(header, "MKWB", 4) != 0 || (header[1] != 1 && header[1] != 2) ||
         header[2] == 0 || header[2] > banks_.size() || header[3] != header[2] * sizeof(Bank))
         throw std::runtime_error("Invalid PSP code bank header");
 
+    compactJumps_ = header[1] == 2;
     count_ = header[2];
     Read(file.get(), banks_.data(), count_ * sizeof(Bank));
     uint64_t nextOffset = sizeof(header) + header[3];
@@ -121,7 +182,9 @@ Banks::Banks(const char* path) : file_(nullptr)
             !bank.size || bank.size % 4 || bank.address % 4 || bank.address < lastAddress)
             throw std::runtime_error("Invalid PSP code bank directory");
         lastAddress = uint64_t(bank.address) + bank.size;
-        nextOffset = uint64_t(bank.recordOffset) + uint64_t(bank.recordCount) * 12;
+        const uint32_t jumpCount = compactJumps_ ? bank.recordCount >> 16 : 0;
+        const uint32_t otherCount = compactJumps_ ? bank.recordCount & 0xffffu : bank.recordCount;
+        nextOffset = uint64_t(bank.recordOffset) + uint64_t(jumpCount) * 4 + uint64_t(otherCount) * 12;
         if (lastAddress > UINT32_MAX || length < 0 || nextOffset > uint64_t(length))
             throw std::runtime_error("PSP code bank outside its address or file bounds");
     }
@@ -227,10 +290,31 @@ void Banks::Load(size_t index, std::span<uint32_t> buffer, uint32_t address,
         return result;
     };
 
+    if (compactJumps_) {
+        std::array<uint32_t, 384> offsets;
+        for (uint32_t remaining = bank.recordCount >> 16; remaining;) {
+            const size_t count = std::min<size_t>(remaining, offsets.size());
+            Read(file_, offsets.data(), count * sizeof(offsets[0]));
+            remaining -= count;
+            for (uint32_t offset : std::span(offsets).first(count)) {
+                if (offset % 4 || offset >= size)
+                    throw std::runtime_error("Compact PSP bank relocation out of bounds");
+                auto& word = buffer[offset / 4];
+                if (word >> 26 != 2 && word >> 26 != 3)
+                    throw std::runtime_error("Invalid compact PSP bank jump");
+                const uint64_t target = uint64_t(residentBase) + ((word & 0x03ffffffu) << 2);
+                if (target > UINT32_MAX || (target & 3) || ((address + offset + 4) ^ target) >> 28)
+                    throw std::runtime_error("Compact PSP code bank jump cannot reach target");
+                word = (word & 0xfc000000u) | ((target >> 2) & 0x03ffffffu);
+            }
+        }
+    }
+
     struct Record { uint32_t offset, type, symbol; };
     static_assert(sizeof(Record) == 12);
     std::array<Record, 128> records;
-    for (uint32_t remaining = bank.recordCount; remaining;) {
+    const uint32_t otherCount = compactJumps_ ? bank.recordCount & 0xffffu : bank.recordCount;
+    for (uint32_t remaining = otherCount; remaining;) {
         const size_t count = std::min<size_t>(remaining, records.size());
         Read(file_, records.data(), count * sizeof(Record));
         remaining -= count;
@@ -323,7 +407,7 @@ BankCache::BankCache(Banks& banks, size_t preferredSlots, size_t slotCount,
 
 BankCache::Lease::Lease(Lease&& other) noexcept
     : cache_(std::exchange(other.cache_, nullptr)), slot_(other.slot_), entry_(other.entry_),
-      profileStart_(other.profileStart_), profileHot_(std::exchange(other.profileHot_, false))
+      profileStart_(other.profileStart_), profileKind_(std::exchange(other.profileKind_, 0))
 {
 }
 
@@ -332,8 +416,8 @@ BankCache::Lease::~Lease()
     if (!cache_) return;
     auto& slot = cache_->slots_[slot_];
 #if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_PERF)
-    if (profileHot_)
-        RecordHotFunctionTime(sceKernelGetSystemTimeWide() - profileStart_);
+    if (profileKind_)
+        RecordHotFunctionTime(profileKind_, sceKernelGetSystemTimeWide() - profileStart_);
 #endif
 #if defined(MKW_PSP_BOOT_SAMPLER)
     TraceStartupBankCall("released", cache_->banks_.Address(slot.bank) + (entry_ - slot.address), entry_);
@@ -462,8 +546,37 @@ BankCache::Lease BankCache::Acquire(uint32_t linkedEntry)
     }
     if (selected == slotCount_)
         throw std::runtime_error("All PSP code cache slots are active");
+    constexpr size_t kMaxReuseSlackWords = 16 * 1024 / sizeof(uint32_t);
+#if defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_QA_PERF)
+    // Keep the same cache slots and allocation slack. When a replacement
+    // would resize a buffer, prefer a cold idle slot already of the right size.
+    if (preferRaceBankBufferReuse && memory_.empty() && selected < preferredSlots_ &&
+        slots_[selected].bank != bank && slots_[selected].allocation) {
+        const size_t words = banks_.Size(bank) / sizeof(uint32_t);
+        const auto compatible = [words](const Slot& slot) {
+            return slot.allocatedWords >= words && slot.allocatedWords - words <= kMaxReuseSlackWords;
+        };
+        if (!compatible(slots_[selected])) {
+            size_t reusable = slotCount_;
+            for (size_t i = 0; i < preferredSlots_; ++i) {
+                const auto& candidate = slots_[i];
+                if (!candidate.users && compatible(candidate) &&
+                    clock_ - candidate.lastUse >= 128 &&
+                    (reusable == slotCount_ || candidate.lastUse < slots_[reusable].lastUse)) {
+                    reusable = i;
+                }
+            }
+            if (reusable != slotCount_) selected = reusable;
+        }
+    }
+#endif
     auto& slot = slots_[selected];
     if (slot.bank != bank) {
+#if defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_QA_PERF)
+        const bool evictedOther = slot.bank < kMaxBanks;
+        unsigned pressureReleases = 0;
+        bool reused = false;
+#endif
         if (slot.bank < kMaxBanks && bankSlots_[slot.bank] == selected + 1)
             bankSlots_[slot.bank] = 0;
 #if defined(MKW_PSP_RUNTIME)
@@ -492,7 +605,9 @@ BankCache::Lease BankCache::Acquire(uint32_t linkedEntry)
             const size_t words = banks_.Size(bank) / 4;
             // Reusing an oversized buffer pins its slack for the lifetime
             // of every call into the newly loaded bank.
-            constexpr size_t kMaxReuseSlackWords = 16 * 1024 / sizeof(uint32_t);
+#if defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_QA_PERF)
+            reused = slot.allocatedWords >= words && slot.allocatedWords - words <= kMaxReuseSlackWords;
+#endif
             if (slot.allocatedWords < words || slot.allocatedWords > words + kMaxReuseSlackWords) {
 #if defined(MKW_PSP_QA_PERF)
                 PspMenuTiming::bankCacheBytes -= static_cast<uint32_t>(slot.allocatedWords * sizeof(uint32_t));
@@ -533,8 +648,12 @@ BankCache::Lease BankCache::Acquire(uint32_t linkedEntry)
 #endif
                 };
                 tryAllocate();
-                while (!slot.allocation && ReleaseOldestIdleAllocation())
+                while (!slot.allocation && ReleaseOldestIdleAllocation()) {
+#if defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_QA_PERF)
+                    ++pressureReleases;
+#endif
                     tryAllocate();
+                }
                 if (!slot.allocation) {
 #if defined(MKW_PSP_RUNTIME)
                     std::fprintf(stderr, "PSP kernel free bytes: %u total, %u largest block\n",
@@ -583,6 +702,9 @@ BankCache::Lease BankCache::Acquire(uint32_t linkedEntry)
             PSP_TIME_SCOPE(codeBankLoad);
             banks_.Load(bank, destination, slot.address, gpDelta_, residentBase_, resolve_, context_);
         }
+#if defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_QA_PERF)
+        ProfileRaceBankMiss(bank, linkedEntry, banks_.Size(bank), evictedOther, pressureReleases, reused);
+#endif
 #if defined(MKW_PSP_RUNTIME)
         if (recordBootLoad) {
             if (auto* log = std::fopen("wiicompiled-boot.log", "a")) {
@@ -636,20 +758,40 @@ BankCache::Lease BankCache::Acquire(uint32_t linkedEntry)
     TraceStartupBankCall("dispatching", linkedEntry, entry);
 #endif
     uint64_t profileStart = 0;
-    bool profileHot = false;
-#if defined(MKW_PSP_LAYOUT_PROFILE_ENTRY)
-    profileHot = linkedEntry == MKW_PSP_LAYOUT_PROFILE_ENTRY;
-    if (profileHot) {
+    uint8_t profileKind = 0;
+#if defined(MKW_PSP_PANE_CALC_ENTRY)
+    if (linkedEntry == MKW_PSP_PANE_CALC_ENTRY) profileKind = 1;
+#endif
+#if defined(MKW_PSP_ROTATION_ENTRY)
+    if (linkedEntry == MKW_PSP_ROTATION_ENTRY) profileKind = 2;
+#endif
+#if defined(MKW_PSP_LAYOUT_CALC_ENTRY)
+    if (linkedEntry == MKW_PSP_LAYOUT_CALC_ENTRY) profileKind = 3;
+#endif
+#if defined(MKW_PSP_LAYOUT_DRAW_ENTRY)
+    if (linkedEntry == MKW_PSP_LAYOUT_DRAW_ENTRY) profileKind = 4;
+#endif
+#if defined(MKW_PSP_PANE_DRAW_ENTRY)
+    if (linkedEntry == MKW_PSP_PANE_DRAW_ENTRY) profileKind = 5;
+#endif
+#if defined(MKW_PSP_SCENE_MAIN_ENTRY)
+    if (linkedEntry == MKW_PSP_SCENE_MAIN_ENTRY) profileKind = 6;
+#endif
+#if defined(MKW_PSP_SCENE_CAPTURE_ENTRY)
+    if (linkedEntry == MKW_PSP_SCENE_CAPTURE_ENTRY) profileKind = 7;
+#endif
+#if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_PERF)
+    if (profileKind) {
         static const bool enabled = [] {
             auto* marker = std::fopen("qa-profile-layout", "rb");
             if (marker) std::fclose(marker);
             return marker != nullptr;
         }();
-        profileHot = enabled;
-        if (profileHot) profileStart = sceKernelGetSystemTimeWide();
+        if (enabled) profileStart = sceKernelGetSystemTimeWide();
+        else profileKind = 0;
     }
 #endif
-    return Lease(*this, selected, entry, profileStart, profileHot);
+    return Lease(*this, selected, entry, profileStart, profileKind);
 }
 
 namespace {
@@ -683,6 +825,20 @@ extern "C" void PspSetCodeBankSlotLimit(size_t slotLimit) noexcept
 {
     if (activeCache) activeCache->SetSlotLimit(slotLimit);
 }
+
+#if defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_QA_PERF)
+void StartRaceBankProfile() noexcept
+{
+    if (auto* marker = std::fopen("qa-profile-race-banks", "rb")) {
+        std::fclose(marker);
+        profileRaceBanks = true;
+    }
+    if (auto* marker = std::fopen("qa-race-bank-reuse", "rb")) {
+        std::fclose(marker);
+        preferRaceBankBufferReuse = true;
+    }
+}
+#endif
 
 void LogActiveCodeBanks() noexcept
 {

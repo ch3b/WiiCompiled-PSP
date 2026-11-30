@@ -51,6 +51,9 @@ class PrelinkBankRelocationsTests(unittest.TestCase):
             result = output.read_bytes()
             records = [struct.unpack_from("<III", result, record_offset + i * 12)
                        for i in range(len(relocations))]
+            subprocess.run(["python3", str(SCRIPT), str(source), str(resident_map), str(output),
+                            "--compact-jumps"], check=True, capture_output=True, text=True)
+            compact = output.read_bytes()
         self.assertEqual(records, [
             (0, 8, 0x00010000),
             (4, 4, 0),
@@ -58,6 +61,14 @@ class PrelinkBankRelocationsTests(unittest.TestCase):
             (12, 10, 0x00020000),
             (16, 7, 0x08030000),
         ])
+        self.assertEqual(struct.unpack_from("<4sIII", compact), (b"MKWB", 2, 1, 20))
+        self.assertEqual(struct.unpack_from("<IIIII", compact, 16),
+                         (bank_address, len(code), code_offset, 1 << 16 | 4, record_offset))
+        self.assertEqual(struct.unpack_from("<I", compact, code_offset)[0],
+                         0x08000000 | (0x00010000 >> 2))
+        self.assertEqual(compact[code_offset + 4:record_offset], code[4:])
+        self.assertEqual(struct.unpack_from("<I", compact, record_offset)[0], 0)
+        self.assertEqual(list(struct.iter_unpack("<III", compact[record_offset + 4:])), records[1:])
 
 
 if __name__ == "__main__":

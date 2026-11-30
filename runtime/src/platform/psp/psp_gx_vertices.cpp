@@ -667,7 +667,7 @@ extern "C" void GXEnd()
     if (!expected) return;
     if (positions.size() != expected)
         throw std::runtime_error("Incomplete PSP GX primitive");
-#if defined(MKW_PSP_BOOT_TRACE)
+#if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_PERF)
     if (PspGx::SkipQaMenuFrame()) {
         expected = 0;
         return;

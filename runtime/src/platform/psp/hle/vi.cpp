@@ -488,7 +488,7 @@ void PaceToRetraceBoundary(Clock::time_point deadline) {
 
 } // namespace
 
-#if defined(MKW_PSP_BOOT_TRACE)
+#if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_PERF)
 void PspQaAdvanceRetrace()
 {
     VI_HLE_WaitForNextRetracePoll();

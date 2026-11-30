@@ -115,13 +115,14 @@ bool g_raceResourcesLoading = false;
 struct RaceTrace {
     CpuContext* volatile* activeCpu;
     const volatile uint32_t* translatedAddress;
+    unsigned samples;
 };
 
 int TraceRace(SceSize bytes, void* data)
 {
     if (bytes != sizeof(RaceTrace)) return 1;
     const auto trace = *static_cast<const RaceTrace*>(data);
-    for (unsigned sample = 0; sample < 120; ++sample) {
+    for (unsigned sample = 0; sample < trace.samples; ++sample) {
         sceKernelDelayThread(1000000);
         const volatile CpuContext* cpu = *trace.activeCpu;
         if (!cpu) continue;
@@ -137,10 +138,12 @@ int TraceRace(SceSize bytes, void* data)
         }
         uint32_t runningThread = 0;
         Memory::TryRead32(0x800000e4u, runningThread);
+        const uint32_t active = *trace.translatedAddress;
+        const uint32_t lr = cpu->lr;
         char line[240];
         std::snprintf(line, sizeof(line),
                       "[psp race trace] frame=%d active=%08x lr=%08x sp=%08x thread=%08x r3=%08x returns=%08x,%08x,%08x,%08x\n",
-                      g_gxFrameCount, *trace.translatedAddress, cpu->lr, sp, runningThread,
+                      g_gxFrameCount, active, lr, sp, runningThread,
                       cpu->gpr[3], returns[0], returns[1], returns[2], returns[3]);
         std::fputs(line, stderr);
     }
@@ -155,7 +158,12 @@ void StartRaceTrace()
     auto* marker = std::fopen("qa-race-trace", "rb");
     if (!marker) return;
     std::fclose(marker);
-    RaceTrace trace{&g_currentCpuContext, &RecompMod::g_currentTranslatedExecutionAddress};
+    unsigned samples = 120;
+    if (auto* longTrace = std::fopen("qa-race-trace-long", "rb")) {
+        std::fclose(longTrace);
+        samples = 480;
+    }
+    RaceTrace trace{&g_currentCpuContext, &RecompMod::g_currentTranslatedExecutionAddress, samples};
     const SceUID tracer = sceKernelCreateThread("WiiRaceTrace", TraceRace, 0x18, 16 * 1024,
                                               PSP_THREAD_ATTR_USER, nullptr);
     if (tracer < 0) return;
@@ -428,7 +436,7 @@ PPC_NATIVE_OVERRIDE_VOID(805419AC, func_805419AC, (CpuContext* ctx), (ctx));
 
 extern "C" void func_8051BC78(CpuContext* ctx)
 {
-#if defined(MKW_PSP_BOOT_TRACE)
+#if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_PERF)
     if (PspGx::SkipQaMenuFrame()) return;
 #endif
 #if defined(MKW_PSP_QA_PERF)
@@ -616,20 +624,38 @@ extern "C" void func_80229E04(CpuContext* ctx)
 #endif
         return;
     }
-    if (ctx->lr == layoutArchiveLinksReturn && g_sceneRuntimePool) {
-        CpuContext fallback = *ctx;
+    if (ctx->lr == layoutArchiveLinksReturn) {
+        const CpuContext request = *ctx;
         PspOriginalGuestNewAlignedArray(ctx);
         if (ctx->gpr[3]) return;
-        // NW4R links every archive into the accessor. An absent array
-        // leaves a null node in the list and stalls resource lookups.
-        fallback.gpr[4] = g_sceneRuntimePool;
-        CpuContextScope scope(&fallback);
-        PspOriginalGuestNewAlignedArray(&fallback);
-        ctx->gpr[3] = fallback.gpr[3];
-#if defined(MKW_PSP_BOOT_TRACE)
-        std::fprintf(stderr, "[psp layout] archive links fallback result=%08x\n", ctx->gpr[3]);
+
+        // Each archive owns a link in this array. Attaching a null link
+        // overwrites the list head and tail, then the resource lookup loops.
+        // All fallback heaps use the guest allocator so delete[] can find
+        // the owning heap and release the array with the scene.
+        ReadRaceWorkingHeaps(request);
+        const uint32_t originalHeap = request.gpr[4];
+        for (const uint32_t heap : {g_sceneRuntimePool, g_raceMem2Heap, g_raceMem1Heap}) {
+            if (!heap || heap == originalHeap || !Memory::Contains(heap, 0x1e) ||
+                (Memory::Read16(heap + 0x1c) & 1))
+                continue;
+            CpuContext fallback = request;
+            fallback.gpr[4] = heap;
+            CpuContextScope scope(&fallback);
+            PspOriginalGuestNewAlignedArray(&fallback);
+#if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_PERF)
+            char line[144];
+            std::snprintf(line, sizeof(line),
+                          "[psp layout] archive links fallback bytes=%u heap=%08x result=%08x\n",
+                          request.gpr[3], heap, fallback.gpr[3]);
+            std::fputs(line, stderr);
 #endif
-        return;
+            if (fallback.gpr[3]) {
+                ctx->gpr[3] = fallback.gpr[3];
+                return;
+            }
+        }
+        throw std::runtime_error("No PSP scene heap can allocate required layout archive links");
     }
     const bool homeMenuBuffer = (ctx->lr == 0x8051d804u && ctx->gpr[3] == 512 * 1024) ||
                                 (ctx->lr == 0x8051d84cu && ctx->gpr[3] == 0x18700u);
@@ -740,6 +766,35 @@ extern "C" void func_80226C04(CpuContext* ctx)
     const uint32_t heap = ctx->gpr[3];
     const uint32_t bytes = ctx->gpr[4];
     const uint32_t caller = ctx->lr;
+#if defined(MKW_PSP_QA_PERF)
+    if (g_raceResourcesLoading && caller == 0x80556bacu && bytes == 32) {
+        uint32_t handle = 0, tag = 0, heapStart = 0, heapEnd = 0;
+        uint32_t firstFree = 0, lastFree = 0, nextFree = 0, freeSize = 0;
+        if (Memory::Contains(heap, 20)) Memory::TryRead32(heap + 16, handle);
+        if (Memory::Contains(handle, 68)) {
+            Memory::TryRead32(handle, tag);
+            Memory::TryRead32(handle + 24, heapStart);
+            Memory::TryRead32(handle + 28, heapEnd);
+            Memory::TryRead32(handle + 60, firstFree);
+            Memory::TryRead32(handle + 64, lastFree);
+        }
+        if (firstFree >= 0x80000000u && Memory::Contains(firstFree, 16)) {
+            Memory::TryRead32(firstFree + 4, freeSize);
+            Memory::TryRead32(firstFree + 12, nextFree);
+        }
+        static unsigned records = 0;
+        const bool suspect = firstFree && (firstFree < heapStart || firstFree >= heapEnd ||
+            (nextFree && (nextFree < heapStart || nextFree >= heapEnd)));
+        if (records++ < 8 || suspect) {
+            char line[225];
+            std::snprintf(line, sizeof(line),
+                          "[psp model heap] heap=%08x handle=%08x tag=%08x range=%08x-%08x first=%08x tail=%08x size=%08x next=%08x align=%u\n",
+                          heap, handle, tag, heapStart, heapEnd, firstFree, lastFree,
+                          freeSize, nextFree, ctx->gpr[5]);
+            std::fputs(line, stderr);
+        }
+    }
+#endif
     // EGG operator delete frees through the pointer's owning heap.
     // Keep overflow inside the same scene so bulk teardown also reclaims it.
     constexpr uint32_t defaultNewAllocReturn = 0x802299fcu;
@@ -901,6 +956,7 @@ extern "C" void func_80518E10(CpuContext* ctx)
             g_raceResourcesLoading = true;
 #if defined(MKW_PSP_QA_PERF)
             StartRaceTrace();
+            PspCode::StartRaceBankProfile();
 #endif
 #if defined(MKW_PSP_BOOT_TRACE)
         std::fprintf(stderr,
@@ -1388,6 +1444,25 @@ PPC_NATIVE_OVERRIDE_VOID(808487EC, func_808487EC, (CpuContext* ctx), (ctx));
 extern "C" void PspOriginalTplPaletteInit(CpuContext* ctx);
 extern "C" void func_801B7410(CpuContext* ctx)
 {
+#if defined(MKW_PSP_QA_PERF)
+    const uint32_t palette = ctx->gpr[3];
+    uint32_t header[4]{};
+    const bool headerMapped = palette >= 0x80000000u && Memory::Contains(palette, sizeof(header));
+    if (headerMapped) {
+        for (uint32_t i = 0; i < 4; ++i)
+            header[i] = Memory::Read32(palette + 4 * i);
+    }
+    if (!headerMapped || header[0] != 0x0020af30u) {
+        uint32_t parent = 0, returnAddress = 0;
+        if (Memory::TryRead32(ctx->gpr[1], parent) && parent > ctx->gpr[1] && parent <= UINT32_MAX - 4)
+            Memory::TryRead32(parent + 4, returnAddress);
+        char line[180];
+        std::snprintf(line, sizeof(line),
+                      "[psp tpl invalid] lr=%08x parent=%08x palette=%08x mapped=%d words=%08x,%08x,%08x,%08x\n",
+                      ctx->lr, returnAddress, palette, headerMapped, header[0], header[1], header[2], header[3]);
+        std::fputs(line, stderr);
+    }
+#endif
 #if defined(MKW_PSP_BOOT_TRACE)
     static unsigned logged = 0;
     const uint32_t manager = Memory::Read32(0x809c1e38u);

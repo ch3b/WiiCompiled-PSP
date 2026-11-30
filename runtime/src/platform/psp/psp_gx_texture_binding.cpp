@@ -303,6 +303,11 @@ void PspGx::RefreshTexture()
         }
     }
     PSP_TEXTURE_CACHE_MISS();
+    // A queued draw can still reference an atlas entry or the scratch
+    // buffer. Complete the list before replacing any decoded pixels.
+#if defined(MKW_PSP_RUNTIME)
+    PspGx::FlushDrawBatch();
+#endif
 
     // Keep a small decoded-atlas working set. Larger textures use the
     // existing reusable scratch buffer so this cache stays within 256 KiB.
@@ -386,6 +391,9 @@ void PspGx::RefreshTexture()
 
 void PspGx::ClearDecodedTextureCache()
 {
+#if defined(MKW_PSP_RUNTIME)
+    PspGx::FlushDrawBatch();
+#endif
     // Menu texture conversions are useful while navigating, but retaining
     // them competes with course/model allocations once race loading begins.
     PspGx::BindTexture({});

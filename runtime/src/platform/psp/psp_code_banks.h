@@ -31,6 +31,7 @@ public:
 
 private:
     struct Bank {
+        // V2 packs the compact jump count into recordCount’s high 16 bits.
         uint32_t address, size, offset, recordCount, recordOffset;
     };
     std::FILE* file_;
@@ -39,6 +40,7 @@ private:
 #endif
     std::array<Bank, kMaxBanks> banks_{};
     size_t count_ = 0;
+    bool compactJumps_ = false;
     mutable size_t lastFoundBank_ = SIZE_MAX;
 };
 
@@ -56,14 +58,14 @@ public:
 
     private:
         friend class BankCache;
-        Lease(BankCache& cache, size_t slot, uint32_t entry, uint64_t profileStart, bool profileHot)
+        Lease(BankCache& cache, size_t slot, uint32_t entry, uint64_t profileStart, uint8_t profileKind)
             : cache_(&cache), slot_(slot), entry_(entry), profileStart_(profileStart),
-              profileHot_(profileHot) {}
+              profileKind_(profileKind) {}
         BankCache* cache_;
         size_t slot_;
         uint32_t entry_;
         uint64_t profileStart_ = 0;
-        bool profileHot_ = false;
+        uint8_t profileKind_ = 0;
     };
 
     BankCache(Banks& banks, std::span<uint32_t> memory, uint32_t base,
@@ -130,6 +132,9 @@ extern "C" bool PspReleaseIdleCodeBank() noexcept;
 extern "C" size_t PspReleaseIdleCodeBanks(size_t* releasedBytes) noexcept;
 extern "C" void PspSetPreferredCodeBankSlots(size_t preferredSlots) noexcept;
 extern "C" void PspSetCodeBankSlotLimit(size_t slotLimit) noexcept;
+#if defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_QA_PERF)
+void StartRaceBankProfile() noexcept;
+#endif
 void LogActiveCodeBanks() noexcept;
 BankCache::Lease AcquireBankEntry(uint32_t linkedAddress);
 

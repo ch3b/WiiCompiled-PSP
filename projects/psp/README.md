@@ -6,9 +6,9 @@ This directory contains the experimental PSP port work for WiiCompiled. It is an
 
 Last verified on November 30, 2026:
 
-- PPSSPP reaches the original menu flow and the 50cc, character, vehicle, drift, and cup selection screens. The 15 FPS menu target is not met: settled windows are usually about 1.5–3 FPS in PPSSPP.
-- Automated QA reaches the Luigi Circuit race transition and loads `Race/Course/beginner_course.szs`. The last race trace remains in course setup around presented frame 588, sampling animation evaluation, instance setup, and `MultiArcResourceAccessor::GetResource`. It has not verified the starting grid, controls, AI, or driving.
-- Physical PSP startup is unverified. Earlier tests reported `80020001` (“Game could not be started”) and one device power-off. PPSSPP success does not establish PSP compatibility; the hardware error has no confirmed root cause.
+- PPSSPP reaches the original 50cc, character, vehicle, drift, and cup selection screens. Matched full-render menu windows measured 1.24–3.69 FPS. The target is 15 newly presented frames per second.
+- Automated QA loads Luigi Circuit, enters the race scene and runs kart physics, collision, and AI controller updates through game counter 652. A dark course and broken intro text still prevent visual confirmation of the grid and manual driving.
+- The packager reclassifies an orphan all-zero PRX relocation section and preserves real relocation records. The revised EBOOT boots in PPSSPP. The physical PSP previously reported `80020001` and later powered off during startup. The current hardware build awaits verification.
 - Audio is deferred. Visual/menu cuts are limited to nonessential effects and previews; original selection and race logic must remain intact.
 
 See [`PORTING_STATUS.md`](PORTING_STATUS.md) for the detailed, dated execution history, build identities, logs, known regressions, and next diagnostic steps. Treat older entries as historical unless a later entry confirms them.
@@ -25,19 +25,16 @@ See [`PORTING_STATUS.md`](PORTING_STATUS.md) for the detailed, dated execution h
 
 The executable, resident map, and bank image are a matched set: `EBOOT.PBP`, `StaticR.map`, and `StaticR.banks` must come from the same link. Mixing them can fail relocation or dispatch at startup. Build products and personal game files are not source-controlled.
 
-## Performance findings
+## Response to expert review
 
-The current default-clock PPSSPP measurements show that menu frame time is mostly software scene/layout work, not display copy or code-bank reads on settled pages:
+| Review area | Result and remaining work |
+|---|---|
+| Single precision, memory reads, compiler | Five float sites in `Pane::CalculateMtx` passed arithmetic checks and the automated cup route. Matched timing changed by less than 1%. Grouped field reads and targeted `-O2` also gave no meaningful gain. Broader type inference and faster guest-memory access are candidates once profiling identifies a larger exclusive cost. |
+| Scene and GPU | Opt-in `qa-batch-gx` cut waits from 4,800 to 240 per 15 frames at the same 4,785 native submissions. The matched window improved from 2.398 to 2.474 FPS. On slower pages scene drawing takes about 10 seconds per 15 frames. Time the dynamic draw call in `ScnMgr::DrawMain` and separate layout and display-list work before choosing the next native replacement. |
+| Code banks and memory | Compact relocation records reduce the bank image from 42.3 to 34.1 MB with unchanged cache limits. All 189 banks produced identical relocated instructions at two test addresses. Race relocation time fell from 34.8 to 19.1 seconds over a matched 15-presentation transition, with about 12,500 bank loads in each run. Instruction reads still took about 32 seconds. Reduce repeated loads within the current memory budget and measure heap and stack headroom before adopting fixed overlays. |
+| Race and hardware | Fixed a failed allocation that zeroed archive links and restored shared HUD resources required by Grand Prix. A PSP stream guard detects positions outside the stream ring and lets the race pass the old frame-611 stall. Open issues are the raw audio cursor, the dark course, controls, and physical PSP startup. |
 
-- Scene drawing commonly takes about 5–6.3 seconds per 15 presented frames, with some slower windows.
-- Native GX submission is roughly 0.4–0.5 seconds in the same steady windows. Copy/scanout are much smaller.
-- `Pane::CalculateMtx` (`0x80078EF0`) takes about 1.15 seconds per 512 calls in one measured window. Its matrix concatenations take about 33 ms total per 512 calls, so further matrix-cache/FMA tuning is not a promising FPS fix.
-- A matrix cache hit about 10% of calls but changed matched menu timings by only about 1–2%; it remains an opt-in QA experiment, not an accepted optimization.
-- Bank work can slow transitions and some menu windows, but settled windows with zero bank loads are still slow. Reducing the bank cache further worsens menu reloads and is not the current priority.
-
-The shortest evidence-based next step is to profile the indirect layout draw call (`0x8007918C`) and the exclusive time inside the layout calculation. Optimize only the measured dominant part, behind a QA switch, while preserving the original routine as fallback. Compare identical menu windows and manually verify selection, highlight, accept, and Back before keeping a change. For course startup, measure resource lookup time and accessor-list traversal before attempting a cache; any index must respect archive attach/detach lifetime and must not retain pointers into unloaded archives.
-
-The target of 15 newly presented menu frames per second means no more than 1 second per 15 frames. Current PPSSPP windows are several times slower than that. Physical PSP frame rate has not been measured.
+The next FPS comparison should use default clock, full rendering, and one PPSSPP instance. Compare the same presented-frame windows and manually verify selection, highlight, accept, and Back. The fast-menu marker is for reaching the race sooner during diagnosis. Use the race color and depth trace to determine whether geometry disappears before framebuffer copy or at scanout.
 
 ## Local assets and build outputs
 
@@ -49,7 +46,7 @@ The PSP scripts use PSPDEV/PSPSDK (`psp-g++`, `psp-config`, `psp-ld`, and relate
 2. `projects/psp/build-translated-shards.sh` compiles generated translation shards for the PSP.
 3. `projects/psp/build-code-banks.sh` lays out and packages translated code banks, then links the resident EBOOT.
 
-Environment variables in the scripts select optimization mode, layout, output, memory budget, trace flags, and resident-symbol lists. Use separate output directories for experiments. QA macros and marker files such as `qa-auto-confirm`, `qa-race-trace`, `qa-profile-layout`, `qa-profile-matrix`, and `qa-profile-resources` are for PPSSPP diagnostics only; never copy a QA automation build to the physical PSP as a release candidate.
+Environment variables in the scripts select optimization mode, layout, output, memory budget, trace flags, and resident-symbol lists. `MKW_PSP_COMPACT_BANK_RELOCS=1` selects the compact bank format, and `MKW_PSP_STREAM_CURSOR_GUARD=1` applies the stream diagnostic when building the PAL shard. Use separate output directories for experiments. Keep QA macros and markers such as `qa-auto-confirm`, `qa-race-trace`, `qa-race-gx`, and `qa-batch-gx` in diagnostic packages.
 
 ## Regression and sharing rules
 
