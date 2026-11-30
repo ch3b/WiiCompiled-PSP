@@ -3,6 +3,9 @@
 #include <span>
 
 namespace PspGx {
+#if defined(MKW_PSP_QA_PERF)
+bool ShouldTraceRaceFrame();
+#endif
 struct Vertex {
     uint32_t rgba;
     float x, y, z;

@@ -426,3 +426,18 @@ fade. Earlier frame 600 still had black-quad alpha 141 and 35 color samples
 before the fade, so a late frame is needed before assigning the darkness
 to the fade, scene materials, or scanout. The bounded replay looks for
 frame 630 and writes `build/psp-upstream/gx-loss-post-fade-qa.log`.
+
+### Race color trace through scanout
+
+The older texture-copy trace counted the entire EFB for each copy, including
+small offscreen passes. It now samples only the actual clamped copy source.
+The new QA-only scanout trace reports the sampled nonblack count, peak RGB
+channel, XFB address, frame and display submission result. Join these against
+the GX copy records by frame and XFB address. This distinguishes darkness
+already present in the source from loss at display conversion or submission.
+
+The instrumented EBOOT linked successfully from the AX cursor bank layout
+and is staged at `build-psp/race-scanout-probe/package`. Its bounded replay
+is queued behind the in-progress unmodified race trace so the runs do not
+compete for the emulator. The new log is
+`build-psp/race-scanout-probe/ppsspp.log`. Runtime scanout evidence is pending.

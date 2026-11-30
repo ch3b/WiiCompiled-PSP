@@ -254,11 +254,11 @@ bool SampleRaceTarget()
     return g_gxFrameCount < 596 || g_gxFrameCount % 15 == 0;
 }
 
-unsigned CountColorSamples(const uint32_t* color)
+unsigned CountColorSamples(const uint32_t* color, ScreenRect area = {0, 0, kWidth, kHeight})
 {
     unsigned colored = 0;
-    for (unsigned y = 4; y < kHeight; y += 8)
-        for (unsigned x = 4; x < kWidth; x += 8)
+    for (int y = area.top + std::min(4, (area.bottom - area.top) / 2); y < area.bottom; y += 8)
+        for (int x = area.left + std::min(4, (area.right - area.left) / 2); x < area.right; x += 8)
             colored += (color[y * kStride + x] & 0xffffffu) != 0;
     return colored;
 }
@@ -703,6 +703,13 @@ extern "C" void GXApplyBPReg(u8 reg, u32 value)
 }
 
 namespace PspGx {
+#if defined(MKW_PSP_QA_PERF)
+bool ShouldTraceRaceFrame()
+{
+    return TraceRaceDraw() && SampleRaceTarget();
+}
+#endif
+
 static bool ClearRegion(ScreenRect region, uint32_t rgba, unsigned depth)
 {
     if (region.left >= region.right || region.top >= region.bottom) return true;
@@ -990,7 +997,7 @@ bool CopyTexture(uint32_t guestAddress, unsigned left, unsigned top,
             std::snprintf(line, sizeof(line),
                           "[psp race tex copy] frame=%d copy=%u color_samples=%u source=%u,%u %ux%u\n",
                           g_gxFrameCount, raceDrawStats.textureCopies,
-                          CountColorSamples(reinterpret_cast<const uint32_t*>(vram + kColor)),
+                          CountColorSamples(reinterpret_cast<const uint32_t*>(vram + kColor), source),
                           left, top, sourceWidth, sourceHeight);
             std::fputs(line, stderr);
         }

@@ -1,5 +1,6 @@
 #include "psp_menu_timing.h"
 #include "psp_framebuffer.h"
+#include "psp_gx_target.h"
 #include "memory.h"
 
 #include <algorithm>
@@ -9,6 +10,10 @@
 #include <pspdisplay.h>
 #include <pspdebug.h>
 #include <pspge.h>
+
+#if defined(MKW_PSP_QA_PERF)
+extern "C" int g_gxFrameCount;
+#endif
 
 namespace {
 constexpr unsigned kWidth = 480, kHeight = 272, kStride = 512;
@@ -145,6 +150,23 @@ void PspPresentXfb(uint32_t address, uint32_t width, uint32_t height)
     }
     const int result = sceDisplaySetFrameBuf(target, kStride, PSP_DISPLAY_PIXEL_FORMAT_8888,
                                              PSP_DISPLAY_SETBUF_NEXTFRAME);
+#if defined(MKW_PSP_QA_PERF)
+    if (address && PspGx::ShouldTraceRaceFrame()) {
+        unsigned colored = 0;
+        unsigned peak = 0;
+        for (unsigned y = 4; y < kHeight; y += 8) {
+            for (unsigned x = 4; x < kWidth; x += 8) {
+                const auto rgb = target[y * kStride + x];
+                const unsigned brightness = std::max({rgb & 255u, (rgb >> 8) & 255u,
+                                                      (rgb >> 16) & 255u});
+                colored += brightness != 0;
+                peak = std::max(peak, brightness);
+            }
+        }
+        std::fprintf(stderr, "[psp race scanout] frame=%d xfb=%08x color_samples=%u peak=%u result=%d\n",
+                     g_gxFrameCount, address, colored, peak, result);
+    }
+#endif
 #if defined(MKW_PSP_BOOT_TRACE)
     static unsigned submissions = 0;
     if (++submissions <= 3 || submissions % 30 == 0 || result < 0) {
