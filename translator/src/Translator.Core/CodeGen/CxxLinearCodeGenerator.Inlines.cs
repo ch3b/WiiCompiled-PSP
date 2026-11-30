@@ -170,7 +170,7 @@ public sealed partial class CxxLinearCodeGenerator
                     ScalarInlineKind.HelperCall =>
                         $"{scalarSpec.Helper}({string.Join(", ", arguments)})",
                     ScalarInlineKind.RoundedBinary =>
-                        $"static_cast<double>({(scalarSpec.NoNiVariant
+                        $"PpcWidenRoundedSingleInline({(scalarSpec.NoNiVariant
                             ? $"static_cast<float>({arguments[0]} {scalarSpec.Operator} {arguments[1]})"
                             : $"PpcForceSingleValueInline({arguments[0]} {scalarSpec.Operator} {arguments[1]})")})",
                     _ => throw new InvalidOperationException(

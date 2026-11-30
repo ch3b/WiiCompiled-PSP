@@ -50,6 +50,7 @@ if [ "${MKW_PSP_AX_CURSOR_NORMALIZE:-0}" = 1 ]; then
     test -f "$MKW_PSP_AX_CURSOR_SHARD"
 fi
 export MKW_PSP_STREAM_CURSOR_SHARD MKW_PSP_AX_CURSOR_SHARD
+export MKW_PSP_FAST_SINGLE_WIDEN="${MKW_PSP_FAST_SINGLE_WIDEN:-0}"
 printf '%s\n' "$@" | xargs -P 6 -I '{}' sh -c '
     set -eu
     name=${1##*/}
@@ -64,10 +65,22 @@ printf '%s\n' "$@" | xargs -P 6 -I '{}' sh -c '
             python3 projects/psp/guard-stream-cursor.py "$1" "$source"
         fi
     fi
+    widen_flag=
+    if [ "$MKW_PSP_FAST_SINGLE_WIDEN" = 1 ]; then
+        # Existing local shards may have been emitted before the translator
+        # started naming this conversion explicitly.
+        widened="$object.widen.cpp"
+        trap '\''rm -f "$object.cursor.cpp" "$widened"'\'' 0
+        sed -e "s/static_cast<double>(PpcForceSingleValueInline(/PpcWidenRoundedSingleInline(PpcForceSingleValueInline(/g" \
+            -e "s/static_cast<double>(static_cast<float>(/PpcWidenRoundedSingleInline(static_cast<float>(/g" \
+            "$source" > "$widened"
+        source="$widened"
+        widen_flag=-DMKW_PSP_FAST_SINGLE_WIDEN
+    fi
     # Switch jump tables land in read-only sections that are not banked with
     # their translated function. Use branches so banked code never jumps
     # through an unresident table.
-    psp-g++ -std=c++20 -DMKW_PSP_RUNTIME $MKW_PSP_TRANSLATED_TRACE_FLAG "-$MKW_PSP_OPT" -fno-jump-tables \
+    psp-g++ -std=c++20 -DMKW_PSP_RUNTIME $MKW_PSP_TRANSLATED_TRACE_FLAG $widen_flag "-$MKW_PSP_OPT" -fno-jump-tables \
         -ffunction-sections -fdata-sections -Iruntime/include -Igenerated -I. -I"${1%/*}" \
         -c "$source" -o "$object.tmp" 2>"$object.log"
     mv "$object.tmp" "$object"

@@ -260,6 +260,22 @@ inline float PpcForceSingleValueInline(double value)
     return converted;
 }
 
+static inline double PpcWidenRoundedSingleInline(float value)
+{
+#if defined(MKW_PSP_FAST_SINGLE_WIDEN)
+    // Allegrex has no binary64 FPU. Construct the exact binary64 bits for
+    // normal binary32 inputs and keep the existing conversion for edge cases.
+    const uint32_t bits = PpcBitCastToU32Inline(value);
+    const uint32_t exponent = (bits >> 23) & 255u;
+    if (exponent - 1u < 254u) {
+        const uint32_t high = (bits & 0x80000000u) | ((exponent + 896u) << 20) |
+                              ((bits >> 3) & 0xfffffu);
+        return PpcBitCastToDoubleInline((uint64_t(high) << 32) | (bits << 29));
+    }
+#endif
+    return static_cast<double>(value);
+}
+
 inline float PpcFlushSingleForNiInline(float value)
 {
     if (!MkwHostNiActiveInline())

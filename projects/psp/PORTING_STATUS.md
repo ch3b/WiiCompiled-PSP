@@ -597,3 +597,23 @@ TEV menu check and recognizes guest powerdown as a terminal failure.
 The promotion only avoids bank 156 when the caller uses that entry via
 a resident reference. Measure whether it passes the previous setup
 failure before retaining the change or interpreting its rendering.
+
+### TEV menu regression window and scalar widening experiment
+
+The full-render TEV control and candidate reached presented frame 120.
+Frames 90–120 measured 2.399 and 2.401 FPS respectively. Both reported
+4,785 submissions per 15 frames, no bank loads and the same free kernel
+memory. This timing window does not establish visual or input parity.
+The targeted bank-156 residency retry is running the race route now.
+
+The translator emits over 23,000 single-result widening expressions
+across the current local shards. The opt-in PSP fast widening path
+constructs exact binary64 bits for normal binary32 inputs and retains
+the existing cast for zero, subnormal, infinity and NaN. Host comparison
+passed for sampled fractions across all exponents and both signs.
+The PSP compiler's assembly only calls `__extendsfdf2` on the fallback
+branch. `MKW_PSP_FAST_SINGLE_WIDEN=1` selects this path in the local shard
+build. An older generated shard also compiled through that build path.
+The wider rebuild is running under `build-psp/fast-single-widen`.
+Measure code bytes, bank working set and menu FPS before drawing a
+performance conclusion. Keep the feature opt-in through the comparison.
