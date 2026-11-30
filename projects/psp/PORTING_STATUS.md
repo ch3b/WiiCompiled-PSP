@@ -290,3 +290,33 @@ Deep startup trace copied to the physical Memory Stick on November 30: EBOOT.PBP
 - Flattening 721 `MenuSingle` BRLAN assets to their final keys did not change the pane dirty-state ratio or settled scene time (about 3.54 s per 15 presentations). This broad experiment is not retained in the asset script. The narrower static `bg_Loop.brlan` transform remains as a visual simplification for the previously reported buggy class backgrounds; it did not improve FPS. QA comparisons: `build/psp-upstream/pane-{target,direct,state}-qa.log` and `menu-animations-static-qa.log`.
 - `specialize-menu-float.py` now offers bounded `--profile-child-targets`, `--profile-dirty-states`, and `--direct-self-recursion` experiments. `stage-qa-build.py --menu-single` stages a one-file `DATA-PSP` overlay while linking unrelated local assets. The option is diagnostic only; no physical PSP result is claimed.
 - **Next PSP-first target:** rewrite the hot pane matrix traversal/calculation around the existing guest layout data and PSP Allegrex FPU, preserving translated fallback for unhandled pane types and exact behavior. Do not spend another iteration on comparator changes, generic bank-cache tuning, or more single-precision substitutions without a changed exclusive profile. Menu remains below 5 FPS in PPSSPP; Luigi Circuit visual rendering, manual controls, and physical PSP startup are still unverified.
+
+## Expert handoff — menu FPS investigation (Nov 30, 2026)
+
+### Goal and current milestone
+
+- Primary near-term target is **15 newly presented frames/s on stable PPSSPP menu pages** (no more than 1.00 s per 15 frames) to shorten the development feedback loop. Do not treat route automation, page transitions, or synchronous course loading as stable-menu performance.
+- Earlier matched samples reached about 3.68 FPS (30–45), 2.40 (90–120), 1.25 (150–195), 2.16 (240–270), and 2.70 (315–345). The varying results depend heavily on page and sampled interval.
+- The latest run still traversed the menu to Mushroom Cup selection and entered the dark course transition. It did **not** verify a visible starting grid or manual driving. General race traces in earlier entries show game/race update progression; visual course playability remains unresolved.
+
+### Latest diagnostic build and measurement
+
+- Opt-in `--optimize-draw-o2` was added to `projects/psp/specialize-menu-float.py`. It annotates only translated `func_8059ED68` (`RendererMenu::DrawModels`) and `func_8059F508` (`RendererMenu::Draw`) with GCC O2; other translated code retains Os. Built candidate: `build-psp/psp-menu-draw-o2-qa/`, EBOOT SHA-256 `59d4fcceb71ecf09871a2a3812e6bf63b91fd4d313ad30ba884e8fe5176550b2`.
+- Current diagnostic windows were about 1.54 FPS (shown 30–45), 1.17 (60–75), 0.98 (90–105), 0.74 (120–135), 1.05 (165–180), 0.86 (225–240), 0.70 (255–270), and 0.79 (285–300). These are **not comparable A/B evidence**: route transitions and course-load work contaminate the windows and they were not matched to the earlier stable-page windows. Do not report a confirmed regression or gain from this run.
+- At shown=300, profile totals were `scene_draw` 12.277 s / 15 frames, `section_update` 1.988 s, `native_draw` 0.572 s, code-bank work 6.149 s across 1,281 loads, and bank cache about 5.5 MiB. Scopes overlap; the sample is mixed route/load, not a stable menu baseline.
+- The prior full-render profile singled out `RendererMenu::Draw` (`0x8059F508`) at 11.85 s over calls 64–96; lights took 0.19 s, completion 0.005 s, and root switch 0.031 s. For a separate 15-presentation window, total scene draw was 10.19 s, with 0.49 s native GX submission (inclusive timing overlap applies). This is the strongest current call-site lead, but collect **exclusive** and stable-page costs before designing a large rewrite.
+- Full log: `build/psp-upstream/draw-o2-repro.log`. Failed model-skip attempt logs: `build/psp-upstream/menu-no-models-services.log` (services build passed) and `build/psp-upstream/menu-no-models-link.log` (link failed). Logs and candidate are ignored local artifacts, not committed.
+
+### Failed experiment / regression guard
+
+- A native override experiment intended to skip character/vehicle model rendering failed at link with `psp-objcopy: --redefine-sym: Multiple redefinition of symbol "func_8059ED68"`. Its source edits were reverted; no model-skip runtime change remains. Rework only with a non-conflicting native override/dispatch design. Preserve original selection/input semantics and compare screenshots and manual controls.
+- The O2 change is an opt-in experiment, not a proven FPS optimization and not default-on. Earlier targeted tests also found less than 1% timing change from direct self-recursion, no meaningful gain from single-precision conversion, and no stable-menu gain from broad animation flattening. Depth sorting took only ~7 ms/704 calls. Avoid repeating these experiments without new profile evidence.
+
+### Next expert actions
+
+1. Run a fair Os-vs-O2 A/B on the **same settled page** using the same PPSSPP build/settings, clock, save, game assets, cache, and build except for the marker. Wait out transition/load spikes; report each 15-frame interval and page identity.
+2. Add/enable exclusive timers for `RendererMenu::Draw`, its major children, `Section::Draw`, native GX preparation/submission, and bank load/read/relocation work. Keep inclusive timings labeled and avoid summing overlapping scopes.
+3. Implement the highest measured PSP Allegrex CPU hot path behind a QA marker with the translated implementation available as fallback. Do not change game update/input cadence. Compare frame time, rendered pixels/menu highlight, input selection and Back behavior, bank churn and memory.
+4. Keep the independent Luigi Circuit milestone separate: capture the load transition and diagnose why the scene is dark; claim playable only after a visible grid, input response, AI and driving are verified.
+
+At handoff the last known previously working route reached cup selection, and current candidate also reaches the cup selector before entering a dark course transition. Physical PSP boot and performance are not verified by the latest experiment. See `README.md`'s dated expert handoff for the concise results table and the immutable EBOOT identity.

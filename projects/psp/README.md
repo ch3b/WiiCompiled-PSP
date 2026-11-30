@@ -27,6 +27,27 @@ The executable, resident map, and bank image are a matched set: `EBOOT.PBP`, `St
 
 ## Response to expert review
 
+## Expert handoff — PPSSPP menu FPS (November 30, 2026)
+
+**Primary objective: reach 15 newly presented frames per second in PPSSPP on the stable menu pages.** This is a feedback-loop target; preserve normal selection/input and do not count auto-confirm or course-loading time as stable-menu FPS. A 15-frame window must take at most 1.00 s. The broader port goal remains Luigi Circuit with visible grid and controllable driving.
+
+| Evidence | Result | How to interpret it |
+|---|---:|---|
+| Earlier matched menu windows, control | ~3.68 FPS (30–45), 2.40 FPS (90–120), 1.25 FPS (150–195), 2.16 FPS (240–270), 2.70 FPS (315–345) | These are the comparable settled-menu reference samples already recorded in the status history; variation by page/window is substantial. |
+| Latest `--optimize-draw-o2` diagnostic run | ~1.54, 1.17, 0.98, 0.74, 1.05, 0.86, 0.70 and 0.79 FPS across sampled 15-frame intervals | Not a valid A/B regression claim: page transitions/course-load work contaminate several windows, and they were not aligned to baseline page/frame windows. The result does not establish an O2 gain. |
+| Latest profile at shown=300 | `scene_draw` 12.277 s / 15 frames; `section_update` 1.988 s; `native_draw` 0.572 s; code-bank work 6.149 s (1,281 loads); bank cache ~5.5 MiB | Inclusive scopes overlap. The high total reflects mixed route/load work, so profile stable pages separately before choosing a fix. |
+| Progression | Reached Mushroom Cup selection with Luigi Circuit first; automated route entered the dark course-loading/race transition | No verified visible starting grid or manual driving. This is not yet a playable-course milestone. |
+
+The prior full-render profile identifies translated `RendererMenu::Draw` (`0x8059F508`) as a major hot path: 11.85 s over calls 64–96, compared with 0.19 s for lights, 0.005 s for completion, and 0.031 s for root switch. In a separate 15-presentation window, scene draw took 10.19 s, including 0.49 s native submission (timers overlap). The measured `Pane::CalculateMtx` direct-recursion, float, and animation-flattening experiments did not materially improve matched menu timing. Depth sorting was only ~7 ms over 704 calls. See the dated details in [`PORTING_STATUS.md`](PORTING_STATUS.md).
+
+The new `projects/psp/specialize-menu-float.py --optimize-draw-o2` option applies GCC O2 only to translated `RendererMenu::DrawModels` (`0x8059ED68`) and `RendererMenu::Draw` (`0x8059F508`), leaving other translated code at Os. This was built as `build-psp/psp-menu-draw-o2-qa` and run in PPSSPP, but is an **unproven diagnostic**, not a default optimization. Compare it against the Os control on the same settled page, frame windows, emulator settings, save/assets and cache configuration before retaining or extending it.
+
+A separate attempt to bypass menu character/vehicle models was rolled back after linking failed with `psp-objcopy: --redefine-sym: Multiple redefinition of symbol "func_8059ED68"`. No model-skip change is in the source. Revisit only with a clean native override/dispatch design and checks for visual and menu-selection parity; do not mask translated behavior or conflate this failed build with an FPS result.
+
+Latest detailed local (ignored) run artifacts: `build/psp-upstream/draw-o2-repro.log`; failed experiment logs: `build/psp-upstream/menu-no-models-services.log` and `build/psp-upstream/menu-no-models-link.log`. Candidate folder: `build-psp/psp-menu-draw-o2-qa/`. These files are intentionally not committed because logs/builds can contain local paths and generated assets. The candidate EBOOT SHA-256 recorded for reproducibility is `59d4fcceb71ecf09871a2a3812e6bf63b91fd4d313ad30ba884e8fe5176550b2`.
+
+**Recommended expert pass:** first make a fair, same-page Os-vs-O2 comparison with logs recording page identity, newly presented frame intervals, wall time, scene exclusive time, native GX time, bank loads/bytes, and emulator settings. Then optimize the largest exclusive PSP CPU cost in the menu hot path, keeping an opt-in QA marker and translated fallback. Verify screenshots plus manual select/Back behavior and confirm no bank/cache or course-load regression. Aim for 15 FPS; report intermediate values honestly. Do not spend the next pass on already-negative float, generic dispatch, depth-sort, or broad animation-flattening experiments unless the new profile changes their measured cost.
+
 | Review area | Result and remaining work |
 |---|---|
 | Single precision, memory reads, compiler | Five float sites in `Pane::CalculateMtx` passed arithmetic checks and the automated cup route. Matched timing changed by less than 1%. Grouped field reads and targeted `-O2` also gave no meaningful gain. Broader type inference and faster guest-memory access are candidates once profiling identifies a larger exclusive cost. |

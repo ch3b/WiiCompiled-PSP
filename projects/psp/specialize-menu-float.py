@@ -8,13 +8,21 @@ from pathlib import Path
 
 def transform(source, profile=False, resolve_fields=False, optimize_o2=False,
               profile_child_targets=False, profile_dirty_states=False,
-              direct_self_recursion=False):
+              direct_self_recursion=False, optimize_draw_o2=False):
     if optimize_o2:
         for address in ("80078EF0", "800791F0", "8007A970", "8007A990"):
             decl = f'extern "C" void func_{address}(CpuContext* MKW_RESTRICT ctx)\n{{'
             if source.count(decl) != 1:
                 raise ValueError(f"unexpected layout routine definition {address}")
             source = source.replace(decl, decl.replace("void", '__attribute__((optimize("O2"))) void', 1))
+    if optimize_draw_o2:
+        for address in ("8059ED68", "8059F508"):
+            decl = f'extern "C" void func_{address}(CpuContext* MKW_RESTRICT ctx)\n{{'
+            if source.count(decl) != 1:
+                raise ValueError(f"unexpected menu draw routine definition {address}")
+            source = source.replace(decl, decl.replace("void", '__attribute__((optimize("O2"))) void', 1))
+    if (optimize_o2 or optimize_draw_o2) and not (
+            profile or resolve_fields or profile_child_targets or profile_dirty_states or direct_self_recursion):
         return source
 
     start = '#line 1 "func_80078EF0.cpp"\n'
@@ -269,6 +277,8 @@ if __name__ == "__main__":
                       help="Measure indirect child targets in Pane::CalculateMtx")
     mode.add_argument("--profile-dirty-states", action="store_true",
                       help="Count Pane::CalculateMtx clean and recalculated paths")
+    mode.add_argument("--optimize-draw-o2", action="store_true",
+                      help="Compile RendererMenu::Draw and DrawModels at -O2")
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--direct-self-recursion", action="store_true",
@@ -276,4 +286,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     args.output.write_text(transform(args.source.read_text(), args.profile, args.resolve_fields,
                                      args.optimize_o2, args.profile_child_targets,
-                                     args.profile_dirty_states, args.direct_self_recursion))
+                                     args.profile_dirty_states, args.direct_self_recursion,
+                                     args.optimize_draw_o2))
