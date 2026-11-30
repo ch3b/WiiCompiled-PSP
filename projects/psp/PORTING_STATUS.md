@@ -577,3 +577,23 @@ a material part of the 15 FPS gap.
 
 The entry-aware TEV candidate has taken over PPSSPP and loaded StaticR.
 Its race rendering and bank captures are still pending.
+
+### TEV candidate race setup regression
+
+The stage 0 candidate reached frame 588, but before the first race scene
+transition it exited through the PSP runtime after failing to allocate
+bank 156 (229,136 bytes). Sixteen active banks pinned 3,151,852 bytes,
+and the kernel reported 81,920 bytes free with a 65,536-byte largest block.
+PPSSPP stayed open at its menu after the guest called `sceKernelExitGame`.
+The later ISO warnings were from the emulator screen after that exit.
+
+The failed linked entry `0x019b7adc` is `func_80124894`, 1,220 bytes of
+translated text. Reused the existing resident-list mechanism with this
+one function, with no larger cache or smaller guest arena. The retry
+linked, and the resident ELF confirms the full 1,220-byte symbol at
+`0x000915b0`. The opt-in list and matched build are under
+`build-psp/race-tev-stage0-resident156`. Its replay waits for the full-render
+TEV menu check and recognizes guest powerdown as a terminal failure.
+The promotion only avoids bank 156 when the caller uses that entry via
+a resident reference. Measure whether it passes the previous setup
+failure before retaining the change or interpreting its rendering.
