@@ -441,3 +441,23 @@ and is staged at `build-psp/race-scanout-probe/package`. Its bounded replay
 is queued behind the in-progress unmodified race trace so the runs do not
 compete for the emulator. The new log is
 `build-psp/race-scanout-probe/ppsspp.log`. Runtime scanout evidence is pending.
+
+### Race bank access trace
+
+Historical race windows repeatedly show more than 3,300 replacements per
+4,096 misses, with multiple hot banks recurring from frame 600 through 649.
+Testing a different policy needs hits as well as misses. The new QA marker
+`qa-race-bank-access` captures the bank transition sequence in frames
+615–617 with a fixed 8 KiB buffer. Each frame logs the full transition and
+written byte counts so incomplete captures can be rejected. This adds no
+state or work to non-QA builds.
+
+The combined bank-access and scanout package linked at
+`build-psp/race-bank-access/package`. Its replay replaces the queued
+scanout-only run and starts when the live control finishes. Compare
+`report-race-bank-access.py TRACE --transitions COUNT` at 12, 24 and 32
+slots. Optimal misses with full foresight lower-bound misses for a
+fixed-size cache without prefetch or pinned-bank constraints. If even this
+model misses frequently, prioritize data from the access trace to guide
+placement or reduce the code working set. Host checks on known sequences
+passed. A real race capture remains pending.

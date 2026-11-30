@@ -45,6 +45,43 @@ void TraceStartupBankCall(const char* phase, uint32_t linked, uint32_t address) 
 bool profileRaceBanks = false;
 bool preferRaceBankBufferReuse = false;
 
+bool traceRaceBankAccess = false;
+
+void TraceRaceBankAccess(size_t bank)
+{
+    // Consecutive requests to the same bank cannot change an ideal or LRU
+    // simulation. Capture a bounded window past the opening fade.
+    constexpr int firstFrame = 615, lastFrame = 617;
+    constexpr size_t capacity = 8192;
+    static_assert(PspCode::kMaxBanks <= 256);
+    static std::array<uint8_t, capacity> sequence{};
+    static int frame = -1;
+    static size_t count = 0, previous = PspCode::kMaxBanks;
+
+    const int current = g_gxFrameCount;
+    if (current != frame && count) {
+        char path[64];
+        std::snprintf(path, sizeof(path), "race-bank-access-%d.bin", frame);
+        size_t written = 0;
+        if (auto* file = std::fopen(path, "wb")) {
+            written = std::fwrite(sequence.data(), 1, std::min(count, capacity), file);
+            if (std::fclose(file) != 0) written = 0;
+        }
+        std::fprintf(stderr, "[psp race bank access] frame=%d transitions=%zu written=%zu\n",
+                     frame, count, written);
+        count = 0;
+    }
+    if (current < firstFrame || current > lastFrame) return;
+    if (current != frame) {
+        frame = current;
+        previous = PspCode::kMaxBanks;
+    }
+    if (bank == previous) return;
+    previous = bank;
+    if (count < capacity) sequence[count] = static_cast<uint8_t>(bank);
+    ++count;
+}
+
 void ProfileRaceBankMiss(size_t bank, uint32_t entry, size_t bytes, bool evictedOther,
                          unsigned idleReleases, bool reusedBuffer)
 {
@@ -519,6 +556,9 @@ size_t BankCache::ReleaseAllIdleAllocations(size_t& releasedBytes) noexcept
 BankCache::Lease BankCache::Acquire(uint32_t linkedEntry)
 {
     const size_t bank = banks_.FindBank(linkedEntry);
+#if defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_QA_PERF)
+    if (traceRaceBankAccess) TraceRaceBankAccess(bank);
+#endif
 
     size_t selected = bankSlots_[bank] ? bankSlots_[bank] - 1u : slotCount_;
     if (selected == slotCount_) {
@@ -829,6 +869,10 @@ extern "C" void PspSetCodeBankSlotLimit(size_t slotLimit) noexcept
 #if defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_QA_PERF)
 void StartRaceBankProfile() noexcept
 {
+    if (auto* marker = std::fopen("qa-race-bank-access", "rb")) {
+        std::fclose(marker);
+        traceRaceBankAccess = true;
+    }
     if (auto* marker = std::fopen("qa-profile-race-banks", "rb")) {
         std::fclose(marker);
         profileRaceBanks = true;
