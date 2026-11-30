@@ -563,3 +563,17 @@ and replaced the earlier queued test. When a capture is available, pass
 transition count to the analyzer. The control reproduced 35 nonblack
 EFB samples at frame 630. The alpha menu comparison took over the
 emulator after that checkpoint.
+
+### GX alpha menu comparison result
+
+The matched lean builds completed the full-render frames 90–120 window.
+Control took 12.512 s (2.398 FPS) and candidate took 12.517 s (2.397 FPS).
+Both submitted 4,785 native draws per 15-frame interval, loaded no banks
+in the measured intervals, and reported the same free and largest kernel
+memory blocks. Scene draw totals were 10.251 s control and 10.249 s
+candidate. Keep the bounded alpha setup with its matching host results,
+but measured menu performance gives no reason to pursue alpha setup as
+a material part of the 15 FPS gap.
+
+The entry-aware TEV candidate has taken over PPSSPP and loaded StaticR.
+Its race rendering and bank captures are still pending.
