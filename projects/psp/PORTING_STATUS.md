@@ -617,3 +617,25 @@ build. An older generated shard also compiled through that build path.
 The wider rebuild is running under `build-psp/fast-single-widen`.
 Measure code bytes, bank working set and menu FPS before drawing a
 performance conclusion. Keep the feature opt-in through the comparison.
+
+### Bank 156 retry and widening build result
+
+The single-function residency retry reached frame 588 and then failed
+on bank 156 again, this time through `func_80124CC0` at linked address
+`0x019b84b8`. The largest free block was 67,328 bytes versus the bank's
+229,136-byte instruction payload. The failure moved to a second entry
+in the same bank. The next build splits the original bank's guest
+interval at 0x801284b4, 0x8012b2c4, 0x8012e52c, 0x801322fc and preserves
+the following bank boundary at 0x80132630. Planned pieces are at most
+57,324 instruction bytes before link alignment. This tests a lower
+contiguous allocation requirement with the same guest arena and
+slot budget. Build and replay are queued under
+`build-psp/race-tev-stage0-split156`.
+
+The fast-widen translation and PSP package linked. The C# translator
+core built with zero warnings or errors. The comparison packs share
+the same runtime services and menu residency list. Relative to the
+control, the candidate EBOOT is 8,272 bytes larger and the bank file is
+28,248 bytes larger. The full-render PPSSPP comparison is running under
+`build-psp/fast-single-widen`. The next race build waits for that
+benchmark so no compiler load affects its timings.
