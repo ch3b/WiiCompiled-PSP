@@ -733,3 +733,28 @@ free blocks before drawing a memory conclusion.
 
 The neutral vertex RGB race probe has started in PPSSPP. Its matched
 control reproduces 35 nonblack EFB samples at the post-fade checkpoint.
+
+### Physical PSP split-bank boot result
+
+The mounted card's EBOOT matches the installed diagnostic hash. Its
+fresh log reaches application entry, guest scheduler and bank-cache
+initialization, and translated Wii startup. It records 41 completed
+bank-load checkpoints and 71 CPU samples, all at frame zero. The last
+timed sample is guest `0x80226c04`, LR `0x80226c5c`. The final recorded
+call releases resolve to guest `0x80008e7c` and `0x80008e80` in the
+split layout. The latter also appears in the prior physical startup
+trace. No fatal message or first frame was recorded, so the log
+narrows the startup window without establishing the cause. Local
+copy: `build-psp/psp-split156-hardware-logs/physical-latest.log`.
+
+The fresh hardware log does contain all 14 recorded ProcessMeter GPR
+stack reads with successful returns. The final two guest routines are
+trivial returns; the old log did not print their caller LR, and its
+"released" marker preceded the actual lease decrement. The new sampler
+resolves the target addresses from the linked layout rather than using
+the old hardcoded address, records guest LR/SP, and brackets release
+for those named startup targets. Logging remains bounded to 4,096
+records. The updated EBOOT, map and banks linked and were byte verified
+in `build-psp/psp-split156-hardware-caller/UPDATE`. This diagnostic has
+not yet run on the device. Its data and saves are the same as the
+installed split-bank package.

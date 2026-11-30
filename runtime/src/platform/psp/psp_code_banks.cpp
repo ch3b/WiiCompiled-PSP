@@ -1,5 +1,8 @@
 #include "psp_code_banks.h"
 #include "psp_menu_timing.h"
+#if defined(MKW_PSP_BOOT_SAMPLER)
+#include "guest_abi/cpu_context.h"
+#endif
 
 #include <algorithm>
 #include <cstring>
@@ -25,17 +28,35 @@ extern "C" int g_gxFrameCount;
 
 namespace {
 #if defined(MKW_PSP_BOOT_SAMPLER)
-constexpr uint32_t kStartupListAppend = 0x0186c370u;
+const char* StartupTraceTarget(uint32_t address)
+{
+#if defined(MKW_PSP_BOOT_ENTRY_LIST_APPEND)
+    if (address == MKW_PSP_BOOT_ENTRY_LIST_APPEND) return "List_Append";
+#endif
+#if defined(MKW_PSP_BOOT_ENTRY_METER)
+    if (address == MKW_PSP_BOOT_ENTRY_METER) return "ProcessMeter";
+#endif
+#if defined(MKW_PSP_BOOT_ENTRY_8E7C)
+    if (address == MKW_PSP_BOOT_ENTRY_8E7C) return "80008E7C";
+#endif
+#if defined(MKW_PSP_BOOT_ENTRY_8E80)
+    if (address == MKW_PSP_BOOT_ENTRY_8E80) return "80008E80";
+#endif
+    return "";
+}
 bool traceStartupCalls = false;
 void TraceStartupBankCall(const char* phase, uint32_t linked, uint32_t address) noexcept
 {
     static unsigned records = 0;
-    if (records >= 4096 || (!traceStartupCalls && linked != kStartupListAppend)) return;
+    const char* target = StartupTraceTarget(linked);
+    if (records >= 4096 || (!traceStartupCalls && !*target)) return;
     ++records;
+    const auto* cpu = TryGetCpuContext();
     if (auto* log = std::fopen("wiicompiled-boot.log", "a")) {
-        std::fprintf(log, "bank call %s linked=%08lx native=%08lx%s\n", phase,
-                     static_cast<unsigned long>(linked), static_cast<unsigned long>(address),
-                     linked == kStartupListAppend ? " List_Append" : "");
+        std::fprintf(log, "bank call %s linked=%08lx native=%08lx lr=%08lx sp=%08lx %s\n",
+                     phase, static_cast<unsigned long>(linked), static_cast<unsigned long>(address),
+                     static_cast<unsigned long>(cpu ? cpu->lr : 0),
+                     static_cast<unsigned long>(cpu ? cpu->gpr[1] : 0), target);
         std::fclose(log);
     }
 }
@@ -473,10 +494,14 @@ BankCache::Lease::~Lease()
         RecordHotFunctionTime(profileKind_, sceKernelGetSystemTimeWide() - profileStart_);
 #endif
 #if defined(MKW_PSP_BOOT_SAMPLER)
-    TraceStartupBankCall("released", cache_->banks_.Address(slot.bank) + (entry_ - slot.address), entry_);
+    const auto linked = cache_->banks_.Address(slot.bank) + (entry_ - slot.address);
+    TraceStartupBankCall("releasing", linked, entry_);
 #endif
     --slot.users;
     if (!slot.users && slot_ >= cache_->slotLimit_) cache_->ReleaseSlot(slot_);
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    if (*StartupTraceTarget(linked)) TraceStartupBankCall("released", linked, entry_);
+#endif
 }
 
 void BankCache::DeleteBuffer::operator()(uint32_t* buffer) const noexcept

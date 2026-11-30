@@ -26,8 +26,16 @@ if [ "${MKW_PSP_BOOT_TRACE:-0}" = 1 ]; then
     set_trace=-DMKW_PSP_BOOT_TRACE
 fi
 set_boot_sampler=
+boot_bank_targets=
 if [ "${MKW_PSP_BOOT_SAMPLER:-0}" = 1 ]; then
     set_boot_sampler=-DMKW_PSP_BOOT_SAMPLER
+    boot_bank_targets=$(psp-nm --defined-only "$layout/wiicompiled_game.elf" |
+        awk '
+            $3 == "func_800AEF80" { print "-DMKW_PSP_BOOT_ENTRY_LIST_APPEND=0x" $1 "u" }
+            $3 == "func_8023883C" { print "-DMKW_PSP_BOOT_ENTRY_METER=0x" $1 "u" }
+            $3 == "func_80008E7C" { print "-DMKW_PSP_BOOT_ENTRY_8E7C=0x" $1 "u" }
+            $3 == "func_80008E80" { print "-DMKW_PSP_BOOT_ENTRY_8E80=0x" $1 "u" }
+        ')
 fi
 set_qa_perf=
 if [ "${MKW_PSP_QA_PERF:-0}" = 1 ]; then
@@ -107,8 +115,8 @@ psp-objcopy @"$output/menu-sections.rsp" --globalize-symbols="$output/globalize.
     --redefine-sym func_80243080=PspOriginalTextureBufferInit \
     "$@" \
     "$layout/game-translation.o" "$output/translation.o"
-psp-g++ -std=c++20 -DMKW_PSP_RUNTIME $set_trace $set_boot_sampler $set_qa_perf $set_layout_profile -Os -ffunction-sections -fdata-sections -I"$sdk_include" \
-    -c runtime/src/platform/psp/psp_code_banks.cpp -o "$output/banks.o"
+psp-g++ -std=c++20 -DMKW_PSP_RUNTIME $set_trace $set_boot_sampler $set_qa_perf $set_layout_profile $boot_bank_targets -Os -ffunction-sections -fdata-sections -I"$sdk_include" \
+    -Iruntime/include -c runtime/src/platform/psp/psp_code_banks.cpp -o "$output/banks.o"
 psp-g++ -std=c++20 -DMKW_PSP_RUNTIME -DMKW_PSP_BANKED $set_trace $set_boot_sampler $set_qa_perf -Os -ffunction-sections -fdata-sections \
     -Iruntime/include -Iruntime/src -I"$sdk_include" -I. \
     -c runtime/src/platform/psp/psp_game_boot.cpp -o "$output/banked_boot.o"
