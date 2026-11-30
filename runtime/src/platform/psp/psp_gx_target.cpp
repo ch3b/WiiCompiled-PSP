@@ -235,7 +235,7 @@ bool UseDrawBatch()
 #if defined(MKW_PSP_QA_PERF)
 struct RaceDrawStats {
     unsigned draws, depthColors, fullBlack, clears, textureCopies;
-    unsigned beforeBlack, blackAlpha, blackBlend;
+    unsigned beforeBlack, blackAlpha, blackBlend, neutralRgbDraws;
 };
 RaceDrawStats raceDrawStats{};
 
@@ -247,6 +247,17 @@ bool TraceRaceDraw()
         return marker != nullptr;
     }();
     return enabled && g_gxFrameCount >= 588;
+}
+
+bool ProbeRaceVertexRgb()
+{
+    if (g_gxFrameCount < 588) return false;
+    static const bool enabled = [] {
+        auto* marker = std::fopen("qa-race-neutral-vertex-rgb", "rb");
+        if (marker) std::fclose(marker);
+        return marker != nullptr;
+    }();
+    return enabled;
 }
 
 bool SampleRaceTarget(int frame = g_gxFrameCount)
@@ -273,15 +284,15 @@ void ReportRaceDraw(const uint32_t* color, const uint16_t* depth, uint32_t addre
             depthWritten += depth[index] != copyClearDepth;
         }
     }
-    char line[288];
+    char line[320];
     std::snprintf(line, sizeof(line),
                   "[psp race gx] frame=%d color_samples=%u depth_samples=%u draws=%u depth_color=%u "
                   "black_quads=%u before_black=%u black_alpha=%u black_blend=%u clears=%u tex_copies=%u "
-                  "xfb=%08x size=%ux%u field=%u\n",
+                  "neutral_rgb_draws=%u xfb=%08x size=%ux%u field=%u\n",
                   g_gxFrameCount, CountColorSamples(color), depthWritten, raceDrawStats.draws,
                   raceDrawStats.depthColors, raceDrawStats.fullBlack, raceDrawStats.beforeBlack,
                   raceDrawStats.blackAlpha, raceDrawStats.blackBlend, raceDrawStats.clears, raceDrawStats.textureCopies,
-                  address, width, height, field);
+                  raceDrawStats.neutralRgbDraws, address, width, height, field);
     std::fputs(line, stderr);
 }
 #endif
@@ -810,6 +821,10 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
     const float scaleT = textureScaleT ? float(textureScaleT) / texture.sampleStep : texture.height;
     const bool sampleDepth = !raster.earlyDepth &&
         (zTextureOperation == GX_ZT_REPLACE || zTextureOperation == GX_ZT_ADD);
+#if defined(MKW_PSP_QA_PERF)
+    const bool probeVertexRgb = textured && texture.pixels && tevMode == GX_MODULATE &&
+        raster.colorWrite && raster.depthTest && ProbeRaceVertexRgb();
+#endif
     const auto convert = [&](const Vertex& v) {
         const float s = v.s * scaleS + (manualTextureScale && biasS ? 0.5f : 0);
         const float t = v.t * scaleT + (manualTextureScale && biasT ? 0.5f : 0);
@@ -835,7 +850,13 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
                 uint32_t(depth * 16777216.0f + 0.5f) : 0;
             depth = ((previous + sample + zTextureBias) & 0xffffff) / 16777216.0f;
         }
-        return DrawVertex{s, t, v.rgba, (v.x + 1.0f) * kWidth / 2,
+        uint32_t rgba = v.rgba;
+#if defined(MKW_PSP_QA_PERF)
+        // Isolate vertex RGB from texture RGB while preserving source alpha,
+        // depth, coverage, and the same texture combine mode.
+        if (probeVertexRgb) rgba |= 0x00ffffffu;
+#endif
+        return DrawVertex{s, t, rgba, (v.x + 1.0f) * kWidth / 2,
                           (1.0f - v.y) * kHeight / 2, depth * 65535};
     };
     if (expand) {
@@ -929,6 +950,7 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
 #if defined(MKW_PSP_QA_PERF)
     if (TraceRaceDraw()) {
         ++raceDrawStats.draws;
+        raceDrawStats.neutralRgbDraws += probeVertexRgb;
         raceDrawStats.depthColors += raster.colorWrite && raster.depthWrite && !depthOnly;
         const bool blackQuad = !textured && !depthOnly && raster.colorWrite &&
             (target[0].rgba & 0xffffffu) == 0 && left <= 1 && top <= 1 &&

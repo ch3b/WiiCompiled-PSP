@@ -678,3 +678,40 @@ The guarded grouped-read build linked. Relative to its control, the
 EBOOT grew by 62,472 bytes and the bank file by 2,314,612 bytes. It
 remains opt-in and the menu comparison is queued behind the running
 race. Judge any runtime gain alongside this size cost and memory headroom.
+
+### Physical PSP diagnostic install
+
+Replaced the boot triplet and PSP-specific overlays on the mounted
+Memory Stick in `PSP/GAME/WiiCompiledPSP`. The new executable uses the
+split-bank layout with the persistent boot sampler enabled, plus
+normal startup and bank checkpoints. Its EBOOT SHA-256 is
+`2ba1304ffa75eaf8f82334bddf23a1e0f1dd67c51ac3efa2c40685c09f55a7bc`.
+Verified all three boot files against the linked output and all 48
+replaced overlay/bootstrap files against the staged source. Retained
+base game DATA, configuration and NAND. The prior files and boot log
+are backed up outside PSP/GAME. The prior hardware trace still ended
+before the first displayed frame. The next physical startup is pending.
+
+### Post-fade result and targeted residency trial
+
+The split-bank build reached the frame 630 checkpoint and successfully
+submitted that XFB on frame 631. Frame 630 still had 35 nonblack EFB
+samples and 266 depth samples with no fade quad, matching the previous
+control. The stage 0 TEV state correction alone did not resolve the dark
+scene. The next QA replay, `build-psp/race-neutral-vertex-rgb`, sets only
+vertex RGB to white for textured, depth-tested modulation draws during
+the race. Source alpha and depth state are preserved. Its trace counts
+affected draws to test whether black vertex modulation is hiding the
+course; this is a diagnostic switch and is absent from the hardware build.
+
+Frames 615–617 captured 15,557 / 15,595 / 15,620 complete transitions.
+Frame 615 alone touched 97 banks and would have 937 misses in the ideal
+12-slot model. A 12-function resident list totalling 6,372 instruction
+bytes was selected by testing the effect of dropping recorded entries
+in the model. For the three frames, cold 12-slot LRU dropped from 5,321
+to 2,525 modeled misses. 24-slot LRU changed from 1,452 to 968.
+Those are estimates: normal bank jumps and lease pinning can change the
+actual result. The trial links the complete resident bodies (all 12
+verified in the ELF) against the split layout, with the same cache and
+guest arena sizes. Replay `build-psp/race-resident-fit` after the neutral
+RGB probe and compare observed misses, bytes and largest free block.
