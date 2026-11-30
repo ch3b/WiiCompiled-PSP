@@ -1,4 +1,5 @@
 #include "isa/ppc_isa_float.h"
+#include "isa/ppc_isa_cr.h"
 #include "isa/psp_exact_single_mul.h"
 
 #include <cassert>
@@ -7,6 +8,13 @@
 
 int main()
 {
+    const auto checkCompare = [](uint32_t a, uint32_t b) {
+        uint32_t reference = 0x12345678, result = reference;
+        SetCRFloatResident(reference, 3, PpcBitCastToDoubleInline(PpcConvertToDoubleBitsInline(a)),
+                          PpcBitCastToDoubleInline(PpcConvertToDoubleBitsInline(b)));
+        SetCRSingleBitsResident(result, 3, a, b);
+        assert(result == reference);
+    };
     unsigned hardwareCases = 0;
     const auto check = [&hardwareCases](double a, double c) {
         const double product = a * PpcForce25BitInline(c);
@@ -35,6 +43,7 @@ int main()
         const auto a = PpcBitCastToFloatInline(static_cast<uint32_t>(random()));
         const auto c = PpcBitCastToFloatInline(static_cast<uint32_t>(random()));
         checkLoaded(PpcBitCastToU32Inline(a), PpcBitCastToU32Inline(c));
+        checkCompare(PpcBitCastToU32Inline(a), PpcBitCastToU32Inline(c));
         check(a, c);
         check(a, static_cast<double>(c) + 0x1p-40);
     }
@@ -50,8 +59,11 @@ int main()
         0x7f7fffff, 0x7f800000, 0x7fc00000,
     };
     for (uint32_t a : edges)
-        for (uint32_t c : edges)
+        for (uint32_t c : edges) {
             checkLoaded(a, c);
+            checkCompare(a, c);
+            checkCompare(a ^ 0x80000000u, c);
+        }
     assert(loadedCases > 50000);
     assert(!PspTryMultiplyLoadedSingles(0x00800000, 0x3f000000, result));
     assert(!PspTryMultiplyLoadedSingles(0, 0x7f800000, result));

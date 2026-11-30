@@ -20,6 +20,23 @@ inline void SetCRFloatResident(uint32_t& cr, int field, double a, double b) noex
     cr = (cr & ~(0xFu << shift)) | (value << shift);
 }
 
+inline void SetCRSingleBitsResident(uint32_t& cr, int field, uint32_t a, uint32_t b) noexcept {
+    constexpr uint32_t sign = 0x80000000u;
+    constexpr uint32_t infinity = 0x7f800000u;
+    uint32_t value;
+    if ((a & ~sign) > infinity || (b & ~sign) > infinity) {
+        value = 1;
+    } else if (a == b || ((a | b) & ~sign) == 0) {
+        value = 2;
+    } else {
+        const uint32_t orderedA = a & sign ? ~a : a ^ sign;
+        const uint32_t orderedB = b & sign ? ~b : b ^ sign;
+        value = orderedA < orderedB ? 8 : 4;
+    }
+    const int shift = (7 - field) * 4;
+    cr = (cr & ~(0xfu << shift)) | (value << shift);
+}
+
 
 inline bool GetCRBitResident(uint32_t cr, int field, int bit) noexcept {
     const int shift = (7 - field) * 4 + (3 - bit);

@@ -5,22 +5,75 @@ import sys
 from pathlib import Path
 
 
-def instrument(source):
-    start = '#line 1 "func_80564D60.cpp"\n'
+SCOPES = {
+    "scene": ("80564D60", {
+        "MKW_STATIC_TRANSLATED_CALL(0x805624CCu, func_805624CC, ctx);": ("0x805624CCu",),
+        "InvokeIndirectCpu(ctr, ctx);": ("ctr",),
+        "MKW_STATIC_TRANSLATED_CALL(0x80562520u, func_80562520, ctx);": ("0x80562520u",),
+        "MKW_STATIC_TRANSLATED_CALL(0x805635E4u, func_805635E4, ctx);": ("0x805635E4u",),
+    }),
+    "menu": ("8059F508", {
+        "InvokeIndirectCpu(ctr, ctx);": ("ctr",),
+        "InvokeDirectCpu<0x80622764u>(ctx);": ("0x8059F564u", "0x8059F590u"),
+        "InvokeDirectCpu<0x80565DA0u>(ctx);": ("0x80565DA0u", "0x80565DA0u"),
+    }),
+    "section": ("80622764", {
+        "InvokeIndirectCpu(ctr, ctx);": ("ctr", "ctr"),
+        "MKW_STATIC_TRANSLATED_CALL(0x8060235Cu, func_8060235C, ctx);": ("0x8060235Cu", "0x8060235Cu"),
+    }),
+}
+
+
+def instrument(source, scope="scene"):
+    address, calls = SCOPES[scope]
+    start = f'#line 1 "func_{address}.cpp"\n'
     before, tail = source.split(start)
     stop = tail.index("\n#line ")
     body, after = tail[:stop], tail[stop:]
-    for phase in (
-        "MKW_STATIC_TRANSLATED_CALL(0x805624CCu, func_805624CC, ctx);",
-        "InvokeIndirectCpu(ctr, ctx);",
-        "MKW_STATIC_TRANSLATED_CALL(0x80562520u, func_80562520, ctx);",
-        "MKW_STATIC_TRANSLATED_CALL(0x805635E4u, func_805635E4, ctx);",
-    ):
-        if body.count(phase) != 1:
+    for phase, targets in calls.items():
+        parts = body.split(phase)
+        if len(parts) != len(targets) + 1:
             raise ValueError(f"unexpected draw phase: {phase}")
-        target = "ctr" if phase.startswith("InvokeIndirectCpu") else phase.split("(", 1)[1].split(",", 1)[0]
-        body = body.replace(phase, f"{{\n        ScenePhaseTimer phaseTimer({target});\n        {phase}\n    }}")
-    return before + LOGGER + start + body + after
+        body = parts[0] + "".join(
+            f"{{\n        ScenePhaseTimer phaseTimer({target});\n        {phase}\n    }}{part}"
+            for target, part in zip(targets, parts[1:])
+        )
+    logger = LOGGER if scope == "scene" else LOGGER.replace("RecordScenePhase", f"RecordScenePhase{scope.title()}")
+    return before + logger + start + body + after
+
+
+def instrument_control_sort(source, exact):
+    start = '#line 1 "func_805C2948.cpp"\n'
+    before, tail = source.split(start)
+    stop = tail.index("\n#line ")
+    body, after = tail[:stop], tail[stop:]
+
+    def replace(original, replacement):
+        nonlocal body
+        if body.count(original) != 1:
+            raise ValueError(f"unexpected control sort phase: {original}")
+        body = body.replace(original, replacement)
+
+    replace("    goto loc_805C2948;",
+            "    const uint64_t sortStart = sceKernelGetSystemTimeWide();\n    goto loc_805C2948;")
+    replace("loc_805C2A00:\n{", """loc_805C2A00:
+{
+    RecordScenePhaseSort(0x805c2948u, sceKernelGetSystemTimeWide() - sortStart);""")
+    if exact:
+        replace("    const uint64_t sortStart", """    uint32_t z0 = 0, z1 = 0;
+    bool readZ0 = false, readZ1 = false;
+    const uint64_t sortStart""")
+        replace("    f1.d = MemoryInline::FlatReadFloat32((r8 + 124));",
+                "    z1 = MemoryInline::FlatRead32(r8 + 124);\n    readZ1 = true;")
+        replace("    f0.d = MemoryInline::FlatReadFloat32((r5 + 124));",
+                "    z0 = MemoryInline::FlatRead32(r5 + 124);\n    readZ0 = true;")
+        replace("    SetCRFloatResident(cr, 0, f0.d, f1.d);", "    SetCRSingleBitsResident(cr, 0, z0, z1);")
+        replace("    f1.d = f0.d;", "    z1 = z0;")
+        replace("    RecordScenePhaseSort", """    if (readZ0) f0.d = PpcBitCastToDoubleInline(PpcConvertToDoubleBitsInline(z0));
+    if (readZ1) f1.d = PpcBitCastToDoubleInline(PpcConvertToDoubleBitsInline(z1));
+    RecordScenePhaseSort""")
+    logger = LOGGER.replace("RecordScenePhase", "RecordScenePhaseSort")
+    return before + logger + start + body + after
 
 
 LOGGER = r"""
@@ -59,5 +112,10 @@ struct ScenePhaseTimer {
 
 
 if __name__ == "__main__":
-    source, output = map(Path, sys.argv[1:])
-    output.write_text(instrument(source.read_text()))
+    scope = sys.argv[3] if len(sys.argv) == 4 else "scene"
+    source, output = map(Path, sys.argv[1:3])
+    content = source.read_text()
+    if scope in ("sort", "exact-sort"):
+        output.write_text(instrument_control_sort(content, scope == "exact-sort"))
+    else:
+        output.write_text(instrument(content, scope))

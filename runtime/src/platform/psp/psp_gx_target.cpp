@@ -235,6 +235,7 @@ bool UseDrawBatch()
 #if defined(MKW_PSP_QA_PERF)
 struct RaceDrawStats {
     unsigned draws, depthColors, fullBlack, clears, textureCopies;
+    unsigned beforeBlack, blackAlpha, blackBlend;
 };
 RaceDrawStats raceDrawStats{};
 
@@ -248,23 +249,38 @@ bool TraceRaceDraw()
     return enabled && g_gxFrameCount >= 588;
 }
 
+bool SampleRaceTarget()
+{
+    return g_gxFrameCount < 596 || g_gxFrameCount % 15 == 0;
+}
+
+unsigned CountColorSamples(const uint32_t* color)
+{
+    unsigned colored = 0;
+    for (unsigned y = 4; y < kHeight; y += 8)
+        for (unsigned x = 4; x < kWidth; x += 8)
+            colored += (color[y * kStride + x] & 0xffffffu) != 0;
+    return colored;
+}
+
 void ReportRaceDraw(const uint32_t* color, const uint16_t* depth, uint32_t address,
                     unsigned width, unsigned height, unsigned field)
 {
-    unsigned colored = 0, depthWritten = 0;
+    unsigned depthWritten = 0;
     for (unsigned y = 4; y < kHeight; y += 8) {
         for (unsigned x = 4; x < kWidth; x += 8) {
             const auto index = y * kStride + x;
-            colored += (color[index] & 0xffffffu) != 0;
             depthWritten += depth[index] != copyClearDepth;
         }
     }
-    char line[240];
+    char line[288];
     std::snprintf(line, sizeof(line),
                   "[psp race gx] frame=%d color_samples=%u depth_samples=%u draws=%u depth_color=%u "
-                  "black_quads=%u clears=%u tex_copies=%u xfb=%08x size=%ux%u field=%u\n",
-                  g_gxFrameCount, colored, depthWritten, raceDrawStats.draws, raceDrawStats.depthColors,
-                  raceDrawStats.fullBlack, raceDrawStats.clears, raceDrawStats.textureCopies,
+                  "black_quads=%u before_black=%u black_alpha=%u black_blend=%u clears=%u tex_copies=%u "
+                  "xfb=%08x size=%ux%u field=%u\n",
+                  g_gxFrameCount, CountColorSamples(color), depthWritten, raceDrawStats.draws,
+                  raceDrawStats.depthColors, raceDrawStats.fullBlack, raceDrawStats.beforeBlack,
+                  raceDrawStats.blackAlpha, raceDrawStats.blackBlend, raceDrawStats.clears, raceDrawStats.textureCopies,
                   address, width, height, field);
     std::fputs(line, stderr);
 }
@@ -885,18 +901,27 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
     sceGuScissor(clip.left, clip.top, clip.right, clip.bottom);
     ApplyRasterState(depthOnly);
     if (expand) sceGuDisable(GU_CULL_FACE);
-    sceGuDrawArray(expand ? GU_TRIANGLES : modes[static_cast<unsigned>(primitive)],
-                   GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
-                   outputCount, nullptr, target);
 #if defined(MKW_PSP_QA_PERF)
     if (TraceRaceDraw()) {
         ++raceDrawStats.draws;
         raceDrawStats.depthColors += raster.colorWrite && raster.depthWrite && !depthOnly;
-        raceDrawStats.fullBlack += !textured && !depthOnly && raster.colorWrite &&
+        const bool blackQuad = !textured && !depthOnly && raster.colorWrite &&
             (target[0].rgba & 0xffffffu) == 0 && left <= 1 && top <= 1 &&
             right >= kWidth - 1 && bottom >= kHeight - 1;
+        if (blackQuad) {
+            ++raceDrawStats.fullBlack;
+            if (!batch && SampleRaceTarget()) {
+                const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
+                raceDrawStats.beforeBlack = CountColorSamples(reinterpret_cast<const uint32_t*>(vram + kColor));
+                raceDrawStats.blackAlpha = Channel(target[0].rgba, 24);
+                raceDrawStats.blackBlend = raster.blend;
+            }
+        }
     }
 #endif
+    sceGuDrawArray(expand ? GU_TRIANGLES : modes[static_cast<unsigned>(primitive)],
+                   GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+                   outputCount, nullptr, target);
 #if defined(MKW_PSP_BOOT_TRACE)
     ++displayDraws;
     if (!textured && !depthOnly && raster.colorWrite && left <= 1 && top <= 1 &&
@@ -957,7 +982,19 @@ bool CopyTexture(uint32_t guestAddress, unsigned left, unsigned top,
     if (!ready && !Clear(0xff000000u)) return false;
     GXDrawDone();
 #if defined(MKW_PSP_QA_PERF)
-    if (TraceRaceDraw()) ++raceDrawStats.textureCopies;
+    if (TraceRaceDraw()) {
+        ++raceDrawStats.textureCopies;
+        if (SampleRaceTarget()) {
+            const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
+            char line[160];
+            std::snprintf(line, sizeof(line),
+                          "[psp race tex copy] frame=%d copy=%u color_samples=%u source=%u,%u %ux%u\n",
+                          g_gxFrameCount, raceDrawStats.textureCopies,
+                          CountColorSamples(reinterpret_cast<const uint32_t*>(vram + kColor)),
+                          left, top, sourceWidth, sourceHeight);
+            std::fputs(line, stderr);
+        }
+    }
 #endif
     RecompMod::CheckExecutableWrite(guestAddress, bytes, 0);
     auto* output = Memory::GetPointer(guestAddress, bytes);
@@ -1006,7 +1043,7 @@ bool CopyDisplay(uint32_t guestAddress, unsigned width, unsigned height)
     const auto* input = reinterpret_cast<const uint32_t*>(vram + kColor);
 #if defined(MKW_PSP_QA_PERF)
     if (TraceRaceDraw()) {
-        if (g_gxFrameCount < 596 || g_gxFrameCount % 15 == 0)
+        if (SampleRaceTarget())
             ReportRaceDraw(input, reinterpret_cast<const uint16_t*>(vram + kDepth),
                            guestAddress, width, height, displayField);
         raceDrawStats = {};
