@@ -161,6 +161,8 @@ inline bool IsSupportedGraphicsApi(std::string_view value) {
     static constexpr std::array<std::string_view, 2> values{"auto", "vulkan"};
 #elif defined(_WIN32)
     static constexpr std::array<std::string_view, 3> values{"auto", "d3d12", "vulkan"};
+#elif defined(MKW_PSP_RUNTIME)
+    static constexpr std::array<std::string_view, 1> values{"auto"};
 #endif
     return std::find(values.begin(), values.end(), value) != values.end();
 }
@@ -194,6 +196,11 @@ inline std::optional<std::filesystem::path> ExecutableDirectory() {
     }
 #elif defined(__APPLE__)
     return RuntimePlatform::ExecutableDirectory();
+#elif defined(MKW_PSP_RUNTIME)
+    std::error_code ec;
+    auto directory = std::filesystem::current_path(ec);
+    if (ec) return std::nullopt;
+    return directory;
 #else
     // /proc/self/exe is a Linux-specific magic symlink to the running executable; readlink()
     // does not NUL-terminate and silently truncates if the buffer is too small, so this grows

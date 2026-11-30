@@ -82,7 +82,12 @@ void MarkExecutableGuardPages(uint32_t start, uint32_t end) {
     const uint32_t firstPage = start >> RecompMod::kExecutableWriteGuardPageShift;
     const uint32_t lastPage = (end - 1) >> RecompMod::kExecutableWriteGuardPageShift;
     for (uint32_t page = firstPage; page <= lastPage; ++page) {
+#if defined(MKW_PSP_RUNTIME)
+        RecompMod::g_pspExecutableWriteGuardBits[page / 32].fetch_or(
+            uint32_t{1} << (page % 32), std::memory_order_relaxed);
+#else
         RecompMod::g_executableWriteGuardPages[page].store(1, std::memory_order_relaxed);
+#endif
     }
     const uint32_t firstCoarsePage = start >> RecompMod::kExecutableWriteGuardCoarsePageShift;
     const uint32_t lastCoarsePage = (end - 1) >> RecompMod::kExecutableWriteGuardCoarsePageShift;
@@ -208,7 +213,11 @@ bool IsKnownBaseRelLoaderWrite(const ExecutableRange& range) {
 namespace RecompMod {
 
 std::atomic<bool> g_executableWriteGuardEnabled{false};
+#if defined(MKW_PSP_RUNTIME)
+std::atomic<uint32_t> g_pspExecutableWriteGuardBits[kExecutableWriteGuardPageCount / 32]{};
+#else
 std::atomic<uint8_t> g_executableWriteGuardPages[kExecutableWriteGuardPageCount]{};
+#endif
 std::atomic<uint8_t> g_executableWriteGuardCoarsePages[kExecutableWriteGuardCoarsePageCount]{};
 std::atomic<uint8_t> g_executableWriteGuardMidPages[kExecutableWriteGuardMidPageCount]{};
 

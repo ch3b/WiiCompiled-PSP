@@ -183,7 +183,7 @@ uint8_t ReadAramByteSlow(uint32_t addr) {
     return 0;
 }
 
-void WriteGuestS32Buffer(uint32_t addr, const int* src, size_t count) {
+void WriteGuestS32Buffer(uint32_t addr, const int32_t* src, size_t count) {
     if (!addr) {
         return;
     }
@@ -202,7 +202,7 @@ void WriteGuestS32Buffer(uint32_t addr, const int* src, size_t count) {
     }
 }
 
-void ReadGuestS32Buffer(uint32_t addr, int* dst, size_t count) {
+void ReadGuestS32Buffer(uint32_t addr, int32_t* dst, size_t count) {
     if (const uint8_t* host = MixResolveRange(addr, count * sizeof(uint32_t))) {
         AxMixKernels::LoadBigEndian32(dst, host, count);
         return;

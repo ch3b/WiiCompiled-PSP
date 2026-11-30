@@ -15,6 +15,14 @@ extern "C" uint32_t EGG_Decomp_decodeSZS_80218c2c(uint32_t src, uint32_t dst)
                                 (static_cast<uint32_t>(MemoryInline::FlatRead8(src + 6)) << 8) |
                                 static_cast<uint32_t>(MemoryInline::FlatRead8(src + 7));
 
+#if defined(MKW_PSP_RUNTIME)
+    if (expandSize && ((dst & 0x3fffffffu) == 0 || !Memory::Contains(dst, expandSize))) {
+        std::fprintf(stderr, "[psp archive] invalid Yaz0 destination src=%08x dst=%08x bytes=%u\n",
+                     src, dst, expandSize);
+        ShowRuntimeFatalPopup("archive allocation failed", "The Yaz0 destination is outside usable guest memory.");
+        std::abort();
+    }
+#endif
     uint32_t srcIdx = 16;
     uint32_t dstIdx = 0;
     uint32_t mask = 0;
@@ -66,6 +74,12 @@ extern "C" uint32_t EGG_Decomp_decodeSZS_80218c2c(uint32_t src, uint32_t dst)
         mask >>= 1;
     }
 
+#if defined(MKW_PSP_BOOT_TRACE)
+    uint32_t magic = 0;
+    if (expandSize >= 4) Memory::TryRead32(dst, magic);
+    std::fprintf(stderr, "[psp archive] Yaz0 src=%08x dst=%08x bytes=%u magic=%08x\n",
+                 src, dst, expandSize, magic);
+#endif
     return expandSize;
 }
 

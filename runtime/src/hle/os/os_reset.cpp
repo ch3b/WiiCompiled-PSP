@@ -65,6 +65,18 @@ extern "C" void OS__Panic_801A2660_Cpu(CpuContext* ctx)
     const std::string file = ReadGuestStringSafe(file_ptr);
     const std::string fmt = ReadGuestStringSafe(fmt_ptr);
 
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (ctx) {
+        SystemBridge::DumpCpuState(ctx);
+        if (ctx->lr == 0x80124544u) {
+            const uint32_t archive = ctx->gpr[30];
+            uint32_t magic = 0;
+            Memory::TryRead32(archive, magic);
+            std::fprintf(stderr, "[psp archive] bad handle data=%08x magic=%08x\n", archive, magic);
+        }
+    }
+#endif
+
     std::fprintf(stderr, "\n\n");
     std::fprintf(stderr, "========================================\n");
     RT_LOGF(RT_TAG_OS, "OS::Panic called!\n");
@@ -125,7 +137,9 @@ extern "C" uint32_t OSResetSystem()
     std::fflush(stderr);
     // The AX mix worker holds resolved host pointers into the guest regions;
     // it must be stopped before those mappings are torn down.
+#if !defined(MKW_PSP_RUNTIME)
     GxWorker::Stop();
+#endif
     AxDspHle::ShutdownMixWorker();
     Memory::Reset();
     SetRuntimeExitCode(0);
@@ -147,7 +161,9 @@ extern "C" uint32_t Exit_801AE58C(int status)
         ShowRuntimeFatalPopup("the game exited with an error status", details);
         MarkFatalErrorReported();
     }
+#if !defined(MKW_PSP_RUNTIME)
     GxWorker::Stop();
+#endif
     SetRuntimeExitCode(status);
     std::exit(status);
     return static_cast<uint32_t>(status);

@@ -8,7 +8,7 @@
 #include <immintrin.h>
 #elif defined(__aarch64__)
 #include <arm_neon.h>
-#else
+#elif !defined(MKW_PSP_RUNTIME)
 #error "ppc_isa_config.h has no SIMD intrinsics header for this architecture"
 #endif
 
@@ -35,4 +35,11 @@ inline constexpr bool MkwStateFreeAbiEnabled(uint32_t) noexcept
 #define MKW_PPC_COLD __attribute__((cold))
 
 
+#if defined(MKW_PSP_RUNTIME)
+struct MkwStateFreeResult2 {
+    uint64_t lanes[2];
+    constexpr uint64_t operator[](unsigned index) const noexcept { return lanes[index]; }
+};
+#else
 using MkwStateFreeResult2 = uint64_t __attribute__((ext_vector_type(2)));
+#endif

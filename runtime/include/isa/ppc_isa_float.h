@@ -23,6 +23,9 @@
 
 #include "ppc_isa_config.h"
 #include "guest_abi/cpu_context.h"
+#if defined(MKW_PSP_RUNTIME)
+#include "psp_exact_single_mul.h"
+#endif
 
 #include <array>
 #include <cmath>
@@ -78,7 +81,9 @@ inline void PpcSetPairedFprInline(PPC_FPR& fpr, double packed)
     fpr.d = packed;
 }
 
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+using PpcPairVec = std::array<float, 2>; // lane 0 = ps1, lane 1 = ps0
+#elif defined(__x86_64__)
 using PpcPairVec = __m128;
 #elif defined(__aarch64__)
 // Only 2 lanes are ever meaningful (a PPC paired-single register), so a 2-lane float32x2_t
@@ -91,7 +96,11 @@ using PpcPairVec = float32x2_t;
 // local already lives in a vector register, so these casts compile to nothing.
 inline PpcPairVec PpcPsToM128Inline(double value)
 {
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    const auto bits = PpcBitCastToU64Inline(value);
+    return {PpcBitCastToFloatInline(static_cast<uint32_t>(bits)),
+            PpcBitCastToFloatInline(static_cast<uint32_t>(bits >> 32))};
+#elif defined(__x86_64__)
     return _mm_castpd_ps(_mm_set_sd(value));
 #elif defined(__aarch64__)
     return vreinterpret_f32_f64(vdup_n_f64(value));
@@ -100,7 +109,10 @@ inline PpcPairVec PpcPsToM128Inline(double value)
 
 inline double PpcM128ToPsInline(PpcPairVec value)
 {
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    return PpcBitCastToDoubleInline(uint64_t(PpcBitCastToU32Inline(value[1])) << 32 |
+                                   PpcBitCastToU32Inline(value[0]));
+#elif defined(__x86_64__)
     return _mm_cvtsd_f64(_mm_castps_pd(value));
 #elif defined(__aarch64__)
     return vget_lane_f64(vreinterpret_f64_f32(value), 0);
@@ -109,7 +121,10 @@ inline double PpcM128ToPsInline(PpcPairVec value)
 
 inline PpcPairVec PpcBroadcastPs0Inline(double value)
 {
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    const float lane = PpcPsToM128Inline(value)[1];
+    return {lane, lane};
+#elif defined(__x86_64__)
     const __m128 lanes = PpcPsToM128Inline(value);
     return _mm_shuffle_ps(lanes, lanes, _MM_SHUFFLE(1, 1, 1, 1));
 #elif defined(__aarch64__)
@@ -120,7 +135,10 @@ inline PpcPairVec PpcBroadcastPs0Inline(double value)
 
 inline PpcPairVec PpcBroadcastPs1Inline(double value)
 {
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    const float lane = PpcPsToM128Inline(value)[0];
+    return {lane, lane};
+#elif defined(__x86_64__)
     const __m128 lanes = PpcPsToM128Inline(value);
     return _mm_shuffle_ps(lanes, lanes, _MM_SHUFFLE(0, 0, 0, 0));
 #elif defined(__aarch64__)
@@ -131,7 +149,11 @@ inline PpcPairVec PpcBroadcastPs1Inline(double value)
 
 inline PpcPairVec PpcNegateNonNanLanesInline(PpcPairVec value)
 {
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    for (auto& lane : value) if (!std::isnan(lane))
+        lane = PpcBitCastToFloatInline(PpcBitCastToU32Inline(lane) ^ 0x80000000u);
+    return value;
+#elif defined(__x86_64__)
     const __m128 signMask = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int>(0x80000000u)));
     const __m128 negated = _mm_xor_ps(value, signMask);
     const __m128 ordered = _mm_cmpord_ps(value, value);
@@ -153,7 +175,9 @@ inline PpcPairVec PpcNegateNonNanLanesInline(PpcPairVec value)
 inline float PpcGetPs0Inline(double value)
 {
     // ps0 lives in lane 1; PpcBroadcastPs0Inline already splats it.
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    return PpcPsToM128Inline(value)[1];
+#elif defined(__x86_64__)
     return _mm_cvtss_f32(PpcBroadcastPs0Inline(value));
 #elif defined(__aarch64__)
     return vget_lane_f32(PpcBroadcastPs0Inline(value), 0);
@@ -163,7 +187,9 @@ inline float PpcGetPs0Inline(double value)
 inline float PpcGetPs1Inline(double value)
 {
     // ps1 is already lane 0 of the packed representation.
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    return PpcPsToM128Inline(value)[0];
+#elif defined(__x86_64__)
     return _mm_cvtss_f32(PpcPsToM128Inline(value));
 #elif defined(__aarch64__)
     return vget_lane_f32(PpcPsToM128Inline(value), 0);
@@ -172,7 +198,9 @@ inline float PpcGetPs1Inline(double value)
 
 inline double PpcPackPairedInline(float ps0, float ps1)
 {
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    return PpcM128ToPsInline({ps1, ps0});
+#elif defined(__x86_64__)
     // _mm_unpacklo_ps(x, y) -> { x[0], y[0], x[1], y[1] }, so lane 0 becomes
     // ps1 and lane 1 becomes ps0, matching the union layout bit for bit.
     return PpcM128ToPsInline(_mm_unpacklo_ps(_mm_set_ss(ps1), _mm_set_ss(ps0)));
@@ -198,7 +226,11 @@ inline float PpcForceSingleValueSlowInline(double value)
     // flush into a branchless mask: a set compare lane keeps just the sign bit, a clear lane
     // passes the value to the double->float conversion. DAZ/FZ (set exactly when NI is) makes
     // the compare itself treat a subnormal as zero, matching the mask's answer.
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    if (std::abs(value) < g_mkwNiFlushThreshold)
+        return std::copysign(0.0f, static_cast<float>(value));
+    return static_cast<float>(value);
+#elif defined(__x86_64__)
     const __m128d v = _mm_set_sd(value);
     const __m128d signMask = _mm_set_sd(-0.0);
     const __m128d magnitude = _mm_andnot_pd(signMask, v);
@@ -531,14 +563,23 @@ inline double PpcAccurateSingleMaddIntermediateInline(double a, double c, double
     return result;
 }
 
+
 inline double PpcFmulsInline(double a, double c)
 {
+#if defined(MKW_PSP_RUNTIME)
+    double result;
+    if (PspTryMultiplyExactSingles(a, c, result)) return result;
+#endif
     return static_cast<double>(
         PpcForceSingleValueInline(a * PpcForce25BitInline(c)));
 }
 
 inline double PpcFmulsNoNiInline(double a, double c)
 {
+#if defined(MKW_PSP_RUNTIME)
+    double result;
+    if (PspTryMultiplyExactSingles(a, c, result)) return result;
+#endif
     return static_cast<double>(static_cast<float>(a * PpcForce25BitInline(c)));
 }
 
@@ -635,9 +676,31 @@ inline PpcPairVec PpcResolveNanLanes3Inline(
 }
 #endif // defined(__aarch64__)
 
+#if defined(MKW_PSP_RUNTIME)
+inline float PpcScalarPairResult(float result, float a, float b, float c = 0.0f) {
+    if (std::isnan(result)) {
+        for (const float operand : {a, b, c}) {
+            const uint32_t bits = PpcBitCastToU32Inline(operand);
+            if ((bits & 0x7fffffffu) > 0x7f800000u)
+                return PpcBitCastToFloatInline(bits | 0x00400000u);
+        }
+        return PpcBitCastToFloatInline(0xffc00000u);
+    }
+    return PpcFlushSingleForNiInline(result);
+}
+#endif
+
 inline PpcPairVec PpcMulPairInline(PpcPairVec lhs, PpcPairVec rhs)
 {
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    PpcPairVec result{};
+    for (size_t lane = 0; lane < result.size(); ++lane) {
+        const auto a = PpcFlushSingleForNiInline(lhs[lane]);
+        const auto b = PpcFlushSingleForNiInline(rhs[lane]);
+        result[lane] = PpcScalarPairResult(a * b, a, b);
+    }
+    return result;
+#elif defined(__x86_64__)
     return _mm_mul_ps(lhs, rhs);
 #elif defined(__aarch64__)
     const PpcPairVec result = vmul_f32(lhs, rhs);
@@ -670,7 +733,16 @@ inline double PPC_PsMulNoNiInline(double lhs, double rhs)
 // sign, which x86's vfmsub does not do, so the NaN resolver receives the original subtractor.
 inline PpcPairVec PpcFmaddPairInline(PpcPairVec multiplicand, PpcPairVec multiplier, PpcPairVec addend)
 {
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    PpcPairVec result{};
+    for (size_t lane = 0; lane < 2; ++lane) {
+        const float a = PpcFlushSingleForNiInline(multiplicand[lane]);
+        const float b = PpcFlushSingleForNiInline(multiplier[lane]);
+        const float c = PpcFlushSingleForNiInline(addend[lane]);
+        result[lane] = PpcScalarPairResult(std::fma(a, b, c), multiplicand[lane], multiplier[lane], addend[lane]);
+    }
+    return result;
+#elif defined(__x86_64__)
 #if defined(__FMA__)
     return _mm_fmadd_ps(multiplicand, multiplier, addend);
 #else
@@ -693,7 +765,16 @@ inline PpcPairVec PpcFmaddPairInline(PpcPairVec multiplicand, PpcPairVec multipl
 
 inline PpcPairVec PpcFmsubPairInline(PpcPairVec multiplicand, PpcPairVec multiplier, PpcPairVec subtractor)
 {
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    PpcPairVec result{};
+    for (size_t lane = 0; lane < 2; ++lane) {
+        const float a = PpcFlushSingleForNiInline(multiplicand[lane]);
+        const float b = PpcFlushSingleForNiInline(multiplier[lane]);
+        const float c = PpcFlushSingleForNiInline(subtractor[lane]);
+        result[lane] = PpcScalarPairResult(std::fma(a, b, -c), multiplicand[lane], multiplier[lane], subtractor[lane]);
+    }
+    return result;
+#elif defined(__x86_64__)
 #if defined(__FMA__)
     // Asm, not _mm_fmsub_ps: Clang can fold that into vfmadd and flip a NaN subtractor's sign.
     // Volatile + memory clobber keeps it ordered against MXCSR (NI mode) and fenv calls.
@@ -813,7 +894,9 @@ inline double PPC_PsToScalarInline(double value)
 inline double PPC_PsMerge00Inline(double aValue, double bValue)
 {
     // result.ps0 = a.ps0, result.ps1 = b.ps0 (lane0 = b.ps0/b lane1, lane1 = a.ps0/a lane1)
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    return PpcPackPairedInline(PpcGetPs0Inline(aValue), PpcGetPs0Inline(bValue));
+#elif defined(__x86_64__)
     const __m128 gathered = _mm_shuffle_ps(
         PpcPsToM128Inline(bValue), PpcPsToM128Inline(aValue), _MM_SHUFFLE(1, 1, 1, 1));
     return PpcM128ToPsInline(_mm_shuffle_ps(gathered, gathered, _MM_SHUFFLE(0, 0, 2, 0)));
@@ -825,7 +908,9 @@ inline double PPC_PsMerge00Inline(double aValue, double bValue)
 inline double PPC_PsMerge01Inline(double aValue, double bValue)
 {
     // result.ps0 = a.ps0, result.ps1 = b.ps1 (lane0 = b.ps1/b lane0, lane1 = a.ps0/a lane1)
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    return PpcPackPairedInline(PpcGetPs0Inline(aValue), PpcGetPs1Inline(bValue));
+#elif defined(__x86_64__)
     const __m128 gathered = _mm_shuffle_ps(
         PpcPsToM128Inline(bValue), PpcPsToM128Inline(aValue), _MM_SHUFFLE(1, 1, 0, 0));
     return PpcM128ToPsInline(_mm_shuffle_ps(gathered, gathered, _MM_SHUFFLE(0, 0, 2, 0)));
@@ -837,7 +922,9 @@ inline double PPC_PsMerge01Inline(double aValue, double bValue)
 inline double PPC_PsMerge10Inline(double aValue, double bValue)
 {
     // result.ps0 = a.ps1, result.ps1 = b.ps0 (lane0 = b.ps0/b lane1, lane1 = a.ps1/a lane0)
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    return PpcPackPairedInline(PpcGetPs1Inline(aValue), PpcGetPs0Inline(bValue));
+#elif defined(__x86_64__)
     const __m128 gathered = _mm_shuffle_ps(
         PpcPsToM128Inline(bValue), PpcPsToM128Inline(aValue), _MM_SHUFFLE(0, 0, 1, 1));
     return PpcM128ToPsInline(_mm_shuffle_ps(gathered, gathered, _MM_SHUFFLE(0, 0, 2, 0)));
@@ -850,7 +937,9 @@ inline double PPC_PsMerge11Inline(double aValue, double bValue)
 {
     // result.ps0 = a.ps1, result.ps1 = b.ps1 (lane0 = b.ps1/b lane0, lane1 = a.ps1/a lane0):
     // plain unpcklps on x86.
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    return PpcPackPairedInline(PpcGetPs1Inline(aValue), PpcGetPs1Inline(bValue));
+#elif defined(__x86_64__)
     return PpcM128ToPsInline(
         _mm_unpacklo_ps(PpcPsToM128Inline(bValue), PpcPsToM128Inline(aValue)));
 #elif defined(__aarch64__)
@@ -860,7 +949,15 @@ inline double PPC_PsMerge11Inline(double aValue, double bValue)
 
 inline PpcPairVec PpcAddPairInline(PpcPairVec lhs, PpcPairVec rhs)
 {
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    PpcPairVec result{};
+    for (size_t lane = 0; lane < 2; ++lane) {
+        const float a = PpcFlushSingleForNiInline(lhs[lane]);
+        const float b = PpcFlushSingleForNiInline(rhs[lane]);
+        result[lane] = PpcScalarPairResult(a + b, lhs[lane], rhs[lane]);
+    }
+    return result;
+#elif defined(__x86_64__)
     return _mm_add_ps(lhs, rhs);
 #elif defined(__aarch64__)
     const PpcPairVec result = vadd_f32(lhs, rhs);
@@ -872,7 +969,15 @@ inline PpcPairVec PpcAddPairInline(PpcPairVec lhs, PpcPairVec rhs)
 
 inline PpcPairVec PpcSubPairInline(PpcPairVec lhs, PpcPairVec rhs)
 {
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    PpcPairVec result{};
+    for (size_t lane = 0; lane < 2; ++lane) {
+        const float a = PpcFlushSingleForNiInline(lhs[lane]);
+        const float b = PpcFlushSingleForNiInline(rhs[lane]);
+        result[lane] = PpcScalarPairResult(a - b, lhs[lane], rhs[lane]);
+    }
+    return result;
+#elif defined(__x86_64__)
     return _mm_sub_ps(lhs, rhs);
 #elif defined(__aarch64__)
     const PpcPairVec result = vsub_f32(lhs, rhs);
@@ -884,7 +989,15 @@ inline PpcPairVec PpcSubPairInline(PpcPairVec lhs, PpcPairVec rhs)
 
 inline PpcPairVec PpcDivPairInline(PpcPairVec lhs, PpcPairVec rhs)
 {
-#if defined(__x86_64__)
+#if defined(MKW_PSP_RUNTIME)
+    PpcPairVec result{};
+    for (size_t lane = 0; lane < 2; ++lane) {
+        const float a = PpcFlushSingleForNiInline(lhs[lane]);
+        const float b = PpcFlushSingleForNiInline(rhs[lane]);
+        result[lane] = PpcScalarPairResult(a / b, lhs[lane], rhs[lane]);
+    }
+    return result;
+#elif defined(__x86_64__)
     return _mm_div_ps(lhs, rhs);
 #elif defined(__aarch64__)
     const PpcPairVec result = vdiv_f32(lhs, rhs);

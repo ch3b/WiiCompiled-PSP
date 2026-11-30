@@ -24,8 +24,18 @@ uint32_t FilterScnRendererPathMaskOption(uint32_t pathMask) noexcept;
 // static calls deliberately bypass InvokeDirectCpu for performance.
 // (used for the path mask filtering in ScnRenderer::createPath: depth of
 // field is always removed, bloom when the user disabled it)
+#if defined(MKW_PSP_RUNTIME)
+// With -Os an out-of-line copy otherwise survives at each constant call site.
+// Exclude unrelated targets at compile time before resolving the game region.
+[[gnu::always_inline]]
+#endif
 inline void ApplyRuntimeCallOptions(uint32_t target, CpuContext* ctx) {
-    if (::GuestRegion::Is<0x8023BD38u>(target)) {
+    constexpr uint32_t createPath = 0x8023BD38u;
+    constexpr auto addresses = ::GuestRegion::RowOf(createPath);
+    if (target != addresses.address[0] && target != addresses.address[1] &&
+        target != addresses.address[2])
+        return;
+    if (target == ::GuestRegion::Address<createPath>()) {
         // ScnRenderer::createPath receives the post-processing path mask in r4.
         ctx->gpr[4] = FilterScnRendererPathMaskOption(ctx->gpr[4]);
     }
@@ -383,6 +393,24 @@ private:
 // Keeping it out of generated function bodies avoids one static constructor
 // per translated function.
 struct BulkTranslatedFunctionRecord {
+#if defined(MKW_PSP_RUNTIME)
+    // The PSP executable links only the base game's registration shards.
+    consteval BulkTranslatedFunctionRecord(uint32_t address, const char* name,
+        void (*entry)(CpuContext*), FunctionKind kind, bool preservesNonvolatileFprs,
+        uint32_t mask, uint32_t priority, uint64_t moduleId, bool dynamic)
+        : address(address), name(name), entry(entry),
+          flags((preservesNonvolatileFprs ? 0u : mask & kPpcAllNonvolatileFprMask) |
+                (dynamic ? 1u : 0u))
+    {
+        if (kind != FunctionKind::BaseTranslated || priority != 0 || moduleId != 0)
+            throw "PSP bulk registration requires base game metadata";
+    }
+
+    uint32_t address;
+    const char* name;
+    void (*entry)(CpuContext*);
+    uint32_t flags;
+#else
     uint32_t address;
     const char* name;
     void (*entry)(CpuContext*);
@@ -392,6 +420,7 @@ struct BulkTranslatedFunctionRecord {
     uint32_t priority;
     uint64_t moduleId;
     bool mustRemainDynamicallyDispatchable;
+#endif
 };
 
 void RegisterBulkTranslatedFunctions(const BulkTranslatedFunctionRecord* records, size_t count);

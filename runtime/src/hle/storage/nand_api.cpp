@@ -7,6 +7,10 @@
 #include <atomic>
 #include <cerrno>
 
+#if defined(MKW_PSP_RUNTIME)
+#include <pspiofilemgr.h>
+#endif
+
 #ifdef __linux__
 #include <linux/fs.h>
 #include <sys/syscall.h>
@@ -287,6 +291,13 @@ extern "C" int32_t NANDWrite_HLE(uint32_t fileInfoPtr, uint32_t bufferPtr, uint3
     const uint8_t* buffer = Memory::GetPointer(bufferPtr, length);
 
     size_t bytesWritten = std::fwrite(buffer, 1, length, handle->file);
+#if defined(MKW_PSP_BOOT_TRACE)
+    const uint32_t header = length >= 4 ? Memory::Read32(bufferPtr) : 0;
+    if ((header || bytesWritten != length) && handle->path.filename().string().starts_with("rksys.dat")) {
+        std::fprintf(stderr, "[psp save] NANDWrite source=%08x header=%08x wrote=%zu of %u\n",
+                     bufferPtr, header, bytesWritten, length);
+    }
+#endif
     std::fflush(handle->file);
     return static_cast<int32_t>(bytesWritten);
 }
@@ -433,6 +444,40 @@ extern "C" int32_t NANDMove_HLE(uint32_t srcPathPtr, uint32_t dstPathPtr) {
     }
 
     std::error_code ec;
+#if defined(MKW_PSP_RUNTIME)
+    // FAT's ordinary rename only accepts a new name in the source directory.
+    const auto srcText = srcHost.string();
+    const auto dstText = dstHost.string();
+    if (srcText.starts_with("ms0:/") && dstText.starts_with("ms0:/")) {
+        constexpr unsigned kMoveFullPaths = 0x02415830u;
+        const char* paths[] = {srcText.c_str() + 4, dstText.c_str() + 4};
+        if (sceIoDevctl("ms0:", kMoveFullPaths, paths, sizeof(paths), nullptr, 0) >= 0)
+            return NAND_RESULT_OK;
+    }
+    // Older PPSSPP releases lack the full-path move command. Publish a
+    // regular file by renaming a temporary copy within the destination folder.
+    if (PathExists(dstHost)) return NAND_RESULT_EXISTS;
+    if (std::filesystem::is_regular_file(srcHost, ec)) {
+        static uint32_t sequence = 0;
+        std::filesystem::path tempHost;
+        do {
+            tempHost = dstDirectoryHost / (".nandmove-" + std::to_string(++sequence));
+            ec.clear();
+        } while (!std::filesystem::copy_file(srcHost, tempHost, ec) && ec == std::errc::file_exists);
+        if (!ec) {
+            std::filesystem::rename(tempHost, dstHost, ec);
+            if (!ec) {
+                std::filesystem::remove(srcHost, ec);
+                if (!ec) return NAND_RESULT_OK;
+                tempHost = dstHost;
+            }
+        }
+        std::error_code cleanup;
+        std::filesystem::remove(tempHost, cleanup);
+    } else if (!ec) {
+        ec = std::make_error_code(std::errc::operation_not_supported);
+    }
+#else
     std::filesystem::rename(srcHost, dstHost, ec);
     if (!ec) {
         return NAND_RESULT_OK;
@@ -543,6 +588,7 @@ extern "C" int32_t NANDMove_HLE(uint32_t srcPathPtr, uint32_t dstPathPtr) {
         }
         return NAND_RESULT_UNKNOWN;
     }
+#endif
 
     LogNandError("NANDMove", "FAILED error=%d message='%s'", ec.value(), ec.message().c_str());
     return NAND_RESULT_UNKNOWN;

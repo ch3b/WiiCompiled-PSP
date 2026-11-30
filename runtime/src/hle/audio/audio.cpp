@@ -28,13 +28,23 @@ const uint32_t kAIDmaCallbackAddr = MKW_GADDR(80386480);
 
 // Max completed 3 ms DMA blocks delivered per tick. Draining several at once catches up
 // backlog from a long frame without letting a large stall spiral into an unbounded loop.
+#if defined(MKW_PSP_RUNTIME)
+// Audio output is deferred on PSP. Keep guest DMA completion callbacks
+// running without spending several silent DSP blocks catching up per poll.
+constexpr int kMaxBlocksPerTick = 1;
+#else
 constexpr int kMaxBlocksPerTick = 4;
+#endif
 // Backlog (in blocks) tolerated before a catch-up block waits on an in-flight mix.
 constexpr double kMaxDeferredBlocks = 2.0;
 // Most wall-clock time the AI catches up after a host stall or debugger pause. It bounds each
 // poll and the total backlog: a stall that lands while an earlier one is still draining adds to
 // what is owed, and owing more than the 120 ms output queue holds only drops the surplus there.
+#if defined(MKW_PSP_RUNTIME)
+constexpr std::chrono::microseconds kMaxCatchUp{3'000};
+#else
 constexpr std::chrono::microseconds kMaxCatchUp{100'000};
+#endif
 
 struct AIDmaState {
     std::mutex mutex;
@@ -536,6 +546,11 @@ void Audio_HLE_Poll(CpuContext* ctx)
 
 void Audio_HLE_PollDeferred()
 {
+#if defined(MKW_PSP_RUNTIME)
+    // The silent PSP backend services DMA when the guest scheduler idles.
+    // Do not re-enter the guest sound path from the display wait as well.
+    return;
+#endif
     if (!OS_HLE_InterruptsEnabled()) {
         // Leave the elapsed interval unconsumed so the next poll still sees it.
         return;

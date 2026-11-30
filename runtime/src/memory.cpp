@@ -40,7 +40,25 @@ template <typename T>
 T MemoryInline::ReadResolvedFallback(uint32_t addr) {
     if constexpr (sizeof(T) == 1) return Memory::Read8(addr);
     if constexpr (sizeof(T) == 2) return Memory::Read16(addr);
-    if constexpr (sizeof(T) == 4) return Memory::Read32(addr);
+    if constexpr (sizeof(T) == 4) {
+#if defined(MKW_PSP_BOOT_SAMPLER)
+        const auto* cpu = TryGetCpuContext();
+        if (cpu && cpu->lr == 0x80238a78u) {
+            auto trace = [addr](const char* phase, uint32_t value) {
+                if (auto* log = std::fopen("wiicompiled-boot.log", "a")) {
+                    std::fprintf(log, "ProcessMeter restore %s address=%08x value=%08x\n",
+                                 phase, addr, value);
+                    std::fclose(log);
+                }
+            };
+            trace("reading", 0);
+            const uint32_t value = Memory::Read32(addr);
+            trace("read", value);
+            return value;
+        }
+#endif
+        return Memory::Read32(addr);
+    }
     return Memory::Read64(addr);
 }
 template uint8_t MemoryInline::ReadResolvedFallback<uint8_t>(uint32_t);
@@ -284,8 +302,13 @@ void RefreshFastPathTables() {
         const bool coarseExecutable =
             RecompMod::g_executableWriteGuardCoarsePages[page].load(
                 std::memory_order_relaxed) != 0;
-        MemoryInline::g_fullWritablePageBias[page] = coarseExecutable ? 0 : bias;
-        if (!coarseExecutable || bias == 0)
+        bool traceLowMemory = false;
+#if defined(MKW_PSP_BOOT_TRACE)
+        traceLowMemory = page == 0 || page == (0x80000000u >> MemoryInline::kPageShift) ||
+                         page == (0xc0000000u >> MemoryInline::kPageShift);
+#endif
+        MemoryInline::g_fullWritablePageBias[page] = (coarseExecutable || traceLowMemory) ? 0 : bias;
+        if ((!coarseExecutable && !traceLowMemory) || bias == 0)
             continue;
 
         auto sparse = std::make_unique<MemoryInline::SparseWritablePageTable>();
@@ -295,9 +318,8 @@ void RefreshFastPathTables() {
             page * MemoryInline::kWritableSubPagesPerPage;
         for (uint32_t subPage = 0;
              subPage < MemoryInline::kWritableSubPagesPerPage; ++subPage) {
-            const bool executable =
-                RecompMod::g_executableWriteGuardPages[firstExactPage + subPage].load(
-                    std::memory_order_relaxed) != 0;
+            const bool executable = (traceLowMemory && subPage == 0) ||
+                RecompMod::IsExecutableGuardPage(firstExactPage + subPage);
             hasExecutableSubPage |= executable;
             hasWritableSubPage |= !executable;
             sparse->encodedBias[subPage] = executable ? 0 : bias;
@@ -468,6 +490,16 @@ T ReadScalar(uint32_t address) {
 
 template <typename T>
 void WriteScalar(uint32_t address, T value) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    const uint32_t physical = address & 0x3fffffffu;
+    if (physical < 0xe8u && physical + sizeof(T) > 0xe4u &&
+        (physical != 0xe4u || sizeof(T) != 4 || (value != 0 && value < 0x80000000u))) {
+        const auto* cpu = TryGetCpuContext();
+        std::fprintf(stderr, "[psp thread write] address=%08x width=%zu value=%llx active=%08x lr=%08x\n",
+                     address, sizeof(T), static_cast<unsigned long long>(value),
+                     RecompMod::CurrentTranslatedExecutionAddress(), cpu ? cpu->lr : 0);
+    }
+#endif
     if (RecompMod::HandleExecutableWrite(address, sizeof(T), static_cast<uint64_t>(value))) {
         return;
     }
@@ -502,6 +534,17 @@ void Memory::RefreshWritableFastPathsForExecutableRanges() {
 Memory::Config Memory::Config::WiiDefaults() {
     // Physical / cached / uncached views of MEM1 and MEM2, then the locked cache.
     Config config;
+#if defined(MKW_PSP_RUNTIME)
+#ifndef MKW_PSP_MEM2_MIB
+#define MKW_PSP_MEM2_MIB 12
+#endif
+#ifndef MKW_PSP_MEM2_EXTRA_KIB
+#define MKW_PSP_MEM2_EXTRA_KIB 0
+#endif
+    constexpr size_t mem2Size = (size_t(MKW_PSP_MEM2_MIB) * 1024 + MKW_PSP_MEM2_EXTRA_KIB) * 1024;
+#else
+    constexpr size_t mem2Size = Memory::kMem2Size;
+#endif
 
     config.regions.push_back(RegionConfig{
         .name = "MEM1_PHYS",
@@ -524,21 +567,22 @@ Memory::Config Memory::Config::WiiDefaults() {
     config.regions.push_back(RegionConfig{
         .name = "MEM2_PHYS",
         .baseAddress = Memory::kMem2PhysicalBase,
-        .sizeBytes = Memory::kMem2Size,
+        .sizeBytes = mem2Size,
     });
 
     config.regions.push_back(RegionConfig{
         .name = "MEM2",
         .baseAddress = Memory::kMem2CachedBase,
-        .sizeBytes = Memory::kMem2Size,
+        .sizeBytes = mem2Size,
     });
 
     config.regions.push_back(RegionConfig{
         .name = "MEM2_UNCACHED",
         .baseAddress = Memory::kMem2UncachedBase,
-        .sizeBytes = Memory::kMem2Size,
+        .sizeBytes = mem2Size,
     });
 
+#if !defined(MKW_PSP_RUNTIME)
     // Kamek module overlay: 2 MiB above MEM1, which the game believes ends at 0x81800000, so this
     // costs no arena space (unlike the old in-arena reservation that shrank the race scene heaps).
     // Base must stay within +/-32 MiB of every DOL/StaticR hook site for Kamek Rel24 branches to encode.
@@ -547,12 +591,17 @@ Memory::Config Memory::Config::WiiDefaults() {
         .baseAddress = 0x81800000,
         .sizeBytes = 0x200000,
     });
+#endif
 
     // Locked cache (THP decoder fast RAM) is really 16KB at 0xE0000000, but a sub-page mapping can
     // never enter the coarse 1MiB bias tables, forcing every THP load/store through the checked
     // fallback (the dominant cost of THP-heavy screens). Back a full 1MiB page plus the successor
     // page the bias builder needs, so locked-cache access stays on the two-instruction native path.
+#if defined(MKW_PSP_RUNTIME)
+    constexpr size_t lcSize = 16 * 1024;
+#else
     constexpr size_t lcSize = MemoryInline::kPageSize + 4096u;
+#endif
     config.regions.push_back(RegionConfig{
         .name = "LOCKED_CACHE",
         .baseAddress = 0xE0000000,
@@ -635,6 +684,40 @@ namespace {
 }
 } // namespace
 
+#if defined(MKW_PSP_BOOT_TRACE)
+namespace {
+struct RunningContextStore {
+    uint32_t value = 0;
+    uint32_t pc = 0;
+    uint32_t lr = 0;
+};
+std::array<RunningContextStore, 32> g_runningContextStores{};
+size_t g_runningContextStoreCount = 0;
+size_t g_runningContextStoreNext = 0;
+bool g_runningContextBadReadReported = false;
+
+void RecordRunningContextStore(uint32_t value) {
+    const auto* cpu = TryGetCpuContext();
+    g_runningContextStores[g_runningContextStoreNext] = {
+        value, cpu ? cpu->pc : 0, cpu ? cpu->lr : 0
+    };
+    g_runningContextStoreNext = (g_runningContextStoreNext + 1) % g_runningContextStores.size();
+    g_runningContextStoreCount = std::min(g_runningContextStoreCount + 1,
+                                          g_runningContextStores.size());
+}
+
+void DumpRunningContextStores() {
+    const size_t start = g_runningContextStoreCount == g_runningContextStores.size()
+        ? g_runningContextStoreNext : 0;
+    for (size_t i = 0; i < g_runningContextStoreCount; ++i) {
+        const auto& store = g_runningContextStores[(start + i) % g_runningContextStores.size()];
+        std::fprintf(stderr, "[psp watch] OSRunningContext history value=%08x pc=%08x lr=%08x\n",
+                     store.value, store.pc, store.lr);
+    }
+}
+} // namespace
+#endif
+
 uint8_t MemoryInline::Read8Slow(uint32_t addr) {
     if (IsMmioAddress(addr)) {
         ThrowMmioReadBlocked(addr, sizeof(uint8_t));
@@ -660,6 +743,18 @@ uint32_t MemoryInline::Read32Slow(uint32_t addr) {
     }
     ResolveDeferredReads(addr, sizeof(uint32_t));
     const uint32_t value = ReadScalar<uint32_t>(addr);
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (addr == 0x800000e4u && value == 0x73737b7bu) {
+        if (!g_runningContextBadReadReported) {
+            g_runningContextBadReadReported = true;
+            const auto* cpu = TryGetCpuContext();
+            std::fprintf(stderr,
+                         "[psp watch] first invalid OSRunningContext read=%08x pc=%08x lr=%08x\n",
+                         value, cpu ? cpu->pc : 0, cpu ? cpu->lr : 0);
+            DumpRunningContextStores();
+        }
+    }
+#endif
     return value;
 }
 
@@ -694,6 +789,17 @@ double MemoryInline::ReadFloat64Slow(uint32_t addr) {
 }
 
 void MemoryInline::Write8Slow(uint32_t addr, uint8_t val) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (addr <= 0x800000e7u && uint64_t(addr) + sizeof(val) > 0x800000e4u) {
+        static unsigned count = 0;
+        if (count++ < 128) {
+            const auto* cpu = TryGetCpuContext();
+            std::fprintf(stderr,
+                         "[psp watch] partial OSRunningContext store addr=%08x size=1 value=%02x pc=%08x lr=%08x\n",
+                         addr, val, cpu ? cpu->pc : 0, cpu ? cpu->lr : 0);
+        }
+    }
+#endif
     if (IsGpuFifoAddress(addr)) {
         GX_HLE_FIFO_Write8(val);
         return;
@@ -705,6 +811,17 @@ void MemoryInline::Write8Slow(uint32_t addr, uint8_t val) {
 }
 
 void MemoryInline::Write16Slow(uint32_t addr, uint16_t val) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (addr <= 0x800000e7u && uint64_t(addr) + sizeof(val) > 0x800000e4u) {
+        static unsigned count = 0;
+        if (count++ < 128) {
+            const auto* cpu = TryGetCpuContext();
+            std::fprintf(stderr,
+                         "[psp watch] partial OSRunningContext store addr=%08x size=2 value=%04x pc=%08x lr=%08x\n",
+                         addr, val, cpu ? cpu->pc : 0, cpu ? cpu->lr : 0);
+        }
+    }
+#endif
     if (IsGpuFifoAddress(addr)) {
         GX_HLE_FIFO_Write16(val);
         return;
@@ -716,6 +833,20 @@ void MemoryInline::Write16Slow(uint32_t addr, uint16_t val) {
 }
 
 void MemoryInline::Write32Slow(uint32_t addr, uint32_t val) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (addr == 0x800000e4u) {
+        static uint32_t lastValidRunningContext = 0;
+        RecordRunningContextStore(val);
+        if (val == 0x73737b7bu || (val && !Memory::Contains(val, 0x300u))) {
+            const auto* cpu = TryGetCpuContext();
+            std::fprintf(stderr,
+                         "[psp watch] invalid OSRunningContext write=%08x previous=%08x pc=%08x lr=%08x\n",
+                         val, lastValidRunningContext, cpu ? cpu->pc : 0, cpu ? cpu->lr : 0);
+        } else {
+            lastValidRunningContext = val;
+        }
+    }
+#endif
     if (IsGpuFifoAddress(addr)) {
         GX_HLE_FIFO_Write32(val);
         return;
@@ -730,6 +861,18 @@ void MemoryInline::Write32Slow(uint32_t addr, uint32_t val) {
 }
 
 void MemoryInline::Write64Slow(uint32_t addr, uint64_t val) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (addr <= 0x800000e7u && uint64_t(addr) + sizeof(val) > 0x800000e4u) {
+        static unsigned count = 0;
+        if (count++ < 128) {
+            const auto* cpu = TryGetCpuContext();
+            std::fprintf(stderr,
+                         "[psp watch] partial OSRunningContext store addr=%08x size=8 value=%016llx pc=%08x lr=%08x\n",
+                         addr, static_cast<unsigned long long>(val), cpu ? cpu->pc : 0,
+                         cpu ? cpu->lr : 0);
+        }
+    }
+#endif
     if (IsGpuFifoAddress(addr)) {
         // The gather pipe is a byte-stream FIFO; a 64-bit store is two big-endian
         // 32-bit pushes, high word first. Without this arm the write fell through
@@ -782,6 +925,14 @@ uint8_t* Memory::GetPointer(uint32_t addr) {
 }
 
 uint8_t* Memory::GetPointer(uint32_t addr, size_t length) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    const uint32_t physical = addr & 0x3fffffffu;
+    if (physical < 0xe8u && length > 8 && (physical >= 0xe4u || length > 0xe4u - physical)) {
+        const auto* cpu = TryGetCpuContext();
+        std::fprintf(stderr, "[psp thread range] address=%08x length=%zu active=%08x lr=%08x\n",
+                     addr, length, RecompMod::CurrentTranslatedExecutionAddress(), cpu ? cpu->lr : 0);
+    }
+#endif
     if (auto* ptr = MemoryInline::GetPointerFast(addr, length)) {
         return ptr;
     }

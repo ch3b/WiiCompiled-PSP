@@ -614,7 +614,7 @@ static void ScanDLVerticesMaxIndices(const uint8_t* ptr, uint16_t vtxCount,
             const auto& step = steps[i];
             const int attr = static_cast<int>(step.attr);
             const uint32_t indexSize = step.index16 ? 2u : 1u;
-            const uint32_t indexCount = std::max(1u, step.size / indexSize);
+            const uint32_t indexCount = std::max<uint32_t>(1u, step.size / indexSize);
             for (uint32_t indexIdx = 0; indexIdx < indexCount; ++indexIdx) {
                 const uint8_t* indexPtr = vertex + step.offset + indexIdx * indexSize;
                 const uint32_t index = step.index16 ? ReadBE16(indexPtr) : *indexPtr;

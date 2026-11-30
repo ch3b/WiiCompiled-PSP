@@ -25,6 +25,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#ifdef MKW_PSP_RUNTIME
+#include <pspiofilemgr.h>
+#endif
 
 namespace RuntimeHostFile {
 
@@ -47,6 +50,8 @@ struct FileOperations {
         if (std::fflush(file) != 0) return false;
 #ifdef _WIN32
         return _commit(_fileno(file)) == 0;
+#elif defined(MKW_PSP_RUNTIME)
+        return true;
 #else
 #ifdef __APPLE__
         if (::fcntl(fileno(file), F_FULLFSYNC) == 0) return true;
@@ -80,6 +85,24 @@ struct FileOperations {
             if (error != ERROR_FILE_NOT_FOUND) return false;
         }
         return MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH) != 0;
+#elif defined(MKW_PSP_RUNTIME)
+        if (!replace) {
+            std::error_code ec;
+            if (std::filesystem::exists(target, ec) || ec) return false;
+        }
+        const std::string_view name(target.c_str());
+        const auto deviceEnd = name.find(":/");
+        if (deviceEnd == std::string_view::npos) {
+            return std::rename(temporary.c_str(), target.c_str()) == 0;
+        }
+        // The destination can be relative to the source device's root.
+        int result = sceIoRename(temporary.c_str(), target.c_str() + deviceEnd + 1);
+        if (result < 0) result = sceIoRename(temporary.c_str(), target.c_str());
+        if (result < 0) {
+            std::fprintf(stderr, "[psp] rename failed: 0x%08x (%s)\n",
+                         static_cast<unsigned>(result), target.c_str());
+        }
+        return result >= 0;
 #else
         if (replace) return ::rename(temporary.c_str(), target.c_str()) == 0;
         return ::link(temporary.c_str(), target.c_str()) == 0;
@@ -95,6 +118,16 @@ inline int CreateExclusive(const std::filesystem::path& path) {
 }
 
 inline std::filesystem::path WriteTarget(const std::filesystem::path& path, std::error_code& ec) {
+#ifdef MKW_PSP_RUNTIME
+    // libstdc++ treats device paths such as ms0:/ as relative POSIX paths.
+    // Resolving them against getcwd can add a second device prefix.
+    const std::string_view name(path.c_str());
+    const auto deviceEnd = name.find(":/");
+    if (deviceEnd != std::string_view::npos && deviceEnd < name.find('/')) {
+        ec.clear();
+        return path;
+    }
+#endif
     const auto status = std::filesystem::symlink_status(path, ec);
     if (ec && ec != std::errc::no_such_file_or_directory) return {};
     ec.clear();
@@ -169,7 +202,7 @@ inline bool WriteAtomically(const std::filesystem::path& path, std::string_view 
         const DWORD protection = (control & SE_DACL_PROTECTED) ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION;
         if (!SetFileSecurityW(temporary.path.c_str(), DACL_SECURITY_INFORMATION | protection, security.data())) return false;
     }
-#else
+#elif !defined(MKW_PSP_RUNTIME)
     if (existed && ::fchmod(fileno(temporary.file), existing.st_mode & 07777) != 0) return false;
 #endif
     size_t offset = 0;
@@ -178,7 +211,7 @@ inline bool WriteAtomically(const std::filesystem::path& path, std::string_view 
         if (written == 0 || written > contents.size() - offset || std::ferror(temporary.file)) return false;
         offset += written;
     }
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(MKW_PSP_RUNTIME)
     if (existed && ::fchmod(fileno(temporary.file), existing.st_mode & 07777) != 0) return false;
 #endif
     if (!Operations::Flush(temporary.file)) return false;
@@ -186,7 +219,7 @@ inline bool WriteAtomically(const std::filesystem::path& path, std::string_view 
     temporary.file = nullptr;
     if (!Operations::Close(file) || !Operations::Publish(temporary.path, target, replace)) return false;
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(MKW_PSP_RUNTIME)
     if (!replace && ::unlink(temporary.path.c_str()) != 0) return false;
     temporary.path.clear();
     // Sync the directory after publishing the complete file.

@@ -1,0 +1,174 @@
+#include "psp_menu_timing.h"
+#include "psp_framebuffer.h"
+#include "memory.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <pspdisplay.h>
+#include <pspdebug.h>
+#include <pspge.h>
+
+namespace {
+constexpr unsigned kWidth = 480, kHeight = 272, kStride = 512;
+int displayedPage = -1;
+struct NativeMenuFrame {
+    uint32_t address;
+    const uint32_t* pixels;
+    unsigned width, height;
+};
+NativeMenuFrame pendingMenuFrame{};
+
+#if defined(MKW_PSP_BOOT_SAMPLER)
+void TraceScanout(const char* phase, uint32_t address, uint32_t width, uint32_t height, int result)
+{
+    if (auto* log = std::fopen("wiicompiled-boot.log", "a")) {
+        std::fprintf(log, "scanout %s xfb=%08x size=%ux%u result=%d\n",
+                     phase, address, width, height, result);
+        std::fclose(log);
+    }
+}
+#endif
+
+uint32_t Pixel(uint8_t luma, int red, int green, int blue)
+{
+    const int y = 298 * std::max(0, int(luma) - 16) + 128;
+    const auto clamp = [](int channel) { return uint32_t(std::clamp(channel / 256, 0, 255)); };
+    return 0xff000000u | (clamp(y + blue) << 16) |
+           (clamp(y + green) << 8) | clamp(y + red);
+}
+}
+
+void PspShowLoadingMessage(const char* message)
+{
+    if (displayedPage < 0) return;
+    // The SDK font writes to the displayed PSP page without modifying Wii
+    // memory. The next game frame naturally replaces the message.
+    pspDebugScreenSetOffset(displayedPage * kStride * kHeight * sizeof(uint32_t));
+    pspDebugScreenSetBackColor(0xff181818);
+    pspDebugScreenEnableBackColor(1);
+    for (unsigned x = 0; *message && x + 8 <= kWidth; x += 8)
+        pspDebugScreenPutChar(x, kHeight - 8, 0xffffffff, *message++);
+    pspDebugScreenSetOffset(0);
+    pspDebugScreenSetBackColor(0);
+}
+
+void PspStageMenuFrame(uint32_t address, const uint32_t* pixels, unsigned width, unsigned height)
+{
+    pendingMenuFrame = {address, pixels, width, height};
+}
+
+void PspPresentXfb(uint32_t address, uint32_t width, uint32_t height)
+{
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    static unsigned blackAttempts = 0, frameAttempts = 0;
+    const bool trace = address ? frameAttempts++ < 3 : blackAttempts++ < 3;
+    if (trace) TraceScanout("requested", address, width, height, 0);
+#endif
+    const auto native = pendingMenuFrame;
+    pendingMenuFrame = {};
+    const bool nativeMenu = address && native.pixels && native.address == address;
+    const uint8_t* xfb = nullptr;
+    // Wii XFB rows are 16-pixel aligned and store two Y samples per U/V pair.
+    if (address && !nativeMenu) {
+        if (!width || !height || width > 720 || height > 576) return;
+        const unsigned pitch = ((width + 15) & ~15u) * 2;
+        if (!Memory::Contains(address, pitch * height)) return;
+        xfb = Memory::GetPointer(address, pitch * height);
+    }
+
+    static bool showingBlack = false;
+    if (!address && showingBlack) return;
+
+    static bool initialized = false;
+    if (!initialized) {
+        const int mode = sceDisplaySetMode(0, kWidth, kHeight);
+#if defined(MKW_PSP_BOOT_SAMPLER)
+        if (trace) TraceScanout("display mode", address, width, height, mode);
+#endif
+        if (mode < 0) return;
+        initialized = true;
+    }
+    static unsigned buffer = 0;
+    auto* vram = reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u);
+    auto* target = vram + buffer * kStride * kHeight;
+    const unsigned pitch = ((width + 15) & ~15u) * 2;
+    {
+        PSP_TIME_SCOPE(scanout);
+        if (nativeMenu) {
+            std::array<unsigned, kWidth> columns;
+            for (unsigned x = 0; x < kWidth; ++x) columns[x] = x * native.width / kWidth;
+            for (unsigned y = 0; y < kHeight; ++y) {
+                const auto* row = native.pixels + (y * native.height / kHeight) * kStride;
+                auto* out = target + y * kStride;
+                if (native.width == kWidth) std::memcpy(out, row, kWidth * sizeof(*out));
+                else for (unsigned x = 0; x < kWidth; ++x) out[x] = row[columns[x]];
+            }
+        } else {
+            std::array<unsigned, kWidth> sourceColumns;
+            for (unsigned x = 0; x < kWidth; ++x)
+                sourceColumns[x] = x * width / kWidth;
+            const uint8_t* previousRow = nullptr;
+            for (unsigned y = 0; y < kHeight; ++y) {
+                auto* output = target + y * kStride;
+                if (!xfb) {
+                    std::fill_n(output, kWidth, 0xff000000u);
+                    continue;
+                }
+                const auto* row = xfb + (y * height / kHeight) * pitch;
+                if (previousRow && (row == previousRow || std::memcmp(row, previousRow, ((width + 1) & ~1u) * 2) == 0)) {
+                    std::memcpy(output, output - kStride, kWidth * sizeof(*output));
+                    continue;
+                }
+                previousRow = row;
+                unsigned previousPair = kWidth * 2;
+                int red = 0, green = 0, blue = 0;
+                for (unsigned x = 0; x < kWidth; ++x) {
+                    const unsigned sx = sourceColumns[x];
+                    const unsigned pair = sx & ~1u;
+                    if (pair != previousPair) {
+                        const int u = int(row[pair * 2 + 1]) - 128;
+                        const int v = int(row[pair * 2 + 3]) - 128;
+                        red = 409 * v;
+                        green = -100 * u - 208 * v;
+                        blue = 516 * u;
+                        previousPair = pair;
+                    }
+                    output[x] = Pixel(row[sx * 2], red, green, blue);
+                }
+            }
+        }
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    if (trace) TraceScanout(nativeMenu ? "native menu" : "converted", address, width, height, 0);
+#endif
+    }
+    const int result = sceDisplaySetFrameBuf(target, kStride, PSP_DISPLAY_PIXEL_FORMAT_8888,
+                                             PSP_DISPLAY_SETBUF_NEXTFRAME);
+#if defined(MKW_PSP_BOOT_TRACE)
+    static unsigned submissions = 0;
+    if (++submissions <= 3 || submissions % 30 == 0 || result < 0) {
+        uint32_t sampledColor = 0;
+        for (unsigned y = 0; y < kHeight; y += 8)
+            for (unsigned x = 0; x < kWidth; x += 8)
+                sampledColor |= target[y * kStride + x] & 0xffffffu;
+        std::fprintf(stderr, "[psp scanout] submission=%u rgb=%06x xfb=%08x size=%ux%u result=%d\n",
+                     submissions, sampledColor, address, width, height, result);
+    }
+#endif
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    if (trace) TraceScanout("submitted", address, width, height, result);
+#endif
+    if (result >= 0) {
+        sceDisplayWaitVblankStart();
+#if defined(MKW_PSP_BOOT_SAMPLER)
+        if (trace) TraceScanout("vblank returned", address, width, height, 0);
+#endif
+        displayedPage = buffer;
+#if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_PERF)
+        if (address) PspMenuTiming::Presented();
+#endif
+        buffer ^= 1;
+        showingBlack = !address;
+    }
+}

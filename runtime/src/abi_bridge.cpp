@@ -56,6 +56,13 @@ std::unordered_map<uint32_t, size_t>& AddressIndex() {
     return index;
 }
 
+#if defined(MKW_PSP_RUNTIME)
+std::vector<std::pair<uint32_t, size_t>>& FrozenAddressIndex() {
+    static std::vector<std::pair<uint32_t, size_t>> index;
+    return index;
+}
+#endif
+
 std::vector<RawDispatchRecord>& DynamicRawDispatchEntries() {
     static std::vector<RawDispatchRecord> entries;
     return entries;
@@ -71,6 +78,7 @@ std::unordered_map<uint32_t, std::vector<size_t>>& AddressEntries() {
     return entries;
 }
 
+#if !defined(MKW_PSP_RUNTIME)
 struct HostEntryRef {
     uintptr_t addr = 0;
     size_t index = 0;
@@ -80,6 +88,7 @@ std::vector<HostEntryRef>& HostIndex() {
     static std::vector<HostEntryRef> index;
     return index;
 }
+#endif
 
 std::atomic_bool& RegistryFrozen() {
     static std::atomic_bool frozen{false};
@@ -149,35 +158,17 @@ bool IsSameRegistration(const TranslatedFunctionInfo& a, const TranslatedFunctio
            a.moduleId == b.moduleId;
 }
 
-void RebuildIndicesLocked() {
-    auto& entries = Registry();
-    auto& addrIndex = AddressIndex();
-    auto& addressEntries = AddressEntries();
+void RefreshLookupTablesLocked() {
+    const auto& entries = Registry();
+    const auto& addrIndex = AddressIndex();
     auto& rawDispatchEntries = DynamicRawDispatchEntries();
-    auto& hostIndex = HostIndex();
-
-    addrIndex.clear();
-    addressEntries.clear();
     rawDispatchEntries.clear();
-    hostIndex.clear();
-    addrIndex.reserve(entries.size());
-    addressEntries.reserve(entries.size());
-
-    for (size_t i = 0; i < entries.size(); ++i) {
-        const auto& entry = entries[i];
-        addressEntries[entry.address].push_back(i);
-        auto addressIt = addrIndex.find(entry.address);
-        if (addressIt == addrIndex.end() || IsBetterCandidate(entry, entries[addressIt->second])) {
-            addrIndex[entry.address] = i;
-        }
-        if (entry.entryPoint) {
-            hostIndex.push_back({reinterpret_cast<uintptr_t>(entry.entryPoint), i});
-        }
-    }
-
+#if !defined(MKW_PSP_RUNTIME)
+    auto& hostIndex = HostIndex();
     std::sort(hostIndex.begin(), hostIndex.end(), [](const HostEntryRef& a, const HostEntryRef& b) {
         return a.addr < b.addr;
     });
+#endif
 
     const bool translatedWinnersAreGenerated = GeneratedIndirectDispatchTable() != nullptr;
     rawDispatchEntries.reserve(translatedWinnersAreGenerated ? 256u : addrIndex.size());
@@ -201,6 +192,34 @@ void RebuildIndicesLocked() {
                   return a.address < b.address;
               });
 }
+
+#if !defined(MKW_PSP_RUNTIME)
+void RebuildIndicesLocked() {
+    auto& entries = Registry();
+    auto& addrIndex = AddressIndex();
+    auto& addressEntries = AddressEntries();
+    auto& hostIndex = HostIndex();
+
+    addrIndex.clear();
+    addressEntries.clear();
+    hostIndex.clear();
+    addrIndex.reserve(entries.size());
+    addressEntries.reserve(entries.size());
+
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const auto& entry = entries[i];
+        addressEntries[entry.address].push_back(i);
+        auto addressIt = addrIndex.find(entry.address);
+        if (addressIt == addrIndex.end() || IsBetterCandidate(entry, entries[addressIt->second])) {
+            addrIndex[entry.address] = i;
+        }
+        if (entry.entryPoint) {
+            hostIndex.push_back({reinterpret_cast<uintptr_t>(entry.entryPoint), i});
+        }
+    }
+    RefreshLookupTablesLocked();
+}
+#endif
 
 std::string ValidateGeneratedIndirectDispatchLocked() {
     const auto* table = GeneratedIndirectDispatchTable();
@@ -315,15 +334,20 @@ void RegisterBulkTranslatedFunctions(const BulkTranslatedFunctionRecord* records
         TranslatedFunctionInfo info;
         info.address = record.address;
         info.name = record.name ? record.name : "";
+        info.entryPoint = reinterpret_cast<void*>(record.entry);
+        info.rawCpuInvoker = record.entry;
+#if defined(MKW_PSP_RUNTIME)
+        info.nonvolatileFprWriteMask = record.flags & kPpcAllNonvolatileFprMask;
+        info.mustRemainDynamicallyDispatchable = (record.flags & 1u) != 0;
+#else
         info.moduleId = record.moduleId;
         info.priority = record.priority;
         info.nonvolatileFprWriteMask = record.preservesNonvolatileFprs
             ? 0u
             : (record.nonvolatileFprWriteMask & kPpcAllNonvolatileFprMask);
-        info.entryPoint = reinterpret_cast<void*>(record.entry);
-        info.rawCpuInvoker = record.entry;
         info.mustRemainDynamicallyDispatchable = record.mustRemainDynamicallyDispatchable;
         info.kind = record.kind;
+#endif
         TranslatedFunctionRegistry::Register(std::move(info));
     }
 }
@@ -367,9 +391,11 @@ void TranslatedFunctionRegistry::Register(TranslatedFunctionInfo info) {
         }
         addrIndex[entries[index].address] = index;
     }
+#if !defined(MKW_PSP_RUNTIME)
     if (entries[index].entryPoint) {
         HostIndex().push_back({reinterpret_cast<uintptr_t>(entries[index].entryPoint), index});
     }
+#endif
 }
 
 void TranslatedFunctionRegistry::Finalize() {
@@ -385,7 +411,9 @@ void TranslatedFunctionRegistry::Finalize() {
         if (RegistryFrozen().load(std::memory_order_acquire)) {
             return;
         }
+#if !defined(MKW_PSP_RUNTIME)
         RebuildIndicesLocked();
+#endif
         validationError = ValidateGeneratedIndirectDispatchLocked();
         if (validationError.empty()) {
             // Duplicate-registration tracking is initialization-only. AddressIndex
@@ -395,6 +423,19 @@ void TranslatedFunctionRegistry::Finalize() {
             auto& addressEntries = AddressEntries();
             addressEntries.clear();
             addressEntries.rehash(0);
+#if defined(MKW_PSP_RUNTIME)
+            // Registration already populated the winner and host indices.
+            // Reuse them and release the registration maps before copying
+            // the registry into a smaller vector.
+            RefreshLookupTablesLocked();
+            auto& addressIndex = AddressIndex();
+            auto& frozenIndex = FrozenAddressIndex();
+            frozenIndex.assign(addressIndex.begin(), addressIndex.end());
+            std::sort(frozenIndex.begin(), frozenIndex.end());
+            addressIndex.clear();
+            addressIndex.rehash(0);
+            Registry().shrink_to_fit();
+#endif
             BuildRawDispatchTableLocked();
             RegistryFrozen().store(true, std::memory_order_release);
             lookupPublished_.store(true, std::memory_order_release);
@@ -406,12 +447,22 @@ void TranslatedFunctionRegistry::Finalize() {
 }
 
 const TranslatedFunctionInfo* TranslatedFunctionRegistry::FindByAddressPtrSlow(uint32_t address) {
+    std::unique_lock<std::mutex> lock(RegistryMutex(), std::defer_lock);
+    if (!RegistryFrozen().load(std::memory_order_acquire)) {
+        lock.lock();
+    }
     if (RegistryFrozen().load(std::memory_order_acquire)) {
+#if defined(MKW_PSP_RUNTIME)
+        const auto& index = FrozenAddressIndex();
+        const auto it = std::lower_bound(index.begin(), index.end(), address,
+            [](const auto& entry, uint32_t target) { return entry.first < target; });
+        return it != index.end() && it->first == address ? &Registry()[it->second] : nullptr;
+#else
         const auto it = AddressIndex().find(address);
         return it != AddressIndex().end() ? &Registry()[it->second] : nullptr;
+#endif
     }
 
-    std::lock_guard<std::mutex> lock(RegistryMutex());
     auto it = AddressIndex().find(address);
     if (it != AddressIndex().end()) {
         return &Registry()[it->second];
@@ -480,10 +531,16 @@ void TranslatedFunctionRegistry::BuildRawDispatchTableLocked() {
     const auto* generated = GeneratedIndirectDispatchTable();
     const auto& dynamic = DynamicRawDispatchEntries();
     const size_t generatedCount = generated != nullptr ? generated->entryCount : 0;
+    const size_t recordCount = generatedCount + dynamic.size();
     uint32_t bits = 10;
-    while ((size_t{1} << bits) < (generatedCount + dynamic.size()) * 2) {
+    const size_t minimumSlots = recordCount * 2;
+    while ((size_t{1} << bits) < minimumSlots) {
         ++bits;
     }
+#if defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_BOOT_TRACE)
+    std::fprintf(stderr, "[psp dispatch] hash records=%zu slots=%zu bytes=%zu\n",
+                 recordCount, size_t{1} << bits, (size_t{1} << bits) * sizeof(RawDispatchHashSlot));
+#endif
     static std::vector<RawDispatchHashSlot> slots;
     static RawDispatchHashTable table;
     slots.assign(size_t{1} << bits, RawDispatchHashSlot{0, nullptr});
@@ -512,6 +569,26 @@ void TranslatedFunctionRegistry::BuildRawDispatchTableLocked() {
 }
 
 std::optional<TranslatedFunctionInfo> FindTranslatedFunctionByHostAddress(uintptr_t hostAddr) {
+#if defined(MKW_PSP_RUNTIME)
+    std::unique_lock<std::mutex> lock(RegistryMutex(), std::defer_lock);
+    if (!RegistryFrozen().load(std::memory_order_acquire)) lock.lock();
+    const TranslatedFunctionInfo* best = nullptr;
+    uintptr_t start = 0;
+    uintptr_t end = UINTPTR_MAX;
+    // PSP uses host-address lookups only for diagnostics.
+    for (const auto& entry : Registry()) {
+        const auto address = reinterpret_cast<uintptr_t>(entry.entryPoint);
+        if (!address) continue;
+        if (address <= hostAddr && address >= start) {
+            best = &entry;
+            start = address;
+        } else if (address > hostAddr && address < end) {
+            end = address;
+        }
+    }
+    if (best && (end != UINTPTR_MAX || hostAddr - start < 256 * 1024)) return *best;
+    return std::nullopt;
+#else
     const bool frozen = RegistryFrozen().load(std::memory_order_acquire);
     if (!frozen) {
         std::lock_guard<std::mutex> lock(RegistryMutex());
@@ -545,6 +622,7 @@ std::optional<TranslatedFunctionInfo> FindTranslatedFunctionByHostAddress(uintpt
         return entries[it->index];
     }
     return std::nullopt;
+#endif
 }
 
 std::optional<TranslatedFunctionInfo> FindNearestTranslatedFunction(uint32_t address) {

@@ -11,6 +11,9 @@
 #include <optional>
 #include <string>
 #include <utility>
+#if defined(MKW_PSP_RUNTIME)
+#include "host_file.h"
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -191,6 +194,12 @@ inline bool Ensure(const std::filesystem::path& root, std::string& error,
         error = "Cannot create NAND settings directory: " + ec.message();
         return false;
     }
+#if defined(MKW_PSP_RUNTIME)
+    // Memory Stick filesystems have no hard-link operation. Publish using
+    // the platform's sibling temporary file and rename path.
+    const bool published = RuntimeHostFile::WriteAtomically(
+        path, {reinterpret_cast<const char*>(bytes->data()), bytes->size()}, false);
+#else
     static std::atomic<unsigned> sequence{0};
 #ifdef _WIN32
     const auto processId = GetCurrentProcessId();
@@ -223,6 +232,7 @@ inline bool Ensure(const std::filesystem::path& root, std::string& error,
     }
     std::filesystem::remove(temporary, ec);
     std::filesystem::remove(*scratch, ec);
+#endif
     // A competing launcher may have published its settings first. Always read
     // the winner from NAND rather than using our unpersisted candidate serial.
     const auto persisted = Read(root);

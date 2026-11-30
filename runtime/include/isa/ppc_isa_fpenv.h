@@ -21,6 +21,8 @@ inline constexpr uint32_t kMkwFpControlFlushToZeroBits = (1u << 15) | (1u << 6);
 // inputs and outputs - actually a cleaner match to the "flush everything" trade above than x86's
 // two-bit combo, not an extra deviation.
 inline constexpr uint32_t kMkwFpControlFlushToZeroBits = (1u << 24); // FZ
+#elif defined(MKW_PSP_RUNTIME)
+inline constexpr uint32_t kMkwFpControlFlushToZeroBits = 1u << 24; // MIPS FCSR FS
 #else
 #error "ppc_isa_fpenv.h has no host FP control register mapping for this architecture"
 #endif
@@ -44,6 +46,10 @@ inline uint32_t MkwGetHostFpControl() noexcept
     uint64_t fpcr = 0;
     __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
     return static_cast<uint32_t>(fpcr);
+#elif defined(MKW_PSP_RUNTIME)
+    uint32_t fcsr;
+    __asm__ __volatile__("cfc1 %0, $31" : "=r"(fcsr));
+    return fcsr;
 #endif
 }
 
@@ -58,6 +64,8 @@ inline void MkwSetHostFpControl(uint32_t value) noexcept
     __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
     fpcr = (fpcr & ~static_cast<uint64_t>(0xFFFFFFFFu)) | value;
     __asm__ __volatile__("msr fpcr, %0" :: "r"(fpcr));
+#elif defined(MKW_PSP_RUNTIME)
+    __asm__ __volatile__("ctc1 %0, $31" :: "r"(value));
 #endif
 }
 

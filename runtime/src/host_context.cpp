@@ -8,6 +8,15 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#elif defined(MKW_PSP_RUNTIME)
+#include <cstdint>
+#include <cstdlib>
+#include <memory>
+#include <new>
+
+extern "C" void mkw_psp_co_switch(void** sourceSp, void* targetSp);
+extern "C" void* mkw_psp_co_init(void* stackTop, void (*entry)(void*), void* argument);
+extern "C" bool PspReleaseIdleCodeBank() noexcept __attribute__((weak));
 #elif defined(__APPLE__) && defined(__aarch64__)
 #include <sys/mman.h>
 #include <unistd.h>
@@ -70,6 +79,68 @@ bool IsCurrent(Handle context)
 void Switch(Handle target)
 {
     SwitchToFiber(target);
+}
+
+#elif defined(MKW_PSP_RUNTIME)
+
+namespace {
+struct Context {
+    void* savedStack = nullptr;
+    std::unique_ptr<std::byte[]> stack;
+};
+
+// All guest fibers run cooperatively on the scheduler's PSP thread.
+Context* current = nullptr;
+}
+
+bool InitializeScheduler(Handle* scheduler)
+{
+    if (!scheduler || current) return false;
+    current = new (std::nothrow) Context();
+    *scheduler = current;
+    return current != nullptr;
+}
+
+void ShutdownScheduler(Handle scheduler)
+{
+    if (!scheduler || scheduler != current) std::abort();
+    delete current;
+    current = nullptr;
+}
+
+Handle Create(std::size_t stackSize, Entry entry, void* argument)
+{
+    if (!current || !entry || stackSize < 4096 || stackSize > 16 * 1024 * 1024)
+        return nullptr;
+    std::unique_ptr<Context> context(new (std::nothrow) Context());
+    if (!context) return nullptr;
+    context->stack.reset(new (std::nothrow) std::byte[stackSize]);
+    while (!context->stack && PspReleaseIdleCodeBank && PspReleaseIdleCodeBank())
+        context->stack.reset(new (std::nothrow) std::byte[stackSize]);
+    if (!context->stack) return nullptr;
+    const auto top = reinterpret_cast<std::uintptr_t>(context->stack.get() + stackSize);
+    context->savedStack = mkw_psp_co_init(reinterpret_cast<void*>(top & ~std::uintptr_t{15}),
+                                         entry, argument);
+    return context.release();
+}
+
+void Destroy(Handle context)
+{
+    if (context && context == current) std::abort();
+    delete static_cast<Context*>(context);
+}
+
+bool IsCurrent(Handle context) { return context && context == current; }
+
+void Switch(Handle target)
+{
+    auto* next = static_cast<Context*>(target);
+    if (!next || !current) std::abort();
+    if (next == current) return;
+    if (!next->savedStack) std::abort();
+    auto* previous = current;
+    current = next;
+    mkw_psp_co_switch(&previous->savedStack, next->savedStack);
 }
 
 #elif defined(__APPLE__) && defined(__aarch64__)

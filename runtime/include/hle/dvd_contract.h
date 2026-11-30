@@ -268,6 +268,7 @@ enum class HostReadFailure : uint8_t {
     MissingFile,
     BadOffset,
     ShortRead,
+    NullDestination,
 };
 
 inline constexpr const char* Describe(HostReadFailure failure) noexcept {
@@ -280,6 +281,8 @@ inline constexpr const char* Describe(HostReadFailure failure) noexcept {
         return "read offset is outside the host file";
     case HostReadFailure::ShortRead:
         return "host file did not contain the complete requested range";
+    case HostReadFailure::NullDestination:
+        return "DVD read has a null guest destination";
     }
     return "unknown host read error";
 }

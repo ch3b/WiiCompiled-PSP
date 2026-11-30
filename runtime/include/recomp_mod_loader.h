@@ -102,7 +102,7 @@ inline bool ExecutableWriteGuardMayHit(uint32_t address, size_t length) noexcept
         ? kExecutableWriteGuardPageCount - 1
         : static_cast<uint32_t>(lastPage64);
     for (uint32_t page = firstPage; page <= lastPage; ++page) {
-        if (g_executableWriteGuardPages[page].load(std::memory_order_relaxed) != 0) {
+        if (IsExecutableGuardPage(page)) {
             return true;
         }
     }

@@ -41,8 +41,23 @@ inline constexpr uint32_t kExecutableWriteGuardMidPageShift = 16;
 inline constexpr uint32_t kExecutableWriteGuardMidPageCount = 1u << (32 - kExecutableWriteGuardMidPageShift);
 
 extern std::atomic<bool> g_executableWriteGuardEnabled;
+#if defined(MKW_PSP_RUNTIME)
+// Keep the 4 KiB precision across the full guest address space in 128 KiB.
+extern std::atomic<uint32_t> g_pspExecutableWriteGuardBits[kExecutableWriteGuardPageCount / 32];
+#else
 extern std::atomic<uint8_t> g_executableWriteGuardPages[kExecutableWriteGuardPageCount];
+#endif
 extern std::atomic<uint8_t> g_executableWriteGuardCoarsePages[kExecutableWriteGuardCoarsePageCount];
 extern std::atomic<uint8_t> g_executableWriteGuardMidPages[kExecutableWriteGuardMidPageCount];
+
+inline bool IsExecutableGuardPage(uint32_t page) noexcept
+{
+#if defined(MKW_PSP_RUNTIME)
+    return (g_pspExecutableWriteGuardBits[page / 32].load(std::memory_order_relaxed) &
+            (uint32_t{1} << (page % 32))) != 0;
+#else
+    return g_executableWriteGuardPages[page].load(std::memory_order_relaxed) != 0;
+#endif
+}
 
 } // namespace RecompMod

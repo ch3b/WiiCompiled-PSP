@@ -7,6 +7,9 @@
 
 #include "discord_presence.h"
 #include "runtime_log.h"
+#if defined(MKW_PSP_RUNTIME)
+#include <psputils.h>
+#endif
 
 extern "C" void OSSleepThread_HLE_801aa9b8(CpuContext* ctx);
 
@@ -15,11 +18,19 @@ extern "C" void OSSleepThread_HLE_801aa9b8(CpuContext* ctx);
 // ============================================================================
 
 struct ShaHandle {
+#if defined(MKW_PSP_RUNTIME)
+    SceKernelUtilsSha1Context hash{};
+#else
     CryptoPP::SHA1 hash;
+#endif
     uint64_t byteCount = 0;
 
     void Restart() {
+#if defined(MKW_PSP_RUNTIME)
+        sceKernelUtilsSha1BlockInit(&hash);
+#else
         hash.Restart();
+#endif
         byteCount = 0;
     }
 };
@@ -287,9 +298,13 @@ static int32_t HandleDolphinIoctlv(uint32_t cmd, uint32_t numIn, uint32_t numOut
 }
 
 static bool WriteShaOutputs(const ShaHandle& handle, const IosVector& context, const IosVector& hash) {
-    CryptoPP::SHA1 snapshot = handle.hash;
-    std::array<uint8_t, CryptoPP::SHA1::DIGESTSIZE> digest{};
+    auto snapshot = handle.hash;
+    std::array<uint8_t, SHA_DIGEST_SIZE> digest{};
+#if defined(MKW_PSP_RUNTIME)
+    if (sceKernelUtilsSha1BlockResult(&snapshot, digest.data()) < 0) return false;
+#else
     snapshot.Final(digest.data());
+#endif
     if (!WriteGuestBytes(hash.address, hash.size, digest.data(), digest.size())) {
         return false;
     }
@@ -345,7 +360,12 @@ static int32_t HandleShaIoctlv(int32_t fd, uint32_t cmd, uint32_t numIn, uint32_
 
     if (input.size != 0) {
         const uint8_t* bytes = Memory::GetPointer(input.address, input.size);
+#if defined(MKW_PSP_RUNTIME)
+        if (sceKernelUtilsSha1BlockUpdate(&handle->hash, const_cast<uint8_t*>(bytes), input.size) < 0)
+            return ISFS_EINVAL;
+#else
         handle->hash.Update(bytes, input.size);
+#endif
         handle->byteCount += input.size;
     }
 
@@ -518,6 +538,13 @@ extern "C" int32_t NAND_IOS_Write_HLE(uint32_t fd, uint32_t bufferPtr, uint32_t 
     const uint8_t* buffer = Memory::GetPointer(bufferPtr, length);
     
     size_t bytesWritten = std::fwrite(buffer, 1, length, handle->file);
+#if defined(MKW_PSP_BOOT_TRACE)
+    const uint32_t header = length >= 4 ? Memory::Read32(bufferPtr) : 0;
+    if ((header || bytesWritten != length) && handle->path.filename().string().starts_with("rksys.dat")) {
+        std::fprintf(stderr, "[psp save] IOS_Write source=%08x header=%08x wrote=%zu of %u\n",
+                     bufferPtr, header, bytesWritten, length);
+    }
+#endif
     std::fflush(handle->file);
     handle->position += static_cast<uint32_t>(bytesWritten);
     
@@ -1068,6 +1095,7 @@ extern "C" int32_t NAND_IOS_Ioctlv_HLE(
         }
 
         switch (cmd) {
+#if !defined(MKW_PSP_RUNTIME)
             case ES_IOCTL_GETDEVICEID: {
                 if (numIn != 0 || numOut != 1) {
                     return ISFS_EINVAL;
@@ -1092,6 +1120,7 @@ extern "C" int32_t NAND_IOS_Ioctlv_HLE(
                 }
                 return ISFS_OK;
             }
+#endif
 
             case ES_IOCTL_GETTITLEID: {
                 if (numIn != 0 || numOut != 1) {
@@ -1107,6 +1136,7 @@ extern "C" int32_t NAND_IOS_Ioctlv_HLE(
                 return ISFS_OK;
             }
 
+#if !defined(MKW_PSP_RUNTIME)
             case ES_IOCTL_SIGN: {
                 if (numIn != 1 || numOut != 2) {
                     return ISFS_EINVAL;
@@ -1127,6 +1157,7 @@ extern "C" int32_t NAND_IOS_Ioctlv_HLE(
                 }
                 return ISFS_OK;
             }
+#endif
 
             default:
                 LogNandWarning("IOS_Ioctlv", "unsupported /dev/es cmd=%u", cmd);

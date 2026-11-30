@@ -1,6 +1,7 @@
 // OSReport formatting/logging.
 
 #include <cstdint>
+#include <cstdio>
 #include <iostream>
 #include <set>
 #include <string>
@@ -103,6 +104,21 @@ static void HLE_LogOSReport(CpuContext* cpu, const char* fmt)
         [&state]() { return NextOsReportU64(state); },
         [&state]() { return NextOsReportDouble(state); },
         [](uint32_t address) { return ReadGuestStringForReport(address); });
+
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (cpu && buffer.find("Panic:") != std::string::npos) {
+        uint32_t stack = cpu->gpr[1];
+        std::fprintf(stderr, "[psp panic] lr=%08x sp=%08x\n", cpu->lr, stack);
+        for (unsigned frame = 0; frame < 12; ++frame) {
+            uint32_t caller = 0;
+            uint32_t resume = 0;
+            if (!Memory::TryRead32(stack, caller) || caller <= stack ||
+                caller - stack > 0x10000 || !Memory::TryRead32(caller + 4, resume)) break;
+            std::fprintf(stderr, "[psp panic] frame=%u lr=%08x sp=%08x\n", frame, resume, caller);
+            stack = caller;
+        }
+    }
+#endif
 
     // nw4r warnings arrive as "<file>:<line> Warning:" plus a bare newline, so
     // consecutive identical messages never land back to back. Blank lines are

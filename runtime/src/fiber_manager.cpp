@@ -177,7 +177,7 @@ void WakeGuestThreadsOnQueueNoSwitch(uint32_t queueAddr)
         }
 
         int32_t priority = static_cast<int32_t>(Memory::Read32(thread + kThreadPriorityOffset));
-        priority = std::clamp(priority, 0, 31);
+        priority = std::clamp<int32_t>(priority, 0, 31);
 
         const uint32_t runQueue = kThreadQueueArrayAddr + static_cast<uint32_t>(priority) * 8u;
         const uint32_t tail = Memory::Read32(runQueue + 4u);
@@ -296,7 +296,11 @@ bool GuestFiberManager::CreateGuestFiber(uint32_t guestThreadAddr, uint32_t entr
     // it can exhaust the guarded coroutine stack as unrelated host work (such
     // as a window resize) adds a little more nesting. Keep enough headroom for
     // those chains while the guest stack remains separately bounded.
+#if defined(MKW_PSP_RUNTIME)
+    constexpr size_t kHostStackSize = 96 * 1024;
+#else
     constexpr size_t kHostStackSize = 1024 * 1024;
+#endif
     gf.fiber = HostContext::Create(kHostStackSize, FiberProc,
                                    reinterpret_cast<void*>(static_cast<uintptr_t>(guestThreadAddr)));
     

@@ -180,8 +180,7 @@ MKW_MEMORY_FORCE_INLINE bool TryGetWritablePointerFast(
     const uint32_t firstExactPage = address >> kWritableSubPageShift;
     const uint32_t lastExactPage = endAddress >> kWritableSubPageShift;
     if (encodedBias != 0 && (endAddress >> kPageShift) != coarsePage &&
-        RecompMod::g_executableWriteGuardPages[lastExactPage].load(
-            std::memory_order_relaxed) != 0) {
+        RecompMod::IsExecutableGuardPage(lastExactPage)) {
         return false;
     }
     if (encodedBias == 0) {
@@ -206,11 +205,9 @@ MKW_MEMORY_FORCE_INLINE bool TryGetWritablePointerFast(
         // The exact 4 KiB guard is the final authority. Checking it on every
         // checked/sparse hit also makes later executable-range registration
         // safe when a prebuilt table still contains the old mapped bias.
-        if (RecompMod::g_executableWriteGuardPages[firstExactPage].load(
-                std::memory_order_relaxed) != 0 ||
+        if (RecompMod::IsExecutableGuardPage(firstExactPage) ||
             (lastExactPage != firstExactPage &&
-             RecompMod::g_executableWriteGuardPages[lastExactPage].load(
-                 std::memory_order_relaxed) != 0)) {
+             RecompMod::IsExecutableGuardPage(lastExactPage))) {
             return false;
         }
 
@@ -548,8 +545,16 @@ MKW_MEMORY_FORCE_INLINE T FlatLoad(uint32_t address) {
 
 template <typename T>
 MKW_MEMORY_FORCE_INLINE void FlatStore(uint32_t address, T value) {
+#if defined(MKW_PSP_RUNTIME)
+    // Even a translator-proven RAM store needs address translation on PSP.
+    if constexpr (sizeof(T) == 1) Memory::Write8(address, value);
+    else if constexpr (sizeof(T) == 2) Memory::Write16(address, value);
+    else if constexpr (sizeof(T) == 4) Memory::Write32(address, value);
+    else Memory::Write64(address, value);
+#else
     const T swapped = MaybeByteSwap(value);
     std::memcpy(MKW_FLAT_GUEST_BASE + address, &swapped, sizeof(T));
+#endif
 }
 
 MKW_MEMORY_FORCE_INLINE uint8_t FlatRead8(uint32_t address) {
@@ -561,6 +566,9 @@ MKW_MEMORY_FORCE_INLINE uint16_t FlatRead16(uint32_t address) {
     return FlatLoad<uint16_t>(address);
 }
 MKW_MEMORY_FORCE_INLINE uint32_t FlatRead32(uint32_t address) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (address == 0x800000e4u) return Memory::Read32(address);
+#endif
     if (GuestFlat::RequiresCheckedAccess()) return Memory::Read32(address);
     return FlatLoad<uint32_t>(address);
 }
@@ -578,18 +586,31 @@ MKW_MEMORY_FORCE_INLINE double FlatReadFloat64(uint32_t address) {
 }
 
 MKW_MEMORY_FORCE_INLINE void FlatWrite8(uint32_t address, uint8_t value) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (address <= 0x800000e7u && uint64_t(address) + sizeof(value) > 0x800000e4u) {
+        Write8Slow(address, value); return;
+    }
+#endif
     if (GuestFlat::RequiresCheckedAccess()) { Memory::Write8(address, value); return; }
     if (FlatWriteNeedsPolicy(address)) [[unlikely]] { Write8Slow(address, value); return; }
     FlatStore<uint8_t>(address, value);
 }
 
 MKW_MEMORY_FORCE_INLINE void FlatWrite16(uint32_t address, uint16_t value) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (address <= 0x800000e7u && uint64_t(address) + sizeof(value) > 0x800000e4u) {
+        Write16Slow(address, value); return;
+    }
+#endif
     if (GuestFlat::RequiresCheckedAccess()) { Memory::Write16(address, value); return; }
     if (FlatWriteNeedsPolicy(address)) [[unlikely]] { Write16Slow(address, value); return; }
     FlatStore<uint16_t>(address, value);
 }
 
 MKW_MEMORY_FORCE_INLINE void FlatWrite32(uint32_t address, uint32_t value) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (address == 0x800000e4u) { Write32Slow(address, value); return; }
+#endif
     if (GuestFlat::RequiresCheckedAccess()) { Memory::Write32(address, value); return; }
     if (FlatWriteNeedsPolicy(address)) [[unlikely]] { Write32Slow(address, value); return; }
     FlatStore<uint32_t>(address, value);
@@ -599,6 +620,11 @@ MKW_MEMORY_FORCE_INLINE void FlatWrite32(uint32_t address, uint32_t value) {
 MKW_MEMORY_FORCE_INLINE void FlatWriteFloat32(uint32_t address, double value) {
     if (GuestFlat::RequiresCheckedAccess()) { Memory::WriteFloat32(address, value); return; }
     const uint32_t bits = ConvertPpcDoubleToSingleBits(value);
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (address <= 0x800000e7u && uint64_t(address) + sizeof(bits) > 0x800000e4u) {
+        Write32Slow(address, bits); return;
+    }
+#endif
     if (FlatWriteNeedsPolicy(address)) [[unlikely]] { WriteFloat32Slow(address, value); return; }
     FlatStore<uint32_t>(address, bits);
 }
@@ -607,6 +633,11 @@ MKW_MEMORY_FORCE_INLINE void FlatWriteFloat64(uint32_t address, double value) {
     if (GuestFlat::RequiresCheckedAccess()) { Memory::WriteFloat64(address, value); return; }
     uint64_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (address <= 0x800000e7u && uint64_t(address) + sizeof(bits) > 0x800000e4u) {
+        Write64Slow(address, bits); return;
+    }
+#endif
     if (FlatWriteNeedsPolicy(address)) [[unlikely]] { WriteFloat64Slow(address, value); return; }
     FlatStore<uint64_t>(address, bits);
 }
@@ -617,25 +648,49 @@ MKW_MEMORY_FORCE_INLINE void FlatWriteFloat64(uint32_t address, double value) {
 // instead of dispatched inline. Never use these for an address the translator hasn't proven.
 
 MKW_MEMORY_FORCE_INLINE void FlatWriteRam8(uint32_t address, uint8_t value) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (address <= 0x800000e7u && uint64_t(address) + sizeof(value) > 0x800000e4u) {
+        Write8Slow(address, value); return;
+    }
+#endif
     FlatStore<uint8_t>(address, value);
 }
 
 MKW_MEMORY_FORCE_INLINE void FlatWriteRam16(uint32_t address, uint16_t value) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (address <= 0x800000e7u && uint64_t(address) + sizeof(value) > 0x800000e4u) {
+        Write16Slow(address, value); return;
+    }
+#endif
     FlatStore<uint16_t>(address, value);
 }
 
 MKW_MEMORY_FORCE_INLINE void FlatWriteRam32(uint32_t address, uint32_t value) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (address == 0x800000e4u) { Write32Slow(address, value); return; }
+#endif
     FlatStore<uint32_t>(address, value);
 }
 
 
 MKW_MEMORY_FORCE_INLINE void FlatWriteRamFloat32(uint32_t address, double value) {
-    FlatStore<uint32_t>(address, ConvertPpcDoubleToSingleBits(value));
+    const uint32_t bits = ConvertPpcDoubleToSingleBits(value);
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (address <= 0x800000e7u && uint64_t(address) + sizeof(bits) > 0x800000e4u) {
+        Write32Slow(address, bits); return;
+    }
+#endif
+    FlatStore<uint32_t>(address, bits);
 }
 
 MKW_MEMORY_FORCE_INLINE void FlatWriteRamFloat64(uint32_t address, double value) {
     uint64_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (address <= 0x800000e7u && uint64_t(address) + sizeof(bits) > 0x800000e4u) {
+        Write64Slow(address, bits); return;
+    }
+#endif
     FlatStore<uint64_t>(address, bits);
 }
 
@@ -660,6 +715,9 @@ inline uint16_t Memory::Read16(uint32_t addr) {
 }
 
 inline uint32_t Memory::Read32(uint32_t addr) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (addr == 0x800000e4u) return MemoryInline::Read32Slow(addr);
+#endif
     uint32_t value = 0;
     if (!MemoryInline::TryReadGuestScalar(addr, value)) [[unlikely]]
         return MemoryInline::Read32Slow(addr);
@@ -692,21 +750,42 @@ inline double Memory::ReadFloat64(uint32_t addr) {
 }
 
 inline void Memory::Write8(uint32_t addr, uint8_t val) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (addr <= 0x800000e7u && uint64_t(addr) + sizeof(val) > 0x800000e4u) {
+        MemoryInline::Write8Slow(addr, val); return;
+    }
+#endif
     if (!MemoryInline::TryWriteGuestScalar(addr, val)) [[unlikely]]
         MemoryInline::Write8Slow(addr, val);
 }
 
 inline void Memory::Write16(uint32_t addr, uint16_t val) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (addr <= 0x800000e7u && uint64_t(addr) + sizeof(val) > 0x800000e4u) {
+        MemoryInline::Write16Slow(addr, val); return;
+    }
+#endif
     if (!MemoryInline::TryWriteGuestScalar(addr, val)) [[unlikely]]
         MemoryInline::Write16Slow(addr, val);
 }
 
 inline void Memory::Write32(uint32_t addr, uint32_t val) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (addr == 0x800000e4u) {
+        MemoryInline::Write32Slow(addr, val);
+        return;
+    }
+#endif
     if (!MemoryInline::TryWriteGuestScalar(addr, val)) [[unlikely]]
         MemoryInline::Write32Slow(addr, val);
 }
 
 inline void Memory::Write64(uint32_t addr, uint64_t val) {
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (addr <= 0x800000e7u && uint64_t(addr) + sizeof(val) > 0x800000e4u) {
+        MemoryInline::Write64Slow(addr, val); return;
+    }
+#endif
     if (!MemoryInline::TryWriteGuestScalar(addr, val)) [[unlikely]]
         MemoryInline::Write64Slow(addr, val);
 }
@@ -714,6 +793,11 @@ inline void Memory::Write64(uint32_t addr, uint64_t val) {
 inline void Memory::WriteFloat32(uint32_t addr, double val) {
     {
         const uint32_t bits = MemoryInline::ConvertPpcDoubleToSingleBits(val);
+#if defined(MKW_PSP_BOOT_TRACE)
+        if (addr <= 0x800000e7u && uint64_t(addr) + sizeof(bits) > 0x800000e4u) {
+            MemoryInline::Write32Slow(addr, bits); return;
+        }
+#endif
         if (MemoryInline::TryWriteGuestScalar(addr, bits))
             return;
     }
@@ -724,6 +808,11 @@ inline void Memory::WriteFloat64(uint32_t addr, double val) {
     {
         uint64_t bits = 0;
         std::memcpy(&bits, &val, sizeof(bits));
+#if defined(MKW_PSP_BOOT_TRACE)
+        if (addr <= 0x800000e7u && uint64_t(addr) + sizeof(bits) > 0x800000e4u) {
+            MemoryInline::Write64Slow(addr, bits); return;
+        }
+#endif
         if (MemoryInline::TryWriteGuestScalar(addr, bits))
             return;
     }

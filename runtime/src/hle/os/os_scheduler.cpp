@@ -1,6 +1,7 @@
 // SelectThread scheduler, OSWakeupThread and the OSMutex primitives.
 
 #include <cstdint>
+#include <cstdio>
 #include <iostream>
 
 #include "abi_bridge.h"
@@ -16,6 +17,13 @@ namespace {
 void LinkMutexToThread(uint32_t threadPtr, uint32_t mutexPtr)
 {
     const uint32_t tail = ::Memory::Read32(threadPtr + kThreadMutexTailOffset);
+#if defined(MKW_PSP_BOOT_TRACE)
+    if (tail && !::Memory::Contains(tail, kMutexThreadPrevOffset + 4)) {
+        std::fprintf(stderr, "[psp mutex] thread=%08x fiber=%08x mutex=%08x head=%08x tail=%08x\n",
+                     threadPtr, Fiber::GuestFiberManager::GetCurrentGuestThread(), mutexPtr,
+                     ::Memory::Read32(threadPtr + kThreadMutexQueueOffset), tail);
+    }
+#endif
     if (tail == 0) {
         ::Memory::Write32(threadPtr + kThreadMutexQueueOffset, mutexPtr);
     } else {
@@ -32,6 +40,20 @@ void UnlinkMutexFromThread(uint32_t threadPtr, uint32_t mutexPtr)
     UnlinkGuestListNode(mutexPtr, kMutexThreadNextOffset, kMutexThreadPrevOffset,
                         threadPtr + kThreadMutexQueueOffset, threadPtr + kThreadMutexTailOffset);
 }
+
+#if defined(MKW_PSP_BOOT_TRACE)
+void LogMutexAccessFault(const char* operation, const ::Memory::AccessViolation& error,
+                         const CpuContext* cpu, uint32_t mutexPtr, uint32_t threadPtr)
+{
+    FILE* file = std::fopen("wiicompiled-crash.log", "a");
+    if (!file) return;
+    std::fprintf(file,
+                 "[psp mutex fault] op=%s addr=%08x len=%zu mutex=%08x thread=%08x pc=%08x lr=%08x r3=%08x\n",
+                 operation, error.address(), error.length(), mutexPtr, threadPtr,
+                 cpu ? cpu->pc : 0, cpu ? cpu->lr : 0, cpu ? cpu->gpr[3] : 0);
+    std::fclose(file);
+}
+#endif
 
 // Tail-enqueue `thread` on the run queue for `priority` and record which queue
 // it is linked into. Marking the priority pending is a separate step because
@@ -230,6 +252,7 @@ extern "C" void SelectThread_801a9c08(CpuContext* ctx)
 
             while (::Memory::Read32(kSchedulerPendingFlagAddr) == 0) {
                 ProcessSleepTimers(cpu);
+#if !defined(MKW_PSP_RUNTIME)
                 // Dolphin models DSP audio DMA as an independent 4 kHz timing
                 // event.  Poll it from the guest scheduler instead of batching
                 // completed 3 ms DMA blocks at VI retrace cadence.  A completed
@@ -238,11 +261,16 @@ extern "C" void SelectThread_801a9c08(CpuContext* ctx)
                 if (::Memory::Read32(kSchedulerPendingFlagAddr) != 0) {
                     break;
                 }
+#endif
                 VI_HLE_PollRetrace(cpu);
                 if (Fiber::GuestFiberManager::IsInitialized()) {
                     Fiber::GuestFiberManager::ProcessTimerEvents(cpu);
                 }
                 ProcessAlarmQueue(cpu, 8);
+#if defined(MKW_PSP_RUNTIME)
+                // Keep the silent audio backend from starving retrace waiters.
+                Audio_HLE_Poll(cpu);
+#endif
                 if (::Memory::Read32(kSchedulerPendingFlagAddr) != 0) {
                     break;
                 }
@@ -476,9 +504,10 @@ extern "C" void OSLockMutex_HLE_801a7ee4(CpuContext* ctx)
     }
 
     const int32_t irqState = OS__DisableInterrupts_801a65ac();
+    uint32_t currentThread = 0;
 
     try {
-        const uint32_t currentThread = ::Memory::Read32(kOSRunningContextAddr);
+        currentThread = ::Memory::Read32(kOSRunningContextAddr);
         if (currentThread == 0) {
             OS__RestoreInterrupts_801a65d4(irqState);
             return;
@@ -510,6 +539,24 @@ extern "C" void OSLockMutex_HLE_801a7ee4(CpuContext* ctx)
             ::Memory::Write32(currentThread + kThreadMutexOffset, 0);
         }
     } catch (const ::Memory::AccessViolation& e) {
+#if defined(MKW_PSP_BOOT_TRACE)
+        LogMutexAccessFault("OSLockMutex", e, cpu, mutexPtr, currentThread);
+        static unsigned lockFailures = 0;
+        if (lockFailures++ < 16) {
+            uint32_t owner = 0, count = 0, waiting = 0, head = 0, tail = 0;
+            ::Memory::TryRead32(mutexPtr + kMutexOwnerOffset, owner);
+            ::Memory::TryRead32(mutexPtr + kMutexCountOffset, count);
+            if (currentThread) {
+                ::Memory::TryRead32(currentThread + kThreadMutexOffset, waiting);
+                ::Memory::TryRead32(currentThread + kThreadMutexQueueOffset, head);
+                ::Memory::TryRead32(currentThread + kThreadMutexTailOffset, tail);
+            }
+            std::fprintf(stderr,
+                         "[psp mutex] lock fault=%08x+%zu lr=%08x mutex=%08x thread=%08x owner=%08x count=%u waiting=%08x head=%08x tail=%08x\n",
+                         e.address(), e.length(), cpu->lr, mutexPtr, currentThread, owner,
+                         count, waiting, head, tail);
+        }
+#endif
         LogMemoryError(RT_TAG_OS, "OSLockMutex", e);
     }
 
@@ -526,9 +573,10 @@ extern "C" void OSUnlockMutex_HLE_801a7fc0(CpuContext* ctx)
     }
 
     const int32_t irqState = OS__DisableInterrupts_801a65ac();
+    uint32_t currentThread = 0;
 
     try {
-        const uint32_t currentThread = ::Memory::Read32(kOSRunningContextAddr);
+        currentThread = ::Memory::Read32(kOSRunningContextAddr);
         if (currentThread == 0) {
             OS__RestoreInterrupts_801a65d4(irqState);
             return;
@@ -538,6 +586,27 @@ extern "C" void OSUnlockMutex_HLE_801a7fc0(CpuContext* ctx)
             const uint32_t count = ::Memory::Read32(mutexPtr + kMutexCountOffset) - 1u;
             ::Memory::Write32(mutexPtr + kMutexCountOffset, count);
             if (count == 0) {
+#if defined(MKW_PSP_BOOT_TRACE)
+                // A bad owner-list link otherwise looks like unrelated heap
+                // corruption later in the race. Capture the exact OSMutex and
+                // OSThread list state before unlinking, without changing the
+                // guest operation or letting a corrupt neighbor be followed.
+                const uint32_t next = ::Memory::Read32(mutexPtr + kMutexThreadNextOffset);
+                const uint32_t prev = ::Memory::Read32(mutexPtr + kMutexThreadPrevOffset);
+                const uint32_t head = ::Memory::Read32(currentThread + kThreadMutexQueueOffset);
+                const uint32_t tail = ::Memory::Read32(currentThread + kThreadMutexTailOffset);
+                if (((next != 0) && !::Memory::Contains(next, kMutexThreadPrevOffset + 4)) ||
+                    ((prev != 0) && !::Memory::Contains(prev, kMutexThreadNextOffset + 4))) {
+                    static unsigned invalidUnlinkReports = 0;
+                    if (invalidUnlinkReports++ < 12) {
+                        std::fprintf(stderr,
+                                     "[psp mutex] invalid unlink mutex=%08x thread=%08x owner=%08x count=%u next=%08x prev=%08x head=%08x tail=%08x\n",
+                                     mutexPtr, currentThread,
+                                     ::Memory::Read32(mutexPtr + kMutexOwnerOffset),
+                                     count, next, prev, head, tail);
+                    }
+                }
+#endif
                 UnlinkMutexFromThread(currentThread, mutexPtr);
                 ::Memory::Write32(mutexPtr + kMutexOwnerOffset, 0);
 
@@ -556,6 +625,9 @@ extern "C" void OSUnlockMutex_HLE_801a7fc0(CpuContext* ctx)
             }
         }
     } catch (const ::Memory::AccessViolation& e) {
+#if defined(MKW_PSP_BOOT_TRACE)
+        LogMutexAccessFault("OSUnlockMutex", e, cpu, mutexPtr, currentThread);
+#endif
         LogMemoryError(RT_TAG_OS, "OSUnlockMutex", e);
     }
 

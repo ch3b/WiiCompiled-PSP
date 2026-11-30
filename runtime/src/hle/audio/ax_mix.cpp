@@ -70,7 +70,11 @@ public:
         JoinMix();
         RefreshMixMemoryMap();
         std::lock_guard<std::mutex> lock(m_mutex);
+#if defined(MKW_PSP_RUNTIME)
+        m_mixWorkerEnabled = false;
+#else
         m_mixWorkerEnabled = RuntimeConfigFile::AudioMixWorkerEnabled(true);
+#endif
         MarkDspInitialized();
         ResetDspTaskGlobals();
         m_mailState = MailState::WaitingForCmdListSize;
@@ -123,7 +127,9 @@ public:
 
     void JoinMix() {
         if (m_mixThread.joinable()) {
+#if !defined(MKW_PSP_RUNTIME)
             PerfStats::WaitScope wait;
+#endif
             std::unique_lock<std::mutex> lock(m_mixMutex);
             m_mixIdle.wait(lock, [this] { return !m_mixPending && !m_mixBusy; });
         }
@@ -1021,7 +1027,7 @@ private:
             BiquadFilter(samples.data(), count, pb.biquad);
         }
 
-        auto mix = [&](uint32_t bit, uint32_t rampBit, int* out, VolumeData& vd, int16_t& dpop) {
+        auto mix = [&](uint32_t bit, uint32_t rampBit, int32_t* out, VolumeData& vd, int16_t& dpop) {
             if ((control & bit) == 0) {
                 return;
             }
@@ -1058,7 +1064,7 @@ private:
                 wmSamples.data(), wmCount, pb.remote_src.last_samples, pb.remote_src.cur_addr_frac,
                 0x00055555u, 0, coeffs));
 
-            auto mixRemote = [&](uint32_t channel, int* out, VolumeData& vd, int16_t& dpop) {
+            auto mixRemote = [&](uint32_t channel, int32_t* out, VolumeData& vd, int16_t& dpop) {
                 const uint16_t mode = static_cast<uint16_t>((pb.remote_mixer_control >> (channel * 2)) & 3u);
                 if (mode == 0) {
                     return;
@@ -1161,7 +1167,7 @@ private:
             VoiceCoefficients(coeffs, pb.coef_select)));
     }
 
-    static void MixAdd(int* out, const int16_t* input, uint32_t count, VolumeData& vd, int16_t& dpop, bool ramp) {
+    static void MixAdd(int32_t* out, const int16_t* input, uint32_t count, VolumeData& vd, int16_t& dpop, bool ramp) {
         // int16 x uint16 always fits in int32, so the 64-bit clamp the generic
         // helper performs is unnecessary here.
         const uint16_t delta = ramp ? vd.volume_delta : 0;
@@ -1199,19 +1205,19 @@ private:
         std::array<uint16_t, kAxSamplesPerFrame> ramp{};
         GenerateVolumeRamp(ramp.data(), m_lastAuxVolumes[auxId], volume, ramp.size());
         m_lastAuxVolumes[auxId] = volume;
-        std::array<int*, 3> src{};
+        std::array<int32_t*, 3> src{};
         if (auxId == 0) src = {m_bus[kBusAuxAL].data(), m_bus[kBusAuxAR].data(), m_bus[kBusAuxAS].data()};
         if (auxId == 1) src = {m_bus[kBusAuxBL].data(), m_bus[kBusAuxBR].data(), m_bus[kBusAuxBS].data()};
         if (auxId == 2) src = {m_bus[kBusAuxCL].data(), m_bus[kBusAuxCR].data(), m_bus[kBusAuxCS].data()};
         if (writeAddr) {
-            for (int* buffer : src) {
+            for (int32_t* buffer : src) {
                 WriteAuxOutBuffer(writeAddr, buffer, kAxSamplesPerFrame);
                 writeAddr += kAxSamplesPerFrame * sizeof(int32_t);
             }
         }
-        std::array<int*, 3> dst = {m_bus[kBusMainL].data(), m_bus[kBusMainR].data(), m_bus[kBusMainS].data()};
-        std::array<int, kAxSamplesPerFrame> aux{};
-        for (int* buffer : dst) {
+        std::array<int32_t*, 3> dst = {m_bus[kBusMainL].data(), m_bus[kBusMainR].data(), m_bus[kBusMainS].data()};
+        std::array<int32_t, kAxSamplesPerFrame> aux{};
+        for (int32_t* buffer : dst) {
             ReadAuxInBuffer(readAddr, aux.data(), kAxSamplesPerFrame);
             readAddr += kAxSamplesPerFrame * sizeof(int32_t);
             AxMixKernels::MixAccumRamp32(buffer, aux.data(), ramp.data(), kAxSamplesPerFrame);
@@ -1219,10 +1225,10 @@ private:
     }
 
     void UploadAUXMixLRSC(int auxId, uint32_t* addresses, uint16_t volume) {
-        int* auxLeft = auxId ? m_bus[kBusAuxBL].data() : m_bus[kBusAuxAL].data();
-        int* auxRight = auxId ? m_bus[kBusAuxBR].data() : m_bus[kBusAuxAR].data();
-        int* auxSurround = auxId ? m_bus[kBusAuxBS].data() : m_bus[kBusAuxAS].data();
-        int* auxCBuffer = auxId ? m_bus[kBusAuxCS].data() : m_bus[kBusAuxCR].data();
+        int32_t* auxLeft = auxId ? m_bus[kBusAuxBL].data() : m_bus[kBusAuxAL].data();
+        int32_t* auxRight = auxId ? m_bus[kBusAuxBR].data() : m_bus[kBusAuxAR].data();
+        int32_t* auxSurround = auxId ? m_bus[kBusAuxBS].data() : m_bus[kBusAuxAS].data();
+        int32_t* auxCBuffer = auxId ? m_bus[kBusAuxCS].data() : m_bus[kBusAuxCR].data();
         WriteAuxOutBuffer(addresses[0], auxLeft, kAxSamplesPerFrame);
         WriteAuxOutBuffer(addresses[0] + kAxSamplesPerFrame * sizeof(int32_t), auxRight, kAxSamplesPerFrame);
         WriteAuxOutBuffer(addresses[0] + 2 * kAxSamplesPerFrame * sizeof(int32_t), auxSurround, kAxSamplesPerFrame);
@@ -1230,9 +1236,9 @@ private:
         std::array<uint16_t, kAxSamplesPerFrame> ramp{};
         GenerateVolumeRamp(ramp.data(), m_lastAuxVolumes[auxId], volume, ramp.size());
         m_lastAuxVolumes[auxId] = volume;
-        std::array<int*, 4> mixDest = {m_bus[kBusMainL].data(), m_bus[kBusMainR].data(),
+        std::array<int32_t*, 4> mixDest = {m_bus[kBusMainL].data(), m_bus[kBusMainR].data(),
                                        m_bus[kBusMainS].data(), m_bus[kBusAuxCL].data()};
-        std::array<int, kAxSamplesPerFrame> temp{};
+        std::array<int32_t, kAxSamplesPerFrame> temp{};
         for (uint32_t i = 0; i < mixDest.size(); ++i) {
             ReadAuxInBuffer(addresses[2 + i], temp.data(), kAxSamplesPerFrame);
             AxMixKernels::MixAccumRamp32(mixDest[i], temp.data(), ramp.data(),
@@ -1277,7 +1283,7 @@ private:
 
     void OutputWMSamples(uint32_t* addresses) {
         const AXBuffers all = MixBuffers();
-        const std::array<int*, 4> buffers = {all[kBusWm0Main], all[kBusWm1Main], all[kBusWm2Main],
+        const std::array<int32_t*, 4> buffers = {all[kBusWm0Main], all[kBusWm1Main], all[kBusWm2Main],
                                              all[kBusWm3Main]};
         for (uint32_t i = 0; i < buffers.size(); ++i) {
             for (uint32_t j = 0; j < kAxWiimoteSamplesPerFrame; ++j) {
@@ -1291,7 +1297,7 @@ private:
     // JoinMix publishes one AX frame later (a 3 ms older reverb tap, not a dry-signal change),
     // and IN snapshots at mail time to match a synchronous mix. Reads check this frame's shadow
     // first, so a same-buffer write/read still behaves like a synchronous read-back.
-    void WriteAuxOutBuffer(uint32_t addr, const int* src, uint32_t count) {
+    void WriteAuxOutBuffer(uint32_t addr, const int32_t* src, uint32_t count) {
         if (!m_deferredAux) {
             WriteGuestS32Buffer(addr, src, count);
             return;
@@ -1308,7 +1314,7 @@ private:
         std::memcpy(block.data.data(), src, count * sizeof(int32_t));
     }
 
-    void ReadAuxInBuffer(uint32_t addr, int* dst, uint32_t count) {
+    void ReadAuxInBuffer(uint32_t addr, int32_t* dst, uint32_t count) {
         if (m_deferredAux) {
             for (uint32_t i = m_auxOutCount; i-- > 0;) {
                 if (m_auxOut[i].addr == addr) {
@@ -1421,8 +1427,8 @@ private:
     std::array<int16_t, 0x800> m_coeffs{};
     // Indexed by AxBus. The wiimote buses live in their own array because they
     // are 18 samples per frame rather than 96.
-    std::array<std::array<int, kAxSamplesPerFrame>, kAxRegularBusCount> m_bus{};
-    std::array<std::array<int, kAxWiimoteSamplesPerFrame>, kAxWiimoteBusCount> m_wmBus{};
+    std::array<std::array<int32_t, kAxSamplesPerFrame>, kAxRegularBusCount> m_bus{};
+    std::array<std::array<int32_t, kAxWiimoteSamplesPerFrame>, kAxWiimoteBusCount> m_wmBus{};
     uint16_t m_lastMainVolume = 0x8000;
     std::array<uint16_t, 3> m_lastAuxVolumes{};
 

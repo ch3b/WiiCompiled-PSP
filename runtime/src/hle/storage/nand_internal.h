@@ -15,7 +15,9 @@
 #include "recomp_mod_loader.h"
 #include "runtime_config.h"
 #include "runtime_product.h"
+#if !defined(MKW_PSP_RUNTIME)
 #include "wii_es_crypto.h"
+#endif
 
 #include <algorithm>
 #include <cstdarg>

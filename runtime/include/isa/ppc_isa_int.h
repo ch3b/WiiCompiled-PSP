@@ -5,13 +5,14 @@
 
 #include "ppc_isa_config.h"
 
+#include <bit>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
 
 inline uint32_t PpcRotl32Inline(uint32_t value, uint32_t shift)
 {
-    return __builtin_rotateleft32(value, shift);
+    return std::rotl(value, static_cast<int>(shift & 31u));
 }
 
 extern "C" uint32_t OSSystemCall();

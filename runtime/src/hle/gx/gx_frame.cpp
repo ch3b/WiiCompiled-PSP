@@ -101,6 +101,7 @@ void EnsureAuroraFrameForFifo() {
     }
 }
 
+#if !defined(MKW_PSP_RUNTIME)
 void EnsureAuroraFrameActive() {
     // The game thread begins frames before it records work for the GX worker.
     if (GxWorker::OnWorker()) {
@@ -110,6 +111,7 @@ void EnsureAuroraFrameActive() {
         BeginNextAuroraFrameWithRetry();
     }
 }
+#endif
 
 namespace {
 // Whether the GX half of the current frame has begun, on either path. Inline frame calls only run

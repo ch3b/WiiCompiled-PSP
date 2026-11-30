@@ -16,7 +16,7 @@
 // only sigsetjmp/siglongjmp save and restore the process signal mask, which is what keeps SIGSEGV
 // from staying blocked (and a second fault during the same ctor loop from escalating instead of
 // trapping) after the first recovered fault.
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(MKW_PSP_RUNTIME)
 using MkwJmpBuf = jmp_buf;
 #define MKW_SETJMP(buf) setjmp(buf)
 #else
@@ -75,6 +75,9 @@ public:
 
 private:
     static const Memory::RegionConfig* FindRegionConfig(const Memory::Config& config, std::string_view name);
+#if defined(MKW_PSP_RUNTIME)
+public:
+#endif
     static void SeedLowMemDefaults(const Memory::Config& config);
     
 public:

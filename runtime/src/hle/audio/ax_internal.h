@@ -462,7 +462,7 @@ constexpr size_t kAxRegularBusCount = kBusWm0Main;
 constexpr size_t kAxWiimoteBusCount = kAxBusCount - kAxRegularBusCount;
 constexpr uint32_t kAxWiimoteSamplesPerFrame = 18u;
 
-using AXBuffers = std::array<int*, kAxBusCount>;
+using AXBuffers = std::array<int32_t*, kAxBusCount>;
 
 inline uint32_t Hilo(uint16_t hi, uint16_t lo) {
     return (static_cast<uint32_t>(hi) << 16) | lo;
@@ -517,9 +517,9 @@ inline AXCommandLayout CommandLayoutForUCode(uint32_t crc) {
     return AXCommandLayout::New;
 }
 
-void WriteGuestS32Buffer(uint32_t addr, const int* src, size_t count);
+void WriteGuestS32Buffer(uint32_t addr, const int32_t* src, size_t count);
 
-void ReadGuestS32Buffer(uint32_t addr, int* dst, size_t count);
+void ReadGuestS32Buffer(uint32_t addr, int32_t* dst, size_t count);
 
 class Accelerator {
 public:

@@ -1,0 +1,401 @@
+#include "psp_menu_timing.h"
+#include "psp_gx_target.h"
+#include "psp_gx_texture.h"
+
+#include <dolphin/gx/GXTexture.h>
+#if defined(MKW_PSP_RUNTIME)
+#include <psputils.h>
+#endif
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstring>
+#include <new>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+struct Texture {
+    const uint8_t* source;
+    unsigned width, height, format;
+    GXTexWrapMode wrapS, wrapT;
+    GXTexFilter mag;
+    unsigned palette;
+    void* userData = nullptr;
+
+    bool operator==(const Texture&) const = default;
+};
+
+struct Palette {
+    const uint8_t* source;
+    GXTlutFmt format;
+    unsigned count;
+};
+
+struct DecodedKey {
+    const uint8_t* source = nullptr;
+    unsigned width = 0, height = 0, format = 0;
+    unsigned paletteIndex = 0;
+    const uint8_t* paletteSource = nullptr;
+    unsigned paletteFormat = 0, paletteCount = 0;
+};
+
+struct DecodedTexture {
+    DecodedKey key{};
+    std::vector<uint32_t> pixels;
+    unsigned width = 0, height = 0, stride = 0, rows = 0, sampleStep = 1;
+    uint64_t lastUse = 0;
+    bool valid = false;
+};
+
+static_assert(sizeof(Texture) <= sizeof(GXTexObj));
+static_assert(sizeof(Palette) <= sizeof(GXTlutObj));
+
+std::array<Palette, 20> palettes{};
+std::vector<uint32_t> pixels;
+std::array<Texture, 8> bound{};
+std::array<DecodedTexture, 16> decodedTextures{};
+constexpr size_t kDecodedTextureBudget = 256 * 1024;
+size_t decodedTextureBytes = 0;
+uint64_t decodedTextureClock = 0;
+unsigned selectedMap = 0;
+bool dirty = false;
+
+DecodedKey MakeDecodedKey(const Texture& texture, const Palette& palette)
+{
+    const bool indexed = texture.format == GX_TF_C4 || texture.format == GX_TF_C8 ||
+                         texture.format == GX_TF_C14X2;
+    return {texture.source, texture.width, texture.height, texture.format,
+            indexed ? texture.palette : 0, indexed ? palette.source : nullptr,
+            indexed ? static_cast<unsigned>(palette.format) : 0,
+            indexed ? palette.count : 0};
+}
+
+bool SameKey(const DecodedKey& a, const DecodedKey& b)
+{
+    return a.source == b.source && a.width == b.width && a.height == b.height &&
+           a.format == b.format && a.paletteIndex == b.paletteIndex &&
+           a.paletteSource == b.paletteSource && a.paletteFormat == b.paletteFormat &&
+           a.paletteCount == b.paletteCount;
+}
+
+bool RangesOverlap(const uint8_t* a, size_t aBytes, const uint8_t* b, size_t bBytes)
+{
+    if (!a || !b || !aBytes || !bBytes) return false;
+    const uintptr_t first = reinterpret_cast<uintptr_t>(a);
+    const uintptr_t second = reinterpret_cast<uintptr_t>(b);
+    return first <= second ? second - first < aBytes : first - second < bBytes;
+}
+
+void InvalidateDecodedTextures(const uint8_t* start, uint32_t size)
+{
+    if (!start || !size) return;
+    for (auto& entry : decodedTextures) {
+        if (!entry.valid) continue;
+        const size_t textureBytes = PspGx::TextureBytes(entry.key.format,
+                                                        entry.key.width, entry.key.height);
+        const size_t paletteBytes = entry.key.paletteCount * 2u;
+        if (RangesOverlap(start, size, entry.key.source, textureBytes) ||
+            RangesOverlap(start, size, entry.key.paletteSource, paletteBytes))
+            entry.valid = false;
+    }
+}
+
+void ClearDecodedTexture(DecodedTexture& entry)
+{
+    decodedTextureBytes -= entry.pixels.capacity() * sizeof(uint32_t);
+    PSP_TEXTURE_CACHE_BYTES(decodedTextureBytes);
+    std::vector<uint32_t>().swap(entry.pixels);
+    entry.valid = false;
+    entry.lastUse = 0;
+}
+
+void ExtendTextureEdges(std::vector<uint32_t>& data, unsigned width, unsigned height,
+                        unsigned stride, unsigned rows)
+{
+    for (unsigned y = 0; y < height; ++y) {
+        auto* row = data.data() + y * stride;
+        std::fill(row + width, row + stride, row[width - 1]);
+    }
+    for (unsigned y = height; y < rows; ++y)
+        std::copy_n(data.data() + (height - 1) * stride, stride, data.data() + y * stride);
+}
+
+void BindDecodedTexture(const std::vector<uint32_t>& data, unsigned width, unsigned height,
+                        unsigned stride, unsigned rows, unsigned sampleStep, const Texture& tex)
+{
+    PspGx::BindTexture({data.data(), width, height, stride, rows,
+                        tex.wrapS == GX_CLAMP, tex.wrapT == GX_CLAMP,
+                        tex.mag != GX_NEAR, sampleStep});
+}
+
+template<class T>
+T ReadObject(const void* object)
+{
+    T result{};
+    std::memcpy(&result, object, sizeof(result));
+    return result;
+}
+}
+
+extern "C" void GXInitTexObj(GXTexObj* object, const void* source, u16 width, u16 height,
+                             GXTexFmt format, GXTexWrapMode s, GXTexWrapMode t, GXBool)
+{
+    const Texture texture{static_cast<const uint8_t*>(source), width, height,
+                          static_cast<unsigned>(format), s, t, GX_LINEAR, 0};
+    std::memcpy(object, &texture, sizeof(texture));
+}
+
+extern "C" void GXInitTexObjCI(GXTexObj* object, const void* source, u16 width, u16 height,
+                               GXCITexFmt format, GXTexWrapMode s, GXTexWrapMode t, GXBool, u32 palette)
+{
+    const Texture texture{static_cast<const uint8_t*>(source), width, height,
+                          static_cast<unsigned>(format), s, t, GX_LINEAR, palette};
+    std::memcpy(object, &texture, sizeof(texture));
+}
+
+extern "C" void GXInitTexObjData(GXTexObj* object, const void* data)
+{
+    auto texture = ReadObject<Texture>(object);
+    texture.source = static_cast<const uint8_t*>(data);
+    std::memcpy(object, &texture, sizeof(texture));
+}
+
+extern "C" void GXInitTexObjTlut(GXTexObj* object, u32 palette)
+{
+    auto texture = ReadObject<Texture>(object);
+    texture.palette = palette;
+    std::memcpy(object, &texture, sizeof(texture));
+}
+
+extern "C" void GXInitTexObjLOD(GXTexObj* object, GXTexFilter, GXTexFilter mag,
+                                f32, f32, f32, GXBool, GXBool, GXAnisotropy)
+{
+    auto texture = ReadObject<Texture>(object);
+    texture.mag = mag;
+    std::memcpy(object, &texture, sizeof(texture));
+}
+
+extern "C" void GXInitTlutObj(GXTlutObj* object, const void* data, GXTlutFmt format, u16 entries)
+{
+    const Palette palette{static_cast<const uint8_t*>(data), format, entries};
+    std::memcpy(object, &palette, sizeof(palette));
+}
+
+extern "C" void GXLoadTlut(const GXTlutObj* object, u32 index)
+{
+    if (index >= palettes.size()) throw std::runtime_error("PSP GX palette slot is out of range");
+    const auto next = ReadObject<Palette>(object);
+    const auto previous = palettes[index];
+    if (previous.source != next.source || previous.format != next.format || previous.count != next.count) {
+        for (auto& entry : decodedTextures)
+            if (entry.key.paletteIndex == index) entry.valid = false;
+    }
+    palettes[index] = next;
+    if (selectedMap < bound.size() && bound[selectedMap].palette == index) dirty = true;
+}
+
+extern "C" u32 GXGetTexBufferSize(u16 width, u16 height, u32 format, GXBool mips, u8 maxLod)
+{
+    size_t total = 0;
+    const unsigned levels = mips ? unsigned(maxLod) + 1 : 1;
+    for (unsigned level = 0; level < levels; ++level) {
+        const auto bytes = PspGx::TextureBytes(format, width, height);
+        if (!bytes) return 0;
+        total += bytes;
+        if (width == 1 && height == 1) break;
+        width = std::max<u16>(1, width / 2);
+        height = std::max<u16>(1, height / 2);
+    }
+    return static_cast<u32>(total);
+}
+
+extern "C" void GXInitTexObjUserData(GXTexObj* object, void* data)
+{
+    auto texture = ReadObject<Texture>(object);
+    texture.userData = data;
+    std::memcpy(object, &texture, sizeof(texture));
+}
+
+extern "C" void* GXGetTexObjUserData(const GXTexObj* object)
+{
+    return ReadObject<Texture>(object).userData;
+}
+
+extern "C" void GXInitTexObjWrapMode(GXTexObj* object, GXTexWrapMode s, GXTexWrapMode t)
+{
+    auto texture = ReadObject<Texture>(object);
+    texture.wrapS = s;
+    texture.wrapT = t;
+    std::memcpy(object, &texture, sizeof(texture));
+}
+
+extern "C" void GXInvalidateTexAll()
+{
+    dirty = true;
+    for (auto& entry : decodedTextures) entry.valid = false;
+}
+
+void PspGx::InvalidateTextureRange(const uint8_t* start, uint32_t size)
+{
+    if (!size) return;
+    InvalidateDecodedTextures(start, size);
+    if (dirty || selectedMap >= bound.size()) return;
+    const auto& tex = bound[selectedMap];
+    dirty = RangesOverlap(start, size, tex.source, TextureBytes(tex.format, tex.width, tex.height));
+    if (tex.palette < palettes.size() &&
+        (tex.format == GX_TF_C4 || tex.format == GX_TF_C8 || tex.format == GX_TF_C14X2)) {
+        const auto& palette = palettes[tex.palette];
+        dirty |= RangesOverlap(start, size, palette.source, palette.count * 2u);
+    }
+}
+
+extern "C" void GXLoadTexObj(GXTexObj* object, GXTexMapID map)
+{
+    if (static_cast<unsigned>(map) >= bound.size()) return;
+    const auto texture = ReadObject<Texture>(object);
+    if (map == selectedMap && texture != bound[map]) dirty = true;
+    bound[map] = texture;
+}
+
+void PspGx::SelectTexture(unsigned map)
+{
+    if (selectedMap != map) {
+        selectedMap = map;
+        dirty = true;
+    }
+}
+
+void PspGx::RefreshTexture()
+{
+    if (!dirty) return;
+    dirty = false;
+    PspGx::BindTexture({});
+    if (selectedMap >= bound.size()) return;
+    const auto& tex = bound[selectedMap];
+    const auto bytes = PspGx::TextureBytes(tex.format, tex.width, tex.height);
+    if (!tex.source || !bytes) return;
+
+    Palette palette{};
+    if (tex.format == GX_TF_C4 || tex.format == GX_TF_C8 || tex.format == GX_TF_C14X2) {
+        if (tex.palette >= palettes.size()) return;
+        palette = palettes[tex.palette];
+        if (!palette.source || !palette.count) return;
+    }
+
+    // GX font sheets can be 1024 pixels wide. Scale to a PSP texture
+    // without allocating an intermediate full-resolution RGBA sheet.
+    const unsigned sampleStep = std::max(tex.width, tex.height) > 512 ? 4 : 1;
+    const unsigned width = (tex.width + sampleStep - 1) / sampleStep;
+    const unsigned height = (tex.height + sampleStep - 1) / sampleStep;
+    const unsigned stride = std::max(4u, std::bit_ceil(width));
+    const unsigned rows = std::bit_ceil(height);
+    const size_t outputWords = size_t(stride) * rows;
+    const size_t outputBytes = outputWords * sizeof(uint32_t);
+    const auto key = MakeDecodedKey(tex, palette);
+    for (auto& entry : decodedTextures) {
+        if (entry.valid && SameKey(entry.key, key)) {
+            entry.lastUse = ++decodedTextureClock;
+            PSP_TEXTURE_CACHE_HIT();
+            BindDecodedTexture(entry.pixels, entry.width, entry.height, entry.stride,
+                               entry.rows, entry.sampleStep, tex);
+            return;
+        }
+    }
+    PSP_TEXTURE_CACHE_MISS();
+
+    // Keep a small decoded-atlas working set. Larger textures use the
+    // existing reusable scratch buffer so this cache stays within 256 KiB.
+    DecodedTexture* cached = nullptr;
+    if (outputBytes <= kDecodedTextureBudget) {
+        for (auto& entry : decodedTextures) {
+            if (!entry.pixels.capacity()) { cached = &entry; break; }
+            if (!cached || entry.lastUse < cached->lastUse) cached = &entry;
+        }
+    }
+    std::vector<uint32_t>* destination = &pixels;
+    if (cached) {
+        ClearDecodedTexture(*cached);
+        while (decodedTextureBytes + outputBytes > kDecodedTextureBudget) {
+            DecodedTexture* oldest = nullptr;
+            for (auto& entry : decodedTextures)
+                if (&entry != cached && entry.pixels.capacity() &&
+                    (!oldest || entry.lastUse < oldest->lastUse)) oldest = &entry;
+            if (!oldest) break;
+            ClearDecodedTexture(*oldest);
+        }
+        if (decodedTextureBytes + outputBytes <= kDecodedTextureBudget) {
+            try {
+                cached->pixels.resize(outputWords);
+                const size_t capacityBytes = cached->pixels.capacity() * sizeof(uint32_t);
+                if (decodedTextureBytes + capacityBytes <= kDecodedTextureBudget) {
+                    decodedTextureBytes += capacityBytes;
+                    PSP_TEXTURE_CACHE_BYTES(decodedTextureBytes);
+                    destination = &cached->pixels;
+                } else {
+                    std::vector<uint32_t>().swap(cached->pixels);
+                    cached->valid = false;
+                    cached->lastUse = 0;
+                    cached = nullptr;
+                }
+            } catch (const std::bad_alloc&) {
+                ClearDecodedTexture(*cached);
+                cached = nullptr;
+            }
+        } else {
+            cached = nullptr;
+        }
+    }
+    try {
+        destination->resize(outputWords);
+    } catch (const std::bad_alloc&) {
+        if (cached) ClearDecodedTexture(*cached);
+        PspGx::BindTexture({});
+        return;
+    }
+    bool decoded = false;
+    {
+        PSP_TIME_SCOPE(decode);
+        decoded = PspGx::DecodeTexture(tex.format, tex.width, tex.height, {tex.source, bytes},
+                                       *destination, stride,
+                                       {palette.source, palette.count * 2u}, palette.format,
+                                       sampleStep);
+    }
+    if (!decoded) {
+        if (cached) ClearDecodedTexture(*cached);
+        return;
+    }
+    ExtendTextureEdges(*destination, width, height, stride, rows);
+    // Decoded entries are immutable until evicted or invalidated. Publish
+    // freshly written pixels here so cache hits only need to bind the view.
+#if defined(MKW_PSP_RUNTIME)
+    sceKernelDcacheWritebackRange(destination->data(), outputBytes);
+#endif
+    if (cached) {
+        cached->key = key;
+        cached->width = width;
+        cached->height = height;
+        cached->stride = stride;
+        cached->rows = rows;
+        cached->sampleStep = sampleStep;
+        cached->lastUse = ++decodedTextureClock;
+        cached->valid = true;
+    }
+    BindDecodedTexture(*destination, width, height, stride, rows, sampleStep, tex);
+}
+
+void PspGx::ClearDecodedTextureCache()
+{
+    // Menu texture conversions are useful while navigating, but retaining
+    // them competes with course/model allocations once race loading begins.
+    PspGx::BindTexture({});
+    for (auto& entry : decodedTextures) ClearDecodedTexture(entry);
+    std::vector<uint32_t>().swap(pixels);
+    bound = {};
+    selectedMap = 0;
+    dirty = false;
+    PSP_TEXTURE_CACHE_BYTES(0);
+}
+
+extern "C" void GXDestroyTexObj(GXTexObj* object) { *object = {}; }
+extern "C" void GXDestroyTlutObj(GXTlutObj* object) { *object = {}; }
