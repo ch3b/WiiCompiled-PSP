@@ -1170,3 +1170,91 @@ Other equations retain the prior behavior. The candidate is linked
 and replaying with the full split-125 race markers and data in
 `build-psp/race-raster-alpha`. Compare visible geometry and frame
 615/630 EFB color with the prior split-125 baseline.
+
+The raster-alpha run reproduced PPSSPP's host segmentation fault
+at guest frame 588, before a post-fade sample. Retaining all race
+markers did not avoid it. Treat the alpha change as unverified.
+The older split-125 build is still the known frame-631 reference,
+and the checked-memory scene-color run identified an allocator
+traversal to investigate before further render-only relinks.
+
+The raster-alpha host fault used the same unmapped address as the
+first scene-color crash (0x00000003130408eb). Started a QA-only
+race allocation-order experiment on the same split-125 layout
+and alpha candidate. From frame 573 it tries the existing aligned
+PSP partition allocation before libc malloc, with the same cache
+limits and malloc fallback. This tests whether reducing bank
+churn through the libc heap alters the frame-588 failure.
+Artifacts and replay: `build-psp/race-bank-partition-first`.
+
+The partition-first alpha build also crashed at frame 588, with
+host invalid address 0x000000030004dcdd. Its last guest sample
+was `ScnProc::G3dProc`; that sample alone does not identify the
+faulting instruction. An exact byte-matched repeat of the
+previous frame-631 split-125 control is running from an isolated
+copy of the same save/route, to distinguish a reproducible build
+regression from nondeterminism in the baseline.
+
+The exact split-125 control also crashed at frame 588 on repeat.
+This rules out attributing the new crash solely to the renderer
+or allocation-order changes. Started a replay of the same triplet
+under the IR interpreter to separate the ARM64 JIT from guest
+behavior. Installed PPSSPP did not recognize the newer
+`--cpu=ir` switch, so this uses a temporary CPUCore setting with
+restoration after the diagnostic.
+
+The IR interpreter reproduced the race crash at frame 588.
+Disassembly of the exact host fault address resolves to a 32-bit
+store `str w8, [x10, w9, uxtw]` in IRInterpret, with x10 loaded
+from PPSSPP's Memory::base. The reported address is consistent
+with an invalid guest store, so this is not specific to the
+ARM64 dynarec. The identical triplet is now replaying with both
+the IR interpreter and checked memory to capture the guest PC.
+
+Checked IR reproduced the fault and reported the guest PC
+0x08b9af6c before the host exit. The first alignment faults were at
+0x08df0f06, 0x08df0f0e and 0x08df0f0a, all unaligned interior
+addresses in libc's `__malloc_av_` bin table. The invalid word
+store then targeted 0x0f0408eb. The matching resident ELF maps
+all reported fault PCs and the LR to newlib `_malloc_r`, confirming
+that it is following malformed bin links. Its lock uses an SDK
+lightweight mutex. Next identify the caller and the write that
+first changes the bin metadata, rather than changing bank policy
+again. PPSSPP normal CPU and fast-memory settings were restored.
+
+The first ARM64 watchpoint reported a write into the allocator bin
+table from `std::__basic_file<char>::close`, but its saved stack
+operand and captured registers show the actual store target was a
+host fiber stack object (0x0b9ced54). Treat that hit as a debugger
+false positive, not a source-level finding. Use the IR interpreter
+for watchpoint validation and verify each effective address against
+the instruction and registers before attributing the corruption.
+
+The IR watchpoint caught a byte store at 0x08df0fc0 inside
+`__malloc_av_` during frame 588, from temporary bank code at
+0x0be79400. The last guest sample was
+`RaceScene::CreateAndInitInstances`. The GPR snapshot includes
+s5=0x08df0000, consistent with a store through a relocated base,
+but the stored instruction itself is needed before assigning
+cause. A second IR replay is configured to capture the opcode
+bytes and registers before stopping, under
+`build-psp/race-bin-watch-opcode`.
+
+Identified a concrete bank packer error in bank 87: two LO16
+instructions share one HI16 for the same cached verdict. The old
+packer used the already linked low half as another addend on the
+second use, mapping the store to a different resident address.
+The rebuilt bank records send all three to the same symbol.
+Started a bank-only A/B replay under `build-psp/race-reloc-fix`.
+The EBOOT and StaticR.map are byte-for-byte the frame-631 control.
+Offline comparison found 14 changed LO16 records across 194 banks,
+with matching record counts, offsets, and types. The existing
+bank prelink test passed. Gameplay verification is pending.
+
+The bank-only fix passed the repeated frame-588 course-load crash
+and presented frame 589 in PPSSPP. The replay continues through
+the fade. Added a regression test for a linked LUI shared by a load
+and a later store; both bank tests pass. Also rebuilt the matched
+hardware diagnostic banks with the same fix under
+`build-psp/psp-fiber-reloc-fix/UPDATE`. That triplet is staged
+locally while the current physical fiber-handoff log is pending.

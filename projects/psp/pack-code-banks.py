@@ -76,6 +76,7 @@ with args.elf.open("rb") as source, args.output.open("wb") as output:
         # the PSP runtime map then redirects that exact address to resident
         # data/code, including section-symbol offsets.
         pending_hi = {}
+        paired_lo = {}
         for record_index, (offset, kind, symbol) in enumerate(records):
             if kind == 5:
                 pending_hi.setdefault(symbol, []).append(record_index)
@@ -91,8 +92,16 @@ with args.elf.open("rb") as source, args.output.open("wb") as output:
                     linked = ((hi_word & 0xFFFF) << 16) + signed_lo
                     records[high_index] = (high_offset, 5, linked & 0xFFFFFFFF)
                     effective.append(linked & 0xFFFFFFFF)
-                linked = effective[-1] if effective else (symbol + signed_lo) & 0xFFFFFFFF
-                records[record_index] = (offset, 6, linked)
+                # A compiler can keep the high half in a register and use it
+                # for multiple loads and stores. The LO immediate in a linked
+                # ELF is already the low half of the effective address.
+                key = (symbol, lo)
+                if effective:
+                    linked = effective[-1]
+                    paired_lo[key] = linked
+                else:
+                    linked = paired_lo.get(key, ((symbol + 0x8000) & ~0xFFFF) + signed_lo)
+                records[record_index] = (offset, 6, linked & 0xFFFFFFFF)
         if pending_hi:
             parser.error(f"unpaired HI16 relocation in bank {index}")
         output.write(instructions)
