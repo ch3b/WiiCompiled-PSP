@@ -146,7 +146,7 @@ extern "C" void GX__CopyDisp_8016fc38(uint32_t da, uint32_t c) {
 #if defined(MKW_PSP_BOOT_SAMPLER)
     checkpoint("present returned");
 #endif
-    if (c && !PspGx::ClearAfterCopy())
+    if (c && !PspGx::ClearAfterDisplayCopy())
         throw std::runtime_error("PSP GX render target could not be cleared");
 }
 
@@ -182,7 +182,8 @@ extern "C" void GX__CopyTex_8016fd74(uint32_t da, uint32_t c) {
     GxNotifyDisplayListMemoryWrite(da,
         GXGetTexBufferSize(copy.dstWidth, copy.dstHeight, copy.dstFormat, GX_FALSE, 0));
     GXInvalidateTexAll();
-    if (c && !PspGx::ClearAfterCopy())
+    if (c && !PspGx::ClearAfterTextureCopy(copy.srcLeft, copy.srcTop,
+                                          copy.srcWidth, copy.srcHeight))
         throw std::runtime_error("PSP GX render target could not be cleared");
 }
 PPC_NATIVE_OVERRIDE_VOID(8016fd74, GX__CopyTex_8016fd74, (uint32_t da, uint32_t c), (da, c));

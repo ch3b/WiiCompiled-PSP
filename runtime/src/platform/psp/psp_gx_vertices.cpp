@@ -1,4 +1,5 @@
 #include "psp_gx_target.h"
+#include "psp_menu_timing.h"
 
 #include <dolphin/gx/GXStruct.h>
 #include <dolphin/gx/GXGeometry.h>
@@ -673,6 +674,7 @@ extern "C" void GXEnd()
         return;
     }
 #endif
+    PSP_TIME_SCOPE(gxEnd);
     textured = textureGenerators != 0 && (textured || texgen.source == GX_TG_POS || texgen.source == GX_TG_NRM);
     drawVertices.clear();
     auto outputPrimitive = PspGx::Primitive::Triangles;

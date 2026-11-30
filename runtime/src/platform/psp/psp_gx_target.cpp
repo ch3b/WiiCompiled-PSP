@@ -687,12 +687,14 @@ extern "C" void GXApplyBPReg(u8 reg, u32 value)
 }
 
 namespace PspGx {
-bool Clear(uint32_t rgba, unsigned depth)
+static bool ClearRegion(ScreenRect region, uint32_t rgba, unsigned depth)
 {
+    if (region.left >= region.right || region.top >= region.bottom) return true;
     if (!Start()) return false;
 #if defined(MKW_PSP_QA_PERF)
     if (TraceRaceDraw()) ++raceDrawStats.clears;
 #endif
+    sceGuScissor(region.left, region.top, region.right, region.bottom);
     sceGuPixelMask(0);
     sceGuDepthMask(GU_FALSE);
     sceGuClearColor(rgba);
@@ -701,7 +703,20 @@ bool Clear(uint32_t rgba, unsigned depth)
     return Finish();
 }
 
-bool ClearAfterCopy() { return Clear(copyClearColor, copyClearDepth); }
+bool Clear(uint32_t rgba, unsigned depth)
+{
+    return ClearRegion({0, 0, kWidth, kHeight}, rgba, depth);
+}
+
+bool ClearAfterDisplayCopy()
+{
+    return ClearRegion(ToScreen(copySource), copyClearColor, copyClearDepth);
+}
+
+bool ClearAfterTextureCopy(unsigned left, unsigned top, unsigned width, unsigned height)
+{
+    return ClearRegion(ToScreen({left, top, width, height}), copyClearColor, copyClearDepth);
+}
 
 void BindTexture(TextureView view)
 {

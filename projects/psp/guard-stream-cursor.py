@@ -35,6 +35,23 @@ def guard(source):
     return before + LOGGER + marker + body.replace(original, replacement) + after
 
 
+def normalize_ax(source):
+    marker = '#line 1 "func_8008A390.cpp"\n'
+    before, routine = source.split(marker)
+    end = routine.index("\n#line ")
+    body, after = routine[:end], routine[end:]
+    byte_address = "    r4 = (r4 + -2147483648);"
+    sample_address = "    r3 = (r3 + r0);"
+    if body.count(byte_address) != 2 or body.count(sample_address) != 2:
+        raise ValueError("unexpected AX playing sample translation")
+    # PSP AX mixes from either physical or virtual game memory aliases.
+    # Convert both to the DSP address space before deriving a sample index.
+    # The DSP read cursor can come from either the PB snapshot or writeback.
+    body = body.replace(byte_address, "    r4 &= 0x3fffffffu;")
+    body = body.replace(sample_address, "    r3 = (r3 + r0) & 0x3fffffffu;")
+    return before + marker + body + after
+
+
 LOGGER = r"""
 #include <cstdio>
 extern "C" __attribute__((noinline, noclone))
@@ -71,5 +88,10 @@ void PspReportStreamCursor(uint32_t sample, uint32_t blockSamples, uint32_t targ
 
 
 if __name__ == "__main__":
-    source, output = map(Path, sys.argv[1:])
-    output.write_text(guard(source.read_text()))
+    args = sys.argv[1:]
+    transform = guard
+    if args[:1] == ["--normalize-ax"]:
+        transform = normalize_ax
+        args = args[1:]
+    source, output = map(Path, args)
+    output.write_text(transform(source.read_text()))

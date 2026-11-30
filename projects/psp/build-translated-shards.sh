@@ -31,25 +31,38 @@ if [ "${MKW_PSP_BOOT_TRACE:-0}" = 1 ]; then
     MKW_PSP_TRANSLATED_TRACE_FLAG=-DMKW_PSP_BOOT_TRACE
 fi
 export MKW_PSP_TRANSLATED_TRACE_FLAG
-MKW_PSP_STREAM_CURSOR_SHARD=
-if [ "${MKW_PSP_STREAM_CURSOR_GUARD:-0}" = 1 ]; then
+find_shard() {
+    pattern="^#line 1 \"func_$1.cpp\"\$"
     if command -v rg >/dev/null 2>&1; then
-        MKW_PSP_STREAM_CURSOR_SHARD=$(rg -l '^#line 1 "func_800A7410.cpp"$' generated/build_shards/base_common)
+        rg -l "$pattern" generated/build_shards/base_common
     else
-        MKW_PSP_STREAM_CURSOR_SHARD=$(grep -El '^#line 1 "func_800A7410.cpp"$' generated/build_shards/base_common/*.cpp)
+        grep -El "$pattern" generated/build_shards/base_common/*.cpp
     fi
+}
+MKW_PSP_STREAM_CURSOR_SHARD=
+MKW_PSP_AX_CURSOR_SHARD=
+if [ "${MKW_PSP_STREAM_CURSOR_GUARD:-0}" = 1 ]; then
+    MKW_PSP_STREAM_CURSOR_SHARD=$(find_shard 800A7410)
     test -f "$MKW_PSP_STREAM_CURSOR_SHARD"
 fi
-export MKW_PSP_STREAM_CURSOR_SHARD
+if [ "${MKW_PSP_AX_CURSOR_NORMALIZE:-0}" = 1 ]; then
+    MKW_PSP_AX_CURSOR_SHARD=$(find_shard 8008A390)
+    test -f "$MKW_PSP_AX_CURSOR_SHARD"
+fi
+export MKW_PSP_STREAM_CURSOR_SHARD MKW_PSP_AX_CURSOR_SHARD
 printf '%s\n' "$@" | xargs -P 6 -I '{}' sh -c '
     set -eu
     name=${1##*/}
     object="$MKW_PSP_OBJECT_OUTPUT/${name%.cpp}.o"
     source="$1"
-    if [ "$source" = "$MKW_PSP_STREAM_CURSOR_SHARD" ]; then
+    if [ "$source" = "$MKW_PSP_STREAM_CURSOR_SHARD" ] || [ "$source" = "$MKW_PSP_AX_CURSOR_SHARD" ]; then
         source="$object.cursor.cpp"
         trap '\''rm -f "$source"'\'' 0
-        python3 projects/psp/guard-stream-cursor.py "$1" "$source"
+        if [ "$1" = "$MKW_PSP_AX_CURSOR_SHARD" ]; then
+            python3 projects/psp/guard-stream-cursor.py --normalize-ax "$1" "$source"
+        else
+            python3 projects/psp/guard-stream-cursor.py "$1" "$source"
+        fi
     fi
     # Switch jump tables land in read-only sections that are not banked with
     # their translated function. Use branches so banked code never jumps

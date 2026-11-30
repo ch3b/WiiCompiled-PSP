@@ -9,6 +9,7 @@ namespace PspMenuTiming {
 struct Counter { uint32_t calls = 0, micros = 0; };
 inline Counter gpuWait, decode, copy, scanout, callbacks, codeBankLoad, codeBankRead, codeBankReloc;
 inline Counter sceneDraw, sectionUpdate, nativeDraw;
+inline Counter gxEnd, gxList, lytQuad;
 inline uint32_t textureCacheHits = 0, textureCacheMisses = 0, textureCacheBytes = 0;
 inline uint32_t resolveCalls = 0, resolveCacheHits = 0;
 inline uint32_t bankCacheBytes = 0;
@@ -33,7 +34,7 @@ inline void Presented()
     const int totalFree = sceKernelTotalFreeMemSize();
     const int largestFree = sceKernelMaxFreeMemSize();
     std::snprintf(line, sizeof(line),
-        "[display timing] shown=%u gpu=%u:%u decode=%u:%u cache=%u:%u:%u copy=%u scanout=%u code_bank=%u:%u read=%u:%u reloc=%u:%u resolve=%u:%u bank_cache_bytes=%u free_mem=%d:%d timing_polls=%u:%u scene_draw=%u:%u section_update=%u:%u native_draw=%u:%u\n",
+        "[display timing] shown=%u gpu=%u:%u decode=%u:%u cache=%u:%u:%u copy=%u scanout=%u code_bank=%u:%u read=%u:%u reloc=%u:%u resolve=%u:%u bank_cache_bytes=%u free_mem=%d:%d timing_polls=%u:%u scene_draw=%u:%u section_update=%u:%u native_draw=%u:%u gx_end=%u:%u gx_list=%u:%u lyt_quad=%u:%u\n",
         frames, gpuWait.calls, gpuWait.micros, decode.calls, decode.micros,
         textureCacheHits, textureCacheMisses, textureCacheBytes, copy.micros, scanout.micros,
         codeBankLoad.calls, codeBankLoad.micros, codeBankRead.calls, codeBankRead.micros,
@@ -41,10 +42,12 @@ inline void Presented()
         bankCacheBytes,
         totalFree, largestFree,
         callbacks.calls, callbacks.micros, sceneDraw.calls, sceneDraw.micros,
-        sectionUpdate.calls, sectionUpdate.micros, nativeDraw.calls, nativeDraw.micros);
+        sectionUpdate.calls, sectionUpdate.micros, nativeDraw.calls, nativeDraw.micros,
+        gxEnd.calls, gxEnd.micros, gxList.calls, gxList.micros, lytQuad.calls, lytQuad.micros);
     std::fputs(line, stderr);
     gpuWait = decode = copy = scanout = callbacks = codeBankLoad = codeBankRead = codeBankReloc = {};
     sceneDraw = sectionUpdate = nativeDraw = {};
+    gxEnd = gxList = lytQuad = {};
     textureCacheHits = textureCacheMisses = resolveCalls = resolveCacheHits = 0;
 }
 }

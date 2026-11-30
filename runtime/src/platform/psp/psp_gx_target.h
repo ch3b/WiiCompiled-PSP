@@ -32,7 +32,8 @@ void SelectTexture(unsigned map);
 void SetChannelColor(unsigned address, unsigned channel, uint32_t value);
 void WriteXf(unsigned address, std::span<const uint8_t> words);
 bool Clear(uint32_t rgba, unsigned depth = 65535);
-bool ClearAfterCopy();
+bool ClearAfterDisplayCopy();
+bool ClearAfterTextureCopy(unsigned left, unsigned top, unsigned width, unsigned height);
 bool CopyTexture(uint32_t guestAddress, unsigned left, unsigned top,
                  unsigned sourceWidth, unsigned sourceHeight,
                  unsigned width, unsigned height, unsigned format);

@@ -1,4 +1,5 @@
 #include "psp_gx_target.h"
+#include "psp_menu_timing.h"
 #include "gx_internal.h"
 #include "gx_stream_common.h"
 #include "gx_cp_decode.h"
@@ -185,6 +186,7 @@ static bool CanSubmitLytDrawDirect(int texCoordCount, const uint32_t* colors) {
 
 static inline void EmitLytDrawQuad(uint32_t posAddr, uint32_t sizeAddr, int texCoordCount,
                                    uint32_t texCoordAddr, const uint32_t* colors) {
+    PSP_TIME_SCOPE(lytQuad);
     const float x0 = Memory::ReadFloat32(posAddr);
     const float y0 = Memory::ReadFloat32(posAddr + 4);
     // The casts pin the arithmetic to PPC single precision regardless of the
@@ -1314,6 +1316,7 @@ extern "C" void GxNotifyDisplayListMemoryWrite(uint32_t addr, uint32_t size) {
 
 extern "C" void GXCallDisplayList(const void* list, u32 nbytes)
 {
+    PSP_TIME_SCOPE(gxList);
     ParseDisplayList(static_cast<const uint8_t*>(list), nbytes);
 }
 
