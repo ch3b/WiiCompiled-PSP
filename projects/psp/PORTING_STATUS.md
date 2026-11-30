@@ -381,3 +381,48 @@ with `python3 projects/psp/sample-menu-pcs.py LOG 90 120 --port PORT`
 (requires `websocket-client`). Pass the captured stdout to
 `report-menu-pcs.py SAMPLES ELF --base 0x08804000` with the PSP toolchain on
 PATH. Use a separate debugger-free run for the FPS comparison.
+
+### GX timing TLS experiment
+
+`ServiceDeferredTimingDuringGxWork` runs from `GXBegin` and used two
+separate thread-local variables for its deadline and reentry guard. The
+candidate groups them in one thread-local object. The PSP object drops
+from three to two static `__emutls_get_address` call sites in that routine,
+with one lookup on the normal deadline check instead of two. The callback
+cadence, reentry guard and exception cleanup are preserved. This probes
+one concrete source of TLS calls without changing fiber ownership or
+guest dispatch state.
+
+Matched packages and local logs are under `build-psp/gx-timing-tls/`.
+`build.sh` recompiles only the changed GX object for each variant and
+relinks with the same lean translation and startup services. `run.sh`
+executes one PPSSPP instance at a time and reports frames 90–120. Keep
+the change only if both packages advance through that window without
+regression. Compare the control against the previous baseline before
+attributing any difference to this edit.
+
+### Fresh physical PSP package
+
+Staged `build-psp/psp-hardware-fresh.I7ksrS/WiiCompiledPSP` as a complete
+standalone copy of the stream-cursor build for manual testing. Dereferenced
+all asset links and excluded QA markers and old boot logs. Verified the
+EBOOT, resident map, banks, linked REL and DOL against the source build and
+checked that the packaged NAND has `setting.txt`. The EBOOT SHA-256 is
+`4ba9db4a4ea389bc15cfbff1b3aea1e36ef8195c3bd27d2a5f5c7707247ef515`.
+The earlier PPSSPP QA run for this executable reached race simulation,
+with the dark display still unresolved. This standalone folder still
+needs a manual hardware run. Future executable updates should ship the
+matching EBOOT, map and banks together.
+
+Both GX TLS variants advanced through frame 120 with identical submission
+counts, no bank loads in the measured intervals, and the same kernel free
+memory. Wall time over frames 90–120 was 12.515 s control vs 12.514 s
+candidate (both 2.397 FPS). Inclusive scene draw fell from 10.323 s to
+10.253 s. Keep the reduced TLS lookup as a local cleanup. The timed result
+does not support expanding this approach as a route to 15 FPS.
+
+The dark-display investigation now replays `psp-gx-loss-qa` past the early
+fade. Earlier frame 600 still had black-quad alpha 141 and 35 color samples
+before the fade, so a late frame is needed before assigning the darkness
+to the fade, scene materials, or scanout. The bounded replay looks for
+frame 630 and writes `build/psp-upstream/gx-loss-post-fade-qa.log`.

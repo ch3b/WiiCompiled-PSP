@@ -237,22 +237,28 @@ PPC_NATIVE_OVERRIDE_VOID(8016f348, GX__SetPointSize_8016f348, (uint32_t pointSiz
 // ============================================================================
 
 namespace {
-thread_local bool g_inGxBeginOrFifo = false;
-thread_local std::chrono::steady_clock::time_point g_nextDeferredTimingPoll{};
+struct DeferredTimingState {
+    std::chrono::steady_clock::time_point nextPoll{};
+    bool inCallback = false;
+};
+
+// Allegrex uses emulated TLS. Fetch both fields through one TLS lookup.
+thread_local DeferredTimingState g_deferredTiming;
 
 void ServiceDeferredTimingDuringGxWork() {
-    if (g_inGxBeginOrFifo) {
+    auto& timing = g_deferredTiming;
+    if (timing.inCallback) {
         return;
     }
 
     const auto now = std::chrono::steady_clock::now();
-    if (now < g_nextDeferredTimingPoll) {
+    if (now < timing.nextPoll) {
         return;
     }
-    g_nextDeferredTimingPoll = now + std::chrono::milliseconds(1);
+    timing.nextPoll = now + std::chrono::milliseconds(1);
 
     PSP_TIME_SCOPE(callbacks);
-    g_inGxBeginOrFifo = true;
+    timing.inCallback = true;
     try {
         if (Fiber::GuestFiberManager::IsInitialized()) {
             // VI callbacks are what advance EGG::AsyncDisplay on NTSC/PAL60;
@@ -269,10 +275,10 @@ void ServiceDeferredTimingDuringGxWork() {
             VI_HLE_PollRetrace(interrupt.get());
         }
     } catch (...) {
-        g_inGxBeginOrFifo = false;
+        timing.inCallback = false;
         throw;
     }
-    g_inGxBeginOrFifo = false;
+    timing.inCallback = false;
 }
 }
 
