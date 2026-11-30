@@ -11,6 +11,10 @@
 #include <cstddef>
 #include <cstdint>
 
+#if defined(MKW_PSP_BOOT_SAMPLER)
+#include "guest_abi/psp_boot_trace_points.h"
+#endif
+
 namespace RuntimeCrash {
 [[noreturn]] void FatalMissingGuestTarget(uint32_t target, struct CpuContext* cpu) noexcept;
 } // namespace RuntimeCrash
@@ -432,10 +436,42 @@ public:
     }
 };
 
+template <bool TraceBootReturn = false>
 MKW_PPC_FORCE_INLINE bool TryDispatchResolvedCpuTarget(const TranslatedFunctionInfo* info, CpuContext* cpu) {
     if (!info || !info->rawCpuInvoker) {
         return false;
     }
+
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    if constexpr (TraceBootReturn) {
+        const auto trace = [cpu](PspBootTracePoint point) {
+            PspTraceBootEpilogue(point, cpu->gpr[1], cpu->lr);
+        };
+        trace(PspBootTracePoint::DispatchWrapperEnter);
+        {
+            RecompMod::ScopedTranslatedExecutionAddress translatedExecution(info->address);
+            {
+                PpcNonvolatileFprGuard fprGuard(cpu, NonvolatileFprGuardMaskFor(info));
+                {
+                    PpcNonvolatileGprGuard gprGuard(cpu, ShouldPreserveNonvolatileGprsForRawCpuCall(info));
+                    if (TryGetCpuContext() != cpu) {
+                        CpuContextScope scope(cpu);
+                        info->rawCpuInvoker(cpu);
+                        trace(PspBootTracePoint::DispatchInvokerReturnWithScope);
+                    } else {
+                        info->rawCpuInvoker(cpu);
+                        trace(PspBootTracePoint::DispatchInvokerReturn);
+                    }
+                    trace(PspBootTracePoint::DispatchContextDone);
+                }
+                trace(PspBootTracePoint::DispatchGprDone);
+            }
+            trace(PspBootTracePoint::DispatchFprDone);
+        }
+        trace(PspBootTracePoint::DispatchAddressDone);
+        return true;
+    }
+#endif
 
     RecompMod::ScopedTranslatedExecutionAddress translatedExecution(info->address);
     PpcNonvolatileFprGuard fprGuard(cpu, NonvolatileFprGuardMaskFor(info));
@@ -554,7 +590,7 @@ inline bool IsBaseTranslatedCpuTargetActive() {
     return active;
 }
 
-template <uint32_t Target>
+template <uint32_t Target, bool TraceBootReturn = false>
 inline void InvokeDirectCpu(CpuContext* ctx) {
     static_assert(Target != 0, "InvokeDirectCpu cannot target address 0");
     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
@@ -598,7 +634,7 @@ inline void InvokeDirectCpu(CpuContext* ctx) {
     }
 
     const auto* registeredInfo = ResolveDirectCpuTargetInfoCached<Target>();
-    if (TryDispatchResolvedCpuTarget(registeredInfo, cpu)) {
+    if (TryDispatchResolvedCpuTarget<TraceBootReturn>(registeredInfo, cpu)) {
         return;
     }
 

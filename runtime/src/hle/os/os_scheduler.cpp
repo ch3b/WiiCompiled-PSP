@@ -124,12 +124,23 @@ static void TryInvokeSwitchCallback(uint32_t oldCtx, uint32_t newCtx, CpuContext
             return;
         }
 
-        if (TranslatedFunctionRegistry::FindByAddressPtr(callbackAddr)) {
+        if (const auto* callback = TranslatedFunctionRegistry::FindByAddressPtr(callbackAddr)) {
             const CpuContext* live = cpu ? cpu : &GetPersistentCpuContext();
             CpuContext callbackCpu = *live;
             callbackCpu.gpr[3] = oldCtx;
             callbackCpu.gpr[4] = newCtx;
             CpuContextScope scope(&callbackCpu);
+#if defined(MKW_PSP_BOOT_SAMPLER)
+            if (callbackAddr == 0x802435DCu && live->lr == 0x80238A78u) {
+                PspTraceBootEpilogue(PspBootTracePoint::SchedulerCallbackEnter, oldCtx, newCtx);
+                if (!TryDispatchRawCpuTarget(
+                        TranslatedFunctionRegistry::FindRawByAddressPtr(callbackAddr), &callbackCpu) &&
+                    !TryDispatchResolvedCpuTarget<true>(callback, &callbackCpu))
+                    ReportMissingCpuTarget(callbackAddr, &callbackCpu);
+                PspTraceBootEpilogue(PspBootTracePoint::SchedulerCallbackReturned, oldCtx, newCtx);
+                return;
+            }
+#endif
             InvokeIndirectCpu(callbackAddr, &callbackCpu);
             return;
         }
@@ -354,13 +365,29 @@ extern "C" void SelectThread_801a9c08(CpuContext* ctx)
     ::Memory::Write16(nextThread + 0x2C8u, 2);
 
     // Invoke switch callback
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    const bool traceStartupSwitch = cpu->lr == 0x80238A78u;
+    const auto traceSwitch = [&](PspBootTracePoint point, uint32_t from) {
+        if (traceStartupSwitch) PspTraceBootEpilogue(point, from, nextThread);
+    };
+    traceSwitch(PspBootTracePoint::SchedulerThreadSelected, runningContext);
+#endif
     TryInvokeSwitchCallback(runningContext, nextThread, cpu);
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    traceSwitch(PspBootTracePoint::SchedulerCallbackScopeRestored, runningContext);
+#endif
 
     // Update running context
     ::Memory::Write32(kOSRunningContextAddr, nextThread);
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    traceSwitch(PspBootTracePoint::SchedulerRunningContextWritten, runningContext);
+#endif
     
     // Set as current context
     OS__SetCurrentContext_801a1e70(nextThread);
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    traceSwitch(PspBootTracePoint::SchedulerCurrentContextSet, runningContext);
+#endif
 
     // Use fiber-based context switch if available
     if (Fiber::GuestFiberManager::IsInitialized()) {
@@ -378,30 +405,42 @@ extern "C" void SelectThread_801a9c08(CpuContext* ctx)
         }
         
         // Check if target thread has a fiber
+#if defined(MKW_PSP_BOOT_SAMPLER)
+        traceSwitch(PspBootTracePoint::SchedulerFiberLookup, currentGuestThread);
+#endif
         if (!Fiber::GuestFiberManager::HasFiber(nextThread)) {
             // No fiber for target thread - this can happen if the thread was created
             // by translated code that didn't go through our HLE. Just continue.
             cpu->gpr[3] = nextThread;
+#if defined(MKW_PSP_BOOT_SAMPLER)
+            traceSwitch(PspBootTracePoint::SchedulerLoadContext, currentGuestThread);
+#endif
             OS__LoadContext_801a1f58(cpu);
+#if defined(MKW_PSP_BOOT_SAMPLER)
+            traceSwitch(PspBootTracePoint::SchedulerLoadContextReturned, currentGuestThread);
+#endif
             return;
         }
         
-        // If we still don't have a current guest thread (no running context),
-        // we can't do a proper fiber switch. Just return and let the caller handle it.
-        if (currentGuestThread == 0) {
-            Fiber::GuestFiberManager::SwitchToThread(nextThread, cpu);
-            return;
-        }
-        
-        // Perform the fiber switch!
+#if defined(MKW_PSP_BOOT_SAMPLER)
+        traceSwitch(PspBootTracePoint::SchedulerFiberSwitch, currentGuestThread);
+#endif
         Fiber::GuestFiberManager::SwitchToThread(nextThread, cpu);
-        // When we return here, we've been switched back
+#if defined(MKW_PSP_BOOT_SAMPLER)
+        traceSwitch(PspBootTracePoint::SchedulerFiberResumed, currentGuestThread);
+#endif
         return;
     }
     
     // Fallback to blocking InvokeIndirectJump (original behavior)
     cpu->gpr[3] = nextThread;
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    traceSwitch(PspBootTracePoint::SchedulerLoadContext, runningContext);
+#endif
     OS__LoadContext_801a1f58(cpu);
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    traceSwitch(PspBootTracePoint::SchedulerLoadContextReturned, runningContext);
+#endif
 }
 
 PPC_NATIVE_OVERRIDE_VOID(801A9C08, SelectThread_801a9c08, (CpuContext* ctx), (ctx));

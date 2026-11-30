@@ -878,3 +878,295 @@ The ProcessMeter residency variation remains a separate candidate.
 The depth probe at race frame 615 affected 55 draws and changed depth
 coverage from 266 to 161 samples, while color remained at 35. Its
 post-fade screenshot still shows a dark course and broken intro text.
+
+The earlier epilogue-only hardware diagnostic package passed its PPSSPP
+smoke test. It resumed beyond the last physical return marker and
+logged the first game framebuffer presentation (608×456). That narrows
+the physical failure to behavior the emulator did not reproduce with
+that package. The Memory Stick is currently unmounted, so the newer
+return-chain trace still needs a physical log.
+
+The resident-code replay with bank 125 split advanced through frame 588
+into course setup, past the earlier bank 125 allocation failure. The
+post-fade rendering check is still pending.
+
+The resident/split-125 replay presented frame 593. PPSSPP took 41.455 s
+from scanout 588 to 589 versus 72.306 s for the stage-0 split-156
+baseline, about 43% less wall time in that course setup interval.
+This comparison combines residency and bank layout changes. The next
+frame timings vary, so it does not establish a steady-state gain.
+At GX frame 591 the two builds matched on all reported draw and
+coverage counters, including 2,168 draws, 266 depth samples and
+35 color samples before the opaque fade. The render defect remains.
+
+At GX frame 600 the resident/split-125 run matched the baseline's
+2,122 draws, 266 depth samples and 35 color samples before the fade.
+The full 608×456 scene texture copy already has zero sampled RGB at
+that stage. This also occurred at frame 615 in the depth bypass run,
+so investigate scene draw submission and state before post-processing.
+
+Added QA-only cumulative counts of submitted color draws, textured
+color draws, and color draw bounds intersecting the scissor to each
+sampled EFB texture copy. Compiled the one changed object and linked
+`build-psp/race-scene-color/package` with the split-125 layout. The
+diagnostic replay waits for the ongoing baseline replay to exit.
+
+### Physical return-path isolation
+
+The complete trace reproduced the same cutoff. All four saved-register
+reads completed and the inner native-return marker was last. The
+ProcessMeter child-return checkpoint never ran. The last sample showed
+73,984 free bytes and a 58,368-byte largest block, with no allocation
+failure logged. Archived the card log at
+`build-psp/psp-startup-complete-log/physical-latest.log`.
+
+Installed and verified the ProcessMeter-resident test triplet on the
+card. It moves the caller out of the bank cache and uses the earlier
+inner epilogue logger. This is a return-path isolation test. Physical
+boot is pending. EBOOT SHA-256:
+`6966856bcb8b08d00bd4b4830b479f8094bd40df8fc4ebc05e615e4e7f2f3fd9`.
+The previous triplet and log are in the hidden rollback directory
+recorded by `build-psp/psp-startup-meter-resident/card-backup.txt`.
+
+The resident/split-125 replay reached GX frame 615 after the fade with
+35 nonblack samples, unchanged from baseline. Separately, compiled a
+PSP vertex lighting optimization that skips transforming and normalizing
+normals for unlit vertices and reuses the distance already calculated
+for each point light. Runtime and FPS verification are pending.
+
+The resident/split-125 replay completed through scanout 631. Scanouts
+616–631 took 106.251 s versus 116.938 s in the split-156 baseline.
+At GX frame 630 the output stayed at 35 sampled color pixels with
+266 depth samples, so the course is still visually blocked. The
+scene-color diagnostic now owns PPSSPP. A full-menu A/B of the
+native lighting change is queued behind it under
+`build-psp/gx-lighting-cost`, using the same compiler flags, bank
+layout, assets and route for both packages.
+
+Disassembly of the comprehensive trace places a resident
+`InvokeDirectCpu<0x801AA58C>` wrapper between the last inner marker
+and the banked ProcessMeter resume instruction. On return the wrapper
+can restore the context scope, nonvolatile guest registers and
+translated-address TLS before transferring control back to the caller.
+If the resident-caller test stops at the same marker, instrument
+those wrapper exits before drawing conclusions about bank eviction.
+
+The scene-color replay stopped at scanout 588 before emitting the
+new draw counters. macOS recorded a PPSSPPSDL SIGSEGV with an
+unmapped native address in a generated-code frame directly above
+`MIPSState::RunLoopUntil`, shortly after an ARM64 JIT cache clear.
+There was no guest fatal or allocation failure recorded for this
+exit. Keep this run separate from the physical startup fault.
+The full-menu lighting control is now running. If the scene probe
+faults again at the same stage, use a separate emulator config with
+fast memory disabled to distinguish host JIT behavior from a guest
+address failure.
+
+The lighting A/B's full-render control reproduced the known menu
+baseline, 3.683 FPS at presentations 30–45 and 2.401 FPS at 90–120.
+Frames 90–120 had zero bank loads and 10.195 seconds of inclusive
+scene draw over 12.496 seconds wall time. Native submission within
+that scope accounts for 0.960 seconds. Even eliminating all measured
+native submission alone would leave this window around 2.6 FPS.
+The benchmark will also cover presentations 150–195.
+
+The matched lighting runs both reached presentation 195. Control →
+candidate was 2.401 → 2.401 FPS at 90–120, and 1.259 → 1.264 at
+150–195. This is no demonstrated menu speedup. The unchanged
+scene-color package is retrying in PPSSPP after the earlier host
+crash, with a separate save directory and output log. For the menu,
+the next profiling scope targets the dynamic per-control draw in
+`ControlGroup::Draw`, after the measured inexpensive depth sort.
+
+The scene-color retry reproduced the host SIGSEGV after scanout 588
+and before the first new counter. Both macOS reports put the fault
+in a generated frame above `MIPSState::RunLoopUntil`. A third
+unchanged retry would add little. Use checked guest memory in the
+next diagnostic run and restore the emulator's normal timing config
+before benchmarking. The menu-control draw probe was linked and
+staged, and is now running in PPSSPP.
+
+The physical resident-caller test reproduced the same last marker
+at `802436C4 native return`, with 184,064 free bytes and a 124,672-byte
+largest block. The archive is
+`build-psp/psp-startup-meter-resident/physical-latest.log`.
+Moving ProcessMeter out of the bank cache did not fix the failure.
+A targeted sampler build is compiling with checkpoints immediately
+after the raw invoker and after context, GPR, FPR and translated
+address restores in `InvokeDirectCpu<0x801AA58C>`.
+
+The menu control probe found a single observed virtual target,
+`LayoutUIControl::Draw` (0x8063DB84). Its first 3,072 calls took 55.29 s
+inclusive across multiple menu pages. Instrument its child calls
+next to separate layout traversal and drawing from the remaining
+per-control work.
+
+The dispatch wrapper trace uses a distinct template specialization so
+an uninstrumented COMDAT copy cannot win the incremental link. PPSSPP
+confirmed context, GPR, FPR and translated-address restores and a
+successful first game framebuffer presentation for the exact EBOOT.
+Installed and byte-verified the three matched files on the PSP card
+and preserved the previous files and log in the hidden rollback
+directory listed in `build-psp/psp-startup-dispatch-return/card-backup.txt`.
+Installed EBOOT SHA-256:
+`f876a29ebdee960d2f22c033ca8340c1e0badc1a3b4fe977dbf4a1ab0ea055b5`.
+Physical verification is pending.
+
+The checked-memory race diagnostic is running with PPSSPP
+`FastMemoryAccess=False`; its runner restores that setting after
+the run and preserves the original configuration locally. It is
+using the same scene-color EBOOT, map and banks as the two host
+crashes. Built and queued a menu probe behind it that separately
+times `MainLayout::Animate`, `Update`, `Draw` and recursive
+`ControlGroup::Draw` from `LayoutUIControl::Draw`. The latter is
+inclusive and can overlap the other measured calls.
+
+With fast memory disabled, the scene-color replay did not emit a
+host fault or invalid-access log, but remained at scanout 588.
+The PPSSPP debugger showed advancing idle ticks and a ready
+`user_main` parked around 0x08b9ad00–0x08b9ad08. The matching ELF
+maps both addresses (base 0x08804000) to the same `_malloc_r`
+free-list traversal. This narrows the live failure to allocator
+activity around course setup, with heap corruption still a
+hypothesis. Stopped the diagnostic after capturing the PC and
+thread state so the queued menu layout test can run.
+
+Menu layout probe, equal call-count delta 288→608: `MainLayout::Draw`
+used 7.089 s, `Update` 1.788 s, `Animate` 0.502 s, and the measured
+nested control call 0.002 s. Draw accounts for about 76% of these
+measured child times. The generated Draw body mainly invokes one
+virtual layout draw, and the next probe scope instruments that
+call so the native work can target the resolved implementation.
+
+The live virtual-draw probe resolves the calls to
+`PicturePaneManager::Draw` (0x805E7F38) and `TextPaneManager::Draw`
+(0x805E805C). By guest frame 183 the picture path logged 5.710 s
+over 4,320 calls, and text logged 4.439 s over 1,088 calls. The
+picture path is called about four times more often, while a
+text call costs about three times as much. Both paths check pane
+and ancestor visibility before invoking the actual renderer.
+Separate the visibility cost from the rendering calls before
+replacing either path. The instrumented run remains active.
+
+The physical dispatch test confirmed `dispatch wrapper enter` and
+again stopped at the inner native-return line before the wrapper's
+raw-invoker-return line. Thus context and register cleanup are later
+than the observed cutoff. Archived the log at
+`build-psp/psp-startup-dispatch-return/physical-latest.log`.
+The next diagnostic disables sibling-call optimization for the
+inner function and logs its Allegrex return PC before and after
+the body. This probes the native return independently of guest LR.
+
+PPSSPP matched the native return address at entry and exit and
+presented the first game frame with sibling calls disabled in
+the traced function. Installed the package and verified all three
+files on the card. EBOOT SHA-256:
+`aa6395cb90be64325abdaeb748b661782644f092fbdf2ae50d2f4d68dc2a250a`.
+The previous triplet and physical log are preserved in the
+rollback directory listed in
+`build-psp/psp-startup-native-return/card-backup.txt`.
+
+The physical no-sibling-call test still stopped before first frame.
+Native return PC matched at entry and exit (0x08806778), matching
+PPSSPP. The linked ELF maps it to the branch immediately after
+`jalr` in `InvokeIndirectCpuSlow`, inside the EGG thread-switch
+callback invoked by OSResumeThread. Its next work is indirect
+dispatch guard cleanup, before resuming the scheduler. The earlier
+direct-wrapper checkpoints were outside this nested dispatch.
+Archived the fresh hardware log at
+`build-psp/psp-startup-native-return/physical-latest.log`.
+
+The pane draw probe is running. By guest frame 217 it measured
+8.730 s in `nw4r::lyt::Picture::DrawSelf` and 7.756 s in
+`Text::PaneHandler::Draw`. The bounded fallback visibility samples
+are much smaller. The active focus is now the renderers themselves.
+
+Installed the nested scheduler-callback probe after its PPSSPP
+smoke passed the callback return and first game frame. It scopes
+the register/context checkpoints to the exact callback during
+ProcessMeter startup. EBOOT SHA-256
+`c24aa07899d33a7eb032c95df6a8a3d91e42e6f054e13a0906b1c9cac6322c17`.
+The preceding package and log are backed up, with the directory
+recorded in `build-psp/psp-startup-scheduler-callback/card-backup.txt`.
+
+The pane probe passed presentation 195. The sampled picture
+renderer accounted for 34.04 s of picture manager time totaling
+35.20 s. The text handler accounted for 11.65 s against 11.90 s
+in the text manager. These are inclusive cumulative totals and
+the final text records are within two guest frames. Prioritize
+material setup and quad emission in Picture::DrawSelf and the
+glyph submission loop in Text::PaneHandler::Draw.
+
+The picture-format candidate replaces the single vertex-format call
+in Picture::DrawSelf with native C++ invoking the existing PSP GX
+state setters. It keeps descriptor order, component formats and
+texture-coordinate count. Other draw callers retain the translated
+implementation. Both changed objects compiled with the PSP toolkit
+and resolve the same native symbol. The incremental link and
+full-menu replay are running under `build-psp/menu-picture-format`.
+
+Installed the expanded startup scheduler diagnostic after PPSSPP
+confirmed thread selection, callback return, fiber switch/resume
+and first framebuffer presentation. It logs context writes and the
+fallback load-context path as well as the prior return-address,
+register, bank, heap, and scanout checkpoints. Verified EBOOT, map
+and banks on the card. EBOOT SHA-256:
+`f88307cbaebd6b0b3e938fe3e89350ee8bdc69a8cf675dab5ff27bc7a2a28a39`.
+The previous triplet is backed up. Await physical verification.
+
+The picture-format candidate completed the menu route through
+presentation 195. Compared with the pane-probe baseline, wall
+FPS increased 2.398→2.495 at 90–120 and 1.238→1.299 at 150–195.
+Visual parity and hardware timing are pending. The rebuilt shard
+and native service changed the link layout, so confirm the gain in
+a fresh matched comparison before promoting it.
+
+Matched picture-render call counters 4,096–19,072 (guest frames
+208–295) took 26.131 s baseline and 23.340 s with native vertex
+setup, about 10.7% less inside `Picture::DrawSelf`. This agrees
+with the smaller end-to-end timing gain. The next incremental
+candidate folds four guest channel reads per modulated quad color
+into a big-endian word read and leaves the alpha formula unchanged.
+Its PSP object passed compilation, and the same bank layout is
+linking under `build-psp/menu-picture-color`.
+
+The packed color read reached 2.483 FPS at presentations 90–120
+versus 2.495 for native vertex setup alone. No speedup is established
+for this change. A separate candidate on the same layout removes the
+full HLE vertex-state snapshot from the direct PSP quad path. Native
+submission does not mutate those guest descriptor, format and array
+tables, so it restores only the current format. The package is built
+and queued behind the running color-read replay.
+
+The physical expanded scheduler trace passed the native callback
+return and all dispatch guards, restored the callback scope, wrote
+the running/current contexts and found a target fiber. The last
+checkpoint was the switch from 0x80347498 to 0x8042a680, with no
+fiber-resume or game-frame record. This moves the failure boundary
+past the earlier callback path. Next trace the transition into the
+PSP host context switch and the target fiber entry, including stack
+and initial return target. Physical log:
+`build-psp/psp-startup-scheduler-full/physical-latest.log`.
+
+Installed the expanded PSP fiber handoff diagnostic. It records
+the saved native stack pointer, return PC, GP and FCSR, then the
+assembly trampoline, guest context load, interrupt restoration,
+guest dispatch and return to the previous stack. The exact EBOOT
+completed these checkpoints and first presentation in PPSSPP.
+Verified the matched triplet on the Memory Stick and preserved
+the previous package/log. EBOOT SHA-256:
+`e4e93f7019743fbb9d37164f31ffc751ca436908da863666676a5c51f64c8165`.
+
+The quad snapshot removal passed the menu route through shown 195.
+Its matched packed-color baseline → candidate was 2.483→2.494 FPS
+at 90–120 and 1.298→1.313 at 150–195. These are modest timing changes,
+with visual and hardware validation pending.
+
+The PSP GU now tracks the stage-0 TEV alpha equation, including BP
+register 0xc1. For a single neutral stage whose alpha is exactly
+raster alpha and whose color uses texture MODULATE or REPLACE,
+the GU selects RGB texture components to preserve raster alpha.
+Other equations retain the prior behavior. The candidate is linked
+and replaying with the full split-125 race markers and data in
+`build-psp/race-raster-alpha`. Compare visible geometry and frame
+615/630 EFB color with the prior split-125 baseline.

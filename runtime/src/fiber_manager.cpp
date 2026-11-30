@@ -5,6 +5,10 @@
 #include "host_context.h"
 #include "guest_callback_state.h"
 #include "runtime_log.h"
+#if defined(MKW_PSP_BOOT_SAMPLER)
+#include "guest_abi/psp_boot_trace_points.h"
+extern "C" int g_gxFrameCount;
+#endif
 
 extern "C" void OSExitThread_HLE_801aa0f0(CpuContext* ctx);
 extern "C" int32_t OS__RestoreInterrupts_801a65d4(int32_t level);
@@ -631,7 +635,13 @@ void GuestFiberManager::FiberProc(void* param)
 #endif
 {
     uint32_t guestThreadAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(param));
-
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    const auto traceEntry = [guestThreadAddr](PspBootTracePoint point, uint32_t value) {
+        if (g_gxFrameCount == 0)
+            PspTraceBootEpilogue(point, guestThreadAddr, value);
+    };
+    traceEntry(PspBootTracePoint::GuestFiberEntry, 0);
+#endif
 
     // Get our fiber info
     void* fiberHandle = nullptr;
@@ -653,6 +663,9 @@ void GuestFiberManager::FiberProc(void* param)
         SwitchToScheduler();
         std::abort();
     }
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    traceEntry(PspBootTracePoint::GuestFiberLookup, entryPoint);
+#endif
     
     // Get the CPU context
     CpuContext* cpu = &GetPersistentCpuContext();
@@ -679,6 +692,9 @@ void GuestFiberManager::FiberProc(void* param)
     cpu->gpr[3] = entryArg;
     cpu->pc = entryPoint;
     cpu->srr0 = entryPoint;
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    traceEntry(PspBootTracePoint::GuestFiberContext, cpu->gpr[1]);
+#endif
     
     // Create a CpuContextScope for this fiber
     // A new host stack has no enclosing CPU scope.
@@ -686,6 +702,9 @@ void GuestFiberManager::FiberProc(void* param)
     GuestCallbacks::nandDraining = false;
     CpuContextScope scope(cpu);
     OS__RestoreInterrupts_801a65d4((cpu->srr1 & 0x8000u) != 0 ? 1 : 0);
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    traceEntry(PspBootTracePoint::GuestFiberInterrupts, cpu->srr1);
+#endif
     PurgePendingFibers();
     
     int startDeferAttempts = 0;
@@ -723,6 +742,9 @@ void GuestFiberManager::FiberProc(void* param)
     // Call the translated thread entry function
     const auto* info = TranslatedFunctionRegistry::FindByAddressPtr(entryPoint);
     if (info) {
+#if defined(MKW_PSP_BOOT_SAMPLER)
+        traceEntry(PspBootTracePoint::GuestFiberDispatch, entryPoint);
+#endif
         InvokeIndirectCpu(entryPoint, cpu);
     } else {
         RT_LOG(RT_TAG_OS) << "Thread entry 0x" << std::hex << entryPoint

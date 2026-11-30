@@ -13,6 +13,15 @@
 #include <cstdlib>
 #include <memory>
 #include <new>
+#if defined(MKW_PSP_BOOT_SAMPLER)
+#include "guest_abi/psp_boot_trace_points.h"
+extern "C" int g_gxFrameCount;
+extern "C" void PspTraceFiberTrampoline(uint32_t entry, uint32_t arg) noexcept
+{
+    if (g_gxFrameCount == 0)
+        PspTraceBootEpilogue(PspBootTracePoint::HostFiberTrampoline, entry, arg);
+}
+#endif
 
 extern "C" void mkw_psp_co_switch(void** sourceSp, void* targetSp);
 extern "C" void* mkw_psp_co_init(void* stackTop, void (*entry)(void*), void* argument);
@@ -139,8 +148,22 @@ void Switch(Handle target)
     if (next == current) return;
     if (!next->savedStack) std::abort();
     auto* previous = current;
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    if (g_gxFrameCount == 0) {
+        // Offsets in the Allegrex context frame saved by co_switch.S.
+        const auto* words = static_cast<const uint32_t*>(next->savedStack);
+        PspTraceBootEpilogue(PspBootTracePoint::HostFiberSavedStack,
+                            reinterpret_cast<uintptr_t>(words), words[10]);
+        PspTraceBootEpilogue(PspBootTracePoint::HostFiberSavedRegisters, words[9], words[11]);
+    }
+#endif
     current = next;
     mkw_psp_co_switch(&previous->savedStack, next->savedStack);
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    if (g_gxFrameCount == 0)
+        PspTraceBootEpilogue(PspBootTracePoint::HostFiberResume,
+                            reinterpret_cast<uintptr_t>(current), reinterpret_cast<uintptr_t>(target));
+#endif
 }
 
 #elif defined(__APPLE__) && defined(__aarch64__)

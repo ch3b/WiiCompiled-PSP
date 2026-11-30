@@ -14,6 +14,10 @@ def instrument_inner(source):
     start = source.index(FUNCTION)
     finish = source.index(NEXT, start)
     body = source[start:finish]
+    entry = 'extern "C" void func_802435DC(CpuContext* MKW_RESTRICT ctx)\n{\n'
+    native_address = "static_cast<uint32_t>(reinterpret_cast<uintptr_t>(__builtin_return_address(0)))"
+    body = replace_once(body, entry, entry.replace('void ', '__attribute__((optimize("no-optimize-sibling-calls"))) void ', 1)
+                        + checkpoint("InnerNativeEntryPc", "ctx->gpr[1]", native_address))
     marker = 'loc_802436C4:\n{\n'
     if body.count(marker) != 1:
         raise ValueError("expected the original 802436C4 epilogue")
@@ -37,7 +41,10 @@ def instrument_inner(source):
         )
     epilogue = body.index(marker)
     ret = body.index('    return;', epilogue)
-    body = body[:ret] + '    PspTraceBootEpilogue(PspBootTracePoint::InnerNativeReturn, r1, r0);\n' + body[ret:]
+    body = body[:ret] + checkpoint("InnerNativeReturn", "r1", "r0") + (
+        '    PspTraceBootEpilogue(PspBootTracePoint::InnerNativeExitPc, r1, '
+        + native_address + ');\n'
+    ) + body[ret:]
     start = source.index(FUNCTION)
     return source[:start] + DECLARATION + body + source[finish:]
 
@@ -61,7 +68,10 @@ def instrument_meter(source):
     prefix, body = body.split(key)
     call = '    InvokeDirectCpu<0x801AA58Cu>(ctx);\n'
     body = replace_once(body, call, checkpoint("MeterChildDispatch", "ctx->gpr[1]", "ctx->gpr[3]")
-                        + call + checkpoint("MeterChildReturned", "ctx->gpr[1]", "ctx->lr"))
+                        + "#if defined(MKW_PSP_BOOT_SAMPLER)\n"
+                        + "    InvokeDirectCpu<0x801AA58Cu, true>(ctx);\n"
+                        + "#else\n" + call + "#endif\n"
+                        + checkpoint("MeterChildReturned", "ctx->gpr[1]", "ctx->lr"))
     restore = '    // inline leaf 0x800215C8 (15 guest instruction(s))\n'
     body = replace_once(body, restore, checkpoint("MeterRestoreStart", "r11 - 56", "r1") + restore)
     for offset in range(0, 56, 8):

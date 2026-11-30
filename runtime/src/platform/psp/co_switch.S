@@ -86,6 +86,11 @@ mkw_psp_co_init:
 
 .Lentry:
     addiu $sp,$sp,-16 /* o32 outgoing argument area */
+#ifdef MKW_PSP_BOOT_SAMPLER
+    move $a0,$s0
+    jal PspTraceFiberTrampoline
+     move $a1,$s1
+#endif
     move $t9,$s0
     jalr $t9
      move $a0,$s1

@@ -55,7 +55,7 @@ for source in "$@"; do
         -Iruntime/include -Iruntime/src -Iruntime/src/platform/psp -Iruntime/src/hle/gx -Iaurora-main/include -Iaurora-main/lib/gfx -I"$sdk_include" -Iruntime/third_party/toml11 -Iruntime/third_party/pugixml -I. \
         -c "$source" -o "$output/${name%.cpp}.o"
 done
-psp-gcc -c runtime/src/platform/psp/co_switch.S -o "$output/co_switch.o"
+psp-gcc $set_sampler -c runtime/src/platform/psp/co_switch.S -o "$output/co_switch.o"
 psp-ld -r -o build-psp/startup-services-partial.o \
     build-psp/translated-size-objects/game-translation.o "$output"/*.o
 psp-nm -uC build-psp/startup-services-partial.o > build-psp/startup-services-unresolved.txt
