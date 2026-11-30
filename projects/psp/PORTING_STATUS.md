@@ -662,3 +662,19 @@ The full rebuild and matched menu replay are under
 On the separate race track, the linked bank-156 split was verified:
 55,912 / 55,396 / 57,324 / 57,148 / 3,356 instruction bytes. Its
 EBOOT is running the course replay with the original memory budget.
+
+### Split bank clears the observed race setup crash
+
+The bank-156 split passed the setup failure at frame 588 and reached
+race drawing and successful scanout at frame 592/593. The opening fade
+is still active there, and the EFB counts match the older control
+(20 nonblack and 266 depth samples at frame 592). The trace now confirms
+the full-size copy at frame 592 is RGBA8 (format 6), with zero sampled
+color at that point. By final display copy the HUD/fade path has
+produced the sparse output above. Keep the replay running through
+the post-fade checkpoint before judging the material change.
+
+The guarded grouped-read build linked. Relative to its control, the
+EBOOT grew by 62,472 bytes and the bank file by 2,314,612 bytes. It
+remains opt-in and the menu comparison is queued behind the running
+race. Judge any runtime gain alongside this size cost and memory headroom.
