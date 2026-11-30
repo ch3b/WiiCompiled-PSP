@@ -25,8 +25,6 @@ See [`PORTING_STATUS.md`](PORTING_STATUS.md) for the detailed, dated execution h
 
 The executable, resident map, and bank image are a matched set: `EBOOT.PBP`, `StaticR.map`, and `StaticR.banks` must come from the same link. Mixing them can fail relocation or dispatch at startup. Build products and personal game files are not source-controlled.
 
-## Response to expert review
-
 ## Expert handoff — PPSSPP menu FPS (November 30, 2026)
 
 **Primary objective: reach 15 newly presented frames per second in PPSSPP on the stable menu pages.** This is a feedback-loop target; preserve normal selection/input and do not count auto-confirm or course-loading time as stable-menu FPS. A 15-frame window must take at most 1.00 s. The broader port goal remains Luigi Circuit with visible grid and controllable driving.
@@ -48,9 +46,11 @@ Latest detailed local (ignored) run artifacts: `build/psp-upstream/draw-o2-repro
 
 **Recommended expert pass:** first make a fair, same-page Os-vs-O2 comparison with logs recording page identity, newly presented frame intervals, wall time, scene exclusive time, native GX time, bank loads/bytes, and emulator settings. Then optimize the largest exclusive PSP CPU cost in the menu hot path, keeping an opt-in QA marker and translated fallback. Verify screenshots plus manual select/Back behavior and confirm no bank/cache or course-load regression. Aim for 15 FPS; report intermediate values honestly. Do not spend the next pass on already-negative float, generic dispatch, depth-sort, or broad animation-flattening experiments unless the new profile changes their measured cost.
 
+## Response to expert review
+
 | Review area | Result and remaining work |
 |---|---|
-| Single precision, memory reads, compiler | Five float sites in `Pane::CalculateMtx` passed arithmetic checks and the automated cup route. Matched timing changed by less than 1%. Grouped field reads and targeted `-O2` also gave no meaningful gain. Broader type inference and faster guest-memory access are candidates once profiling identifies a larger exclusive cost. |
+| Single precision, memory reads, compiler | Five float sites in `Pane::CalculateMtx` passed arithmetic checks and the automated cup route. Matched timing changed by less than 1% for those five sites. Program-wide single precision code generation remains untested. Grouped field reads and targeted `-O2` also gave no meaningful gain. Broader type inference and faster guest-memory access are candidates once profiling identifies a larger exclusive cost. |
 | Scene and GPU | Opt-in `qa-batch-gx` cut waits from 4,800 to 240 per 15 frames at the same 4,785 native submissions. The matched window improved from 2.398 to 2.474 FPS. Recent profiling ruled out menu depth sorting (7 ms over 704 calls) and generic recursive dispatch (<1% change). The pane matrix routine recursively calls itself for all sampled child panes; the next PSP-native target is this traversal/calculation, while preserving translated fallback. Flattening menu animations did not improve the measured window. |
 | Code banks and memory | Compact relocation records reduce the bank image from 42.3 to 34.1 MB with unchanged cache limits. All 189 banks produced identical relocated instructions at two test addresses. Race relocation time fell from 34.8 to 19.1 seconds over a matched 15-presentation transition, with about 12,500 bank loads in each run. Instruction reads still took about 32 seconds. Reduce repeated loads within the current memory budget and measure heap and stack headroom before adopting fixed overlays. |
 | Race and hardware | Fixed a failed allocation that zeroed archive links and restored shared HUD resources required by Grand Prix. A PSP stream guard lets the race pass the old frame-611 stall. The source-level AX candidate normalizes a physical byte address before computing its DSP sample index. The GX copy fix restricts clears to the source rectangle. Early race frames retain more depth with that fix and still show a dark course. Manual controls and physical PSP startup remain unverified. |

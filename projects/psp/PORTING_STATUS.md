@@ -320,3 +320,40 @@ Deep startup trace copied to the physical Memory Stick on November 30: EBOOT.PBP
 4. Keep the independent Luigi Circuit milestone separate: capture the load transition and diagnose why the scene is dark; claim playable only after a visible grid, input response, AI and driving are verified.
 
 At handoff the last known previously working route reached cup selection, and current candidate also reaches the cup selector before entering a dark course transition. Physical PSP boot and performance are not verified by the latest experiment. See `README.md`'s dated expert handoff for the concise results table and the immutable EBOOT identity.
+
+## Expert follow-up — repeatable PPSSPP baseline
+
+Replayed the lean full-render package (`psp-menu-lean-qa`, EBOOT SHA-256
+`81e904886d5404732b45b4fd90d0111e9854ba508b59bc8f614187a4f1b6c965`).
+Staged a fresh copy with `qa-auto-confirm` active and the course-confirm and
+layout profiling markers disabled. PPSSPP 1.20.4 SDL used the existing
+configuration (CPUCore=1, CPUSpeed=0, Vulkan, 2× resolution, no frame skip).
+The normal display timing logs were enabled.
+
+| Presented frames | Earlier lean run | Fresh lean run | Fresh bank loads |
+|---|---:|---:|---:|
+| 30–45 | 3.609 FPS | 3.613 FPS | 3 |
+| 90–105 | 2.398 FPS | 2.397 FPS | 0 |
+| 105–120 | 2.398 FPS | 2.398 FPS | 0 |
+
+The 90–120 interval follows the route's logged page `0x48` input. Both
+15-frame samples took about 6.26 s and each included about 5.19 s of
+inclusive scene draw. Those samples establish a stable, bank-load-free
+reference window. Local log: `build-psp/menu-baseline.m4EcHs/package/ppsspp.log`.
+Use `python3 projects/psp/report-menu-fps.py LOG --start 90 --end 120`
+for wall timing. Confirm page identity from the route before comparing
+FPS and run debugger sampling separately from wall timing.
+
+Disassembling `build-psp/bank-layout-lean/wiicompiled_game.elf` with
+`psp-objdump -dr --no-show-raw-insn` found 53,886 direct calls to selected
+software double helpers across 3,511 symbols, including 25,054
+`__extendsfdf2`, 11,354 `__subdf3`, 9,586 `__adddf3`, and 5,242
+`__truncdfsf2` call sites. These are static counts over the linked ELF
+and do not identify which code runs on this page. The previous float
+experiment covered five sites in one routine. Program-wide inference
+remains untested.
+
+Next, sample PSP PCs on this page and resolve resident and banked addresses
+against the matching symbols and bank placements. Report the unmapped share
+alongside software float, memory, dispatch, GX and translated-code shares
+before choosing a code generation change.
