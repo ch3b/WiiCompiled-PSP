@@ -163,8 +163,11 @@ void PspPresentXfb(uint32_t address, uint32_t width, uint32_t height)
                 peak = std::max(peak, brightness);
             }
         }
-        std::fprintf(stderr, "[psp race scanout] frame=%d xfb=%08x color_samples=%u peak=%u result=%d\n",
-                     g_gxFrameCount, address, colored, peak, result);
+        char line[144];
+        std::snprintf(line, sizeof(line),
+                      "[psp race scanout] frame=%d xfb=%08x color_samples=%u peak=%u result=%d\n",
+                      g_gxFrameCount, address, colored, peak, result);
+        std::fputs(line, stderr);
     }
 #endif
 #if defined(MKW_PSP_BOOT_TRACE)

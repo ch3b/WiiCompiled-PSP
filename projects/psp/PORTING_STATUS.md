@@ -501,3 +501,25 @@ matched all four output fields over 1,764,864 combinations, including
 all comparison operators and reference extremes. Matched PSP builds
 are staged under `build-psp/alpha-compare-check` as they finish linking.
 Measure frames 90–120 after the race replay before attributing any FPS gain.
+
+### Stage 0 material state from display lists
+
+The combined control reached Luigi Circuit and verified matching XFB
+addresses and successful display submission. For example, GX frame 592
+copied to `90087ee0`, and scanout submitted that same address at frame 593
+with peak RGB 14 and result 0 while the fade was still active. PPSSPP split
+formatted scanout output across multiple log lines, and the VI counter
+can be one ahead of its GX copy. The new probe emits intact lines and
+samples both the GX checkpoint and the next tick. Texture-copy traces now
+include format and destination, so depth copies can be identified.
+
+The display list interpreter feeds BP register writes to `GXApplyBPReg`,
+but register `0xc0` was falling through. It now decodes the four stage 0
+TEV color inputs into the existing direct-call mapping. Register and
+field reference: [Dolphin BPMemory.h](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/VideoCommon/BPMemory.h).
+Higher stages and unsupported combiner formulas still require separate
+work. The new candidate linked and is staged in
+`build-psp/race-tev-stage0-v2/package`. It is queued after the live
+bank-access trace and the menu alpha comparison. Judge race visibility
+against the frame 615/630 control and run a full-render menu regression
+check before promoting it to the hardware package.

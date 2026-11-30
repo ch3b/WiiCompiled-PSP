@@ -67,8 +67,11 @@ void TraceRaceBankAccess(size_t bank)
             written = std::fwrite(sequence.data(), 1, std::min(count, capacity), file);
             if (std::fclose(file) != 0) written = 0;
         }
-        std::fprintf(stderr, "[psp race bank access] frame=%d transitions=%zu written=%zu\n",
-                     frame, count, written);
+        char line[112];
+        std::snprintf(line, sizeof(line),
+                      "[psp race bank access] frame=%d transitions=%zu written=%zu\n",
+                      frame, count, written);
+        std::fputs(line, stderr);
         count = 0;
     }
     if (current < firstFrame || current > lastFrame) return;

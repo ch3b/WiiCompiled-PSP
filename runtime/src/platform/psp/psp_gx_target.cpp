@@ -249,9 +249,9 @@ bool TraceRaceDraw()
     return enabled && g_gxFrameCount >= 588;
 }
 
-bool SampleRaceTarget()
+bool SampleRaceTarget(int frame = g_gxFrameCount)
 {
-    return g_gxFrameCount < 596 || g_gxFrameCount % 15 == 0;
+    return frame >= 588 && (frame < 596 || frame % 15 == 0);
 }
 
 unsigned CountColorSamples(const uint32_t* color, ScreenRect area = {0, 0, kWidth, kHeight})
@@ -695,6 +695,14 @@ extern "C" void GXApplyBPReg(u8 reg, u32 value)
             GXSetPixelFmt(formats[format], static_cast<GXZFmt16>((value >> 3) & 7));
         break;
     }
+    case 0xc0:
+        // The material display list writes stage 0's combiner directly.
+        // Use the same PSP mapping as the GX API call.
+        GXSetTevColorIn(GX_TEVSTAGE0, static_cast<GXTevColorArg>((value >> 12) & 15),
+                        static_cast<GXTevColorArg>((value >> 8) & 15),
+                        static_cast<GXTevColorArg>((value >> 4) & 15),
+                        static_cast<GXTevColorArg>(value & 15));
+        break;
     case 0xf4:
         zTextureBias = value;
         break;
@@ -715,7 +723,8 @@ namespace PspGx {
 #if defined(MKW_PSP_QA_PERF)
 bool ShouldTraceRaceFrame()
 {
-    return TraceRaceDraw() && SampleRaceTarget();
+    // VI can present the XFB on the tick after the copy.
+    return TraceRaceDraw() && (SampleRaceTarget() || SampleRaceTarget(g_gxFrameCount - 1));
 }
 #endif
 
@@ -1004,10 +1013,10 @@ bool CopyTexture(uint32_t guestAddress, unsigned left, unsigned top,
             const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
             char line[160];
             std::snprintf(line, sizeof(line),
-                          "[psp race tex copy] frame=%d copy=%u color_samples=%u source=%u,%u %ux%u\n",
+                          "[psp race tex copy] frame=%d copy=%u color_samples=%u source=%u,%u %ux%u format=%x dst=%08x\n",
                           g_gxFrameCount, raceDrawStats.textureCopies,
                           CountColorSamples(reinterpret_cast<const uint32_t*>(vram + kColor), source),
-                          left, top, sourceWidth, sourceHeight);
+                          left, top, sourceWidth, sourceHeight, format, guestAddress);
             std::fputs(line, stderr);
         }
     }
