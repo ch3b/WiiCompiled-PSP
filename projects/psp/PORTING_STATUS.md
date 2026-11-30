@@ -357,3 +357,27 @@ Next, sample PSP PCs on this page and resolve resident and banked addresses
 against the matching symbols and bank placements. Report the unmapped share
 alongside software float, memory, dispatch, GX and translated-code shares
 before choosing a code generation change.
+
+### PPSSPP guest PC sampling
+
+The lean EBOOT also crossed frames 90–120 under the local PPSSPP 1.20.4
+WebSocket debugger with zero bank loads. The module entry was `0x088041a4`,
+and the matching resident ELF's `module_start` was `0x1a4`, giving a
+relocation base of `0x08804000`. Raw capture is local at
+`build-psp/menu-baseline.m4EcHs/pc-90-120.txt`.
+
+Of 1,336 captures, 463 repeat the same PC and emulated tick. Among the
+remaining 873, 314 landed on the emulator idle PC, 328 in
+`__getTlsStructFromThread`, and 68 in `pte_osTlsGetValue`. There were 14
+software double samples and eight unmapped samples. The concentration at
+idle and TLS and the small number inside translated bodies make this a
+suspect estimator of exclusive CPU time. It does establish the location
+of a TLS path to investigate. Inspect its callers and corroborate with
+an independently timed probe before changing TLS or using these shares
+to rule out any optimization.
+
+With the local debugger enabled and the matching package running, capture
+with `python3 projects/psp/sample-menu-pcs.py LOG 90 120 --port PORT`
+(requires `websocket-client`). Pass the captured stdout to
+`report-menu-pcs.py SAMPLES ELF --base 0x08804000` with the PSP toolchain on
+PATH. Use a separate debugger-free run for the FPS comparison.
