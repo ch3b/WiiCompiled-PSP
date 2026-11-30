@@ -470,3 +470,17 @@ v1 and v2 files (189 banks each) and a known access sequence. In the live
 control, frames 599–607 logged 4,096 misses and 3,149 replacements. The
 control reached frame 608 with continuing race updates. The combined
 capture is still queued behind it.
+
+### Post-fade race control result
+
+Frame 615 shows no fullscreen black quad. The EFB immediately before
+display copy still has only 35 nonblack sample points out of 2,040, 266
+depth samples and 2,048 draw submissions. Compare frame 600: 32 nonblack
+samples, 266 depth samples and a fade at alpha 141. The small color
+increase once the fade is removed rules out the fade as the sole cause.
+At frame 615 the full-size texture copy also sampled zero color, but the
+control trace does not label the copy format, so that observation alone
+cannot distinguish a depth pass from a black color pass. The main
+display copy is already sparse before scanout. The queued instrumented
+run will identify whether scanout preserves those samples and how the
+texture copy regions differ.
