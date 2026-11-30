@@ -758,3 +758,23 @@ records. The updated EBOOT, map and banks linked and were byte verified
 in `build-psp/psp-split156-hardware-caller/UPDATE`. This diagnostic has
 not yet run on the device. Its data and saves are the same as the
 installed split-bank package.
+
+### Extended hardware boot trace installed
+
+On the mounted Memory Stick, replaced the matched EBOOT, map and banks
+with the split-bank sampler build at
+`build-psp/psp-split156-hardware-full-trace/UPDATE`. Installed EBOOT SHA-256:
+`e0b88dbc78fd3f748cdbff2fc6470636ebb5b6efbeffe2d8c6a14feae884df81`.
+All three files compare byte for byte after copy. The diagnostic keeps
+the previous data, save, and configuration. The old boot files and log
+were backed up outside PSP/GAME. The previous hardware log was also
+saved locally.
+
+The boot sampler now records startup status, monotonic time, total and
+largest free kernel memory, boot-thread stack headroom, guest stack
+returns and menu phase. The bank trace records guest LR/SP and logs
+the requested allocation and pinned banks on failure. Recompiled
+GX copy and scanout objects with the sampler enabled so the first
+copies, submissions and vblank returns are persisted if reached.
+Verified the checkpoint strings in the linked PRX. This exact
+diagnostic still needs a physical launch.

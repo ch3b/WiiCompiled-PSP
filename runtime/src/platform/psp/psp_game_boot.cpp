@@ -1825,6 +1825,7 @@ void RecordBootProgress(const char* line, const char* mode = "a")
 struct BootTrace {
     const volatile CpuContext* cpu;
     const volatile uint32_t* translatedAddress;
+    SceUID bootThread;
 };
 
 int TraceBoot(SceSize bytes, void* data)
@@ -1835,7 +1836,7 @@ int TraceBoot(SceSize bytes, void* data)
         // Startup can exit before the old five-second heartbeat. Capture the
         // guest PC frequently while diagnosing the PSP boot path.
         sceKernelDelayThread(sample < 120 ? 100000 : 2000000);
-        char line[288];
+        char line[448];
         const volatile int* frameCount = &g_gxFrameCount;
         uint32_t stack = trace.cpu->gpr[1];
         uint32_t returns[4]{};
@@ -1858,7 +1859,7 @@ int TraceBoot(SceSize bytes, void* data)
                 Memory::TryRead32(topLayer + 4, page);
         }
         std::snprintf(line, sizeof(line),
-                      "[psp trace] translated=%08lx pc=%08lx lr=%08lx sp=%08lx r3=%08lx frames=%d returns=%08lx,%08lx,%08lx,%08lx pending=%02x phase=%u page=%02x\n",
+                      "[psp trace] translated=%08lx pc=%08lx lr=%08lx sp=%08lx r3=%08lx frames=%d returns=%08lx,%08lx,%08lx,%08lx pending=%02x phase=%u page=%02x sample=%u time_us=%lu free=%d largest=%d stack_free=%d\n",
                       static_cast<unsigned long>(*trace.translatedAddress),
                       static_cast<unsigned long>(trace.cpu->pc),
                       static_cast<unsigned long>(trace.cpu->lr),
@@ -1867,7 +1868,10 @@ int TraceBoot(SceSize bytes, void* data)
                       static_cast<unsigned long>(returns[0]),
                       static_cast<unsigned long>(returns[1]),
                       static_cast<unsigned long>(returns[2]),
-                      static_cast<unsigned long>(returns[3]), pending, phase, page);
+                      static_cast<unsigned long>(returns[3]), pending, phase, page, sample,
+                      static_cast<unsigned long>(sceKernelGetSystemTimeLow()),
+                      sceKernelTotalFreeMemSize(), sceKernelMaxFreeMemSize(),
+                      sceKernelGetThreadStackFreeSize(trace.bootThread));
         std::fputs(line, stderr);
         std::fflush(stderr);
         RecordBootProgress(line);
@@ -2024,10 +2028,14 @@ int main()
         cpu.pc = kDefaultEntryAddress;
         CpuContextScope scope(&cpu);
 #if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_BOOT_SAMPLER)
-        BootTrace trace{&cpu, &RecompMod::g_currentTranslatedExecutionAddress};
+        BootTrace trace{&cpu, &RecompMod::g_currentTranslatedExecutionAddress, sceKernelGetThreadId()};
         const SceUID tracer = sceKernelCreateThread("WiiBootTrace", TraceBoot, 0x18, 16 * 1024,
                                                     PSP_THREAD_ATTR_USER, nullptr);
-        if (tracer >= 0) sceKernelStartThread(tracer, sizeof(trace), &trace);
+        const int started = tracer >= 0 ? sceKernelStartThread(tracer, sizeof(trace), &trace) : tracer;
+        char samplerStatus[104];
+        std::snprintf(samplerStatus, sizeof(samplerStatus), "boot sampler created=%d start=%d boot_thread=%d",
+                      tracer, started, trace.bootThread);
+        RecordBootProgress(samplerStatus);
 #endif
         beginPhase("running Wii startup");
         InvokeIndirectCpu(kDefaultEntryAddress, &cpu);

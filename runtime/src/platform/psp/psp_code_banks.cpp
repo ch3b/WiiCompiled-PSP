@@ -759,6 +759,21 @@ BankCache::Lease BankCache::Acquire(uint32_t linkedEntry)
                                          static_cast<size_t>(active.users));
                         }
                     }
+#if defined(MKW_PSP_BOOT_SAMPLER)
+                    if (auto* log = std::fopen("wiicompiled-boot.log", "a")) {
+                        std::fprintf(log,
+                                     "bank allocation failed bank=%zu need=%zu pinned_banks=%zu pinned_bytes=%zu free=%d largest=%d\n",
+                                     bank, words * sizeof(uint32_t), activeBanks, activeBytes,
+                                     sceKernelTotalFreeMemSize(), sceKernelMaxFreeMemSize());
+                        for (const auto& active : std::span(slots_).first(slotCount_)) {
+                            if (active.users)
+                                std::fprintf(log, "pinned bank=%zu bytes=%zu users=%zu\n", active.bank,
+                                             active.allocatedWords * sizeof(uint32_t),
+                                             static_cast<size_t>(active.users));
+                        }
+                        std::fclose(log);
+                    }
+#endif
                     throw std::runtime_error("PSP heap cannot fit another active code bank");
                 }
                 slot.allocatedWords = words;
@@ -948,8 +963,11 @@ BankCache::Lease AcquireBankEntry(uint32_t linkedAddress)
         std::fflush(stderr);
 #if defined(MKW_PSP_BOOT_SAMPLER)
         if (auto* log = std::fopen("wiicompiled-boot.log", "a")) {
-            std::fprintf(log, "bank failure linked=%08lx: %s\n",
-                         static_cast<unsigned long>(linkedAddress), error.what());
+            const auto* cpu = TryGetCpuContext();
+            std::fprintf(log, "bank failure linked=%08lx lr=%08lx sp=%08lx: %s\n",
+                         static_cast<unsigned long>(linkedAddress),
+                         static_cast<unsigned long>(cpu ? cpu->lr : 0),
+                         static_cast<unsigned long>(cpu ? cpu->gpr[1] : 0), error.what());
             std::fclose(log);
         }
 #endif
