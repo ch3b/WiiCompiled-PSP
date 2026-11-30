@@ -461,3 +461,12 @@ fixed-size cache without prefetch or pinned-bank constraints. If even this
 model misses frequently, prioritize data from the access trace to guide
 placement or reduce the code working set. Host checks on known sequences
 passed. A real race capture remains pending.
+
+The bank analyzer also accepts `--banks StaticR.banks` to report modeled
+bytes read, including relocation records, for each policy. The minimum
+miss count does not imply minimum bytes because the banks vary in size.
+The directory reader and byte accounting passed checks against the real
+v1 and v2 files (189 banks each) and a known access sequence. In the live
+control, frames 599–607 logged 4,096 misses and 3,149 replacements. The
+control reached frame 608 with continuing race updates. The combined
+capture is still queued behind it.
