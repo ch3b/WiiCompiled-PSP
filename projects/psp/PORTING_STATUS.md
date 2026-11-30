@@ -523,3 +523,22 @@ work. The new candidate linked and is staged in
 bank-access trace and the menu alpha comparison. Judge race visibility
 against the frame 615/630 control and run a full-render menu regression
 check before promoting it to the hardware package.
+
+### First measured race bank working set
+
+Frames 615–617 produced about 15,600 bank transitions each and exceeded
+the 8,192-byte trace limit. The frame 615 prefix alone spans 86 banks.
+At 12 slots, cold LRU predicts 1,644 loads and 339 MiB of payload over
+that prefix. Even the ideal fixed-slot model predicts 860 loads and 185
+MiB under its minimum-miss policy. At 24 slots the modeled miss counts
+are 435 LRU and 221 ideal. These are prefix results with cold initial
+state and no pinned-bank restrictions. Frames 615 and 616 gave identical
+prefix metrics. Keep the PSP memory budget fixed while reducing the
+working set and studying bank placement.
+
+The capture now writes in 8 KiB chunks rather than truncating the frame.
+It still verifies total bytes written against the transition count.
+The refreshed TEV candidate linked at
+`build-psp/race-tev-stage0-full-access/package` and replaced the older
+queued test. Use the complete captures to choose which banks or
+translated routines to group before changing the eviction policy.

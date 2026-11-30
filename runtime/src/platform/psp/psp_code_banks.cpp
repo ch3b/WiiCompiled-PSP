@@ -56,33 +56,41 @@ void TraceRaceBankAccess(size_t bank)
     static_assert(PspCode::kMaxBanks <= 256);
     static std::array<uint8_t, capacity> sequence{};
     static int frame = -1;
-    static size_t count = 0, previous = PspCode::kMaxBanks;
+    static size_t count = 0, buffered = 0, written = 0;
+    static size_t previous = PspCode::kMaxBanks;
+    static std::FILE* capture = nullptr;
+    const auto flush = [&] {
+        if (capture && buffered)
+            written += std::fwrite(sequence.data(), 1, buffered, capture);
+        buffered = 0;
+    };
 
     const int current = g_gxFrameCount;
-    if (current != frame && count) {
-        char path[64];
-        std::snprintf(path, sizeof(path), "race-bank-access-%d.bin", frame);
-        size_t written = 0;
-        if (auto* file = std::fopen(path, "wb")) {
-            written = std::fwrite(sequence.data(), 1, std::min(count, capacity), file);
-            if (std::fclose(file) != 0) written = 0;
-        }
-        char line[112];
-        std::snprintf(line, sizeof(line),
-                      "[psp race bank access] frame=%d transitions=%zu written=%zu\n",
-                      frame, count, written);
-        std::fputs(line, stderr);
-        count = 0;
-    }
-    if (current < firstFrame || current > lastFrame) return;
     if (current != frame) {
+        if (frame >= firstFrame && frame <= lastFrame) {
+            flush();
+            if (capture && std::fclose(capture) != 0) written = 0;
+            capture = nullptr;
+            char line[112];
+            std::snprintf(line, sizeof(line),
+                          "[psp race bank access] frame=%d transitions=%zu written=%zu\n",
+                          frame, count, written);
+            std::fputs(line, stderr);
+        }
         frame = current;
+        count = buffered = written = 0;
         previous = PspCode::kMaxBanks;
+        if (current >= firstFrame && current <= lastFrame) {
+            char path[64];
+            std::snprintf(path, sizeof(path), "race-bank-access-%d.bin", current);
+            capture = std::fopen(path, "wb");
+        }
     }
-    if (bank == previous) return;
+    if (current < firstFrame || current > lastFrame || bank == previous) return;
     previous = bank;
-    if (count < capacity) sequence[count] = static_cast<uint8_t>(bank);
+    sequence[buffered++] = static_cast<uint8_t>(bank);
     ++count;
+    if (buffered == capacity) flush();
 }
 
 void ProfileRaceBankMiss(size_t bank, uint32_t entry, size_t bytes, bool evictedOther,
