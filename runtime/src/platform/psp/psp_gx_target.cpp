@@ -235,7 +235,7 @@ bool UseDrawBatch()
 #if defined(MKW_PSP_QA_PERF)
 struct RaceDrawStats {
     unsigned draws, depthColors, fullBlack, clears, textureCopies;
-    unsigned beforeBlack, blackAlpha, blackBlend, neutralRgbDraws;
+    unsigned beforeBlack, blackAlpha, blackBlend, neutralRgbDraws, depthProbeDraws;
 };
 RaceDrawStats raceDrawStats{};
 
@@ -254,6 +254,17 @@ bool ProbeRaceVertexRgb()
     if (g_gxFrameCount < 588) return false;
     static const bool enabled = [] {
         auto* marker = std::fopen("qa-race-neutral-vertex-rgb", "rb");
+        if (marker) std::fclose(marker);
+        return marker != nullptr;
+    }();
+    return enabled;
+}
+
+bool ProbeRaceDepthCompare()
+{
+    if (g_gxFrameCount < 588) return false;
+    static const bool enabled = [] {
+        auto* marker = std::fopen("qa-race-probe-depth-compare", "rb");
         if (marker) std::fclose(marker);
         return marker != nullptr;
     }();
@@ -288,11 +299,11 @@ void ReportRaceDraw(const uint32_t* color, const uint16_t* depth, uint32_t addre
     std::snprintf(line, sizeof(line),
                   "[psp race gx] frame=%d color_samples=%u depth_samples=%u draws=%u depth_color=%u "
                   "black_quads=%u before_black=%u black_alpha=%u black_blend=%u clears=%u tex_copies=%u "
-                  "neutral_rgb_draws=%u xfb=%08x size=%ux%u field=%u\n",
+                  "neutral_rgb_draws=%u depth_probe_draws=%u xfb=%08x size=%ux%u field=%u\n",
                   g_gxFrameCount, CountColorSamples(color), depthWritten, raceDrawStats.draws,
                   raceDrawStats.depthColors, raceDrawStats.fullBlack, raceDrawStats.beforeBlack,
                   raceDrawStats.blackAlpha, raceDrawStats.blackBlend, raceDrawStats.clears, raceDrawStats.textureCopies,
-                  raceDrawStats.neutralRgbDraws, address, width, height, field);
+                  raceDrawStats.neutralRgbDraws, raceDrawStats.depthProbeDraws, address, width, height, field);
     std::fputs(line, stderr);
 }
 #endif
@@ -948,8 +959,16 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
     ApplyRasterState(depthOnly);
     if (expand) sceGuDisable(GU_CULL_FACE);
 #if defined(MKW_PSP_QA_PERF)
+    const bool probeDepth = raster.depthTest && !depthOnly && raster.colorWrite &&
+        raster.pixelFormat != GX_PF_Z24 && ProbeRaceDepthCompare();
+    if (probeDepth) {
+        // Let color through without altering depth for the subsequent draws.
+        sceGuDepthFunc(GU_ALWAYS);
+        sceGuDepthMask(GU_TRUE);
+    }
     if (TraceRaceDraw()) {
         ++raceDrawStats.draws;
+        raceDrawStats.depthProbeDraws += probeDepth;
         raceDrawStats.neutralRgbDraws += probeVertexRgb;
         raceDrawStats.depthColors += raster.colorWrite && raster.depthWrite && !depthOnly;
         const bool blackQuad = !textured && !depthOnly && raster.colorWrite &&

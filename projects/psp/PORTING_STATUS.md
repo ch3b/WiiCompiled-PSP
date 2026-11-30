@@ -778,3 +778,20 @@ GX copy and scanout objects with the sampler enabled so the first
 copies, submissions and vblank returns are persisted if reached.
 Verified the checkpoint strings in the linked PRX. This exact
 diagnostic still needs a physical launch.
+
+### Race vertex color result and depth isolation
+
+At frame 615 the neutral vertex RGB probe changed 55 textured,
+depth-tested modulation draws. The EFB still contained 35 nonblack and
+266 depth sample points, and scanout of that XFB returned success with
+the same logged color and peak metrics as the control. Whitening vertex
+RGB alone does not restore the course.
+
+The next QA-only probe `qa-race-probe-depth-compare` lets color-capable,
+depth-tested fragments through the PSP depth comparator while masking
+depth writes for those draws. Alpha, texture state and geometry are
+unmodified. The probe is intended to isolate depth rejection, and it
+records how many draws were affected. Built with the same split bank
+layout at `build-psp/race-depth-probe`. Its replay waits behind the
+trace-guided residency candidate. The marker is absent from the
+installed hardware build.
