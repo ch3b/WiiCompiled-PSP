@@ -55,18 +55,34 @@ inline float AccumulateProduct(float lhs, float rhs, float sum)
 {
     // Menu transforms have many zero coefficients. For a finite zero
     // product and normal accumulator, the fused result is exactly the
-    // accumulator. Keep the library operation for zeros in the accumulator
-    // (where the sign matters), denormals, NaNs and nonzero products.
+    // accumulator. Equal-sign zero operands also sum to that same zero
+    // in every rounding mode. Preserve the library for mixed zero signs.
     constexpr uint32_t magnitudeMask = 0x7fffffffu;
     constexpr uint32_t infinity = 0x7f800000u;
     constexpr uint32_t minNormal = 0x00800000u;
-    const auto lhsMagnitude = std::bit_cast<uint32_t>(lhs) & magnitudeMask;
-    const auto rhsMagnitude = std::bit_cast<uint32_t>(rhs) & magnitudeMask;
+    const auto lhsBits = std::bit_cast<uint32_t>(lhs);
+    const auto rhsBits = std::bit_cast<uint32_t>(rhs);
+    const auto sumBits = std::bit_cast<uint32_t>(sum);
+    const auto lhsMagnitude = lhsBits & magnitudeMask;
+    const auto rhsMagnitude = rhsBits & magnitudeMask;
+    const auto sumMagnitude = sumBits & magnitudeMask;
     if ((lhsMagnitude == 0 || rhsMagnitude == 0) &&
         (lhsMagnitude | rhsMagnitude) < infinity) {
-        const auto sumMagnitude = std::bit_cast<uint32_t>(sum) & magnitudeMask;
         if (sumMagnitude - minNormal < infinity - minNormal) return sum;
+        if (sumMagnitude == 0 && ((lhsBits ^ rhsBits ^ sumBits) & ~magnitudeMask) == 0 &&
+            ((lhsMagnitude | rhsMagnitude) == 0 || (lhsMagnitude | rhsMagnitude) >= minNormal))
+            return sum;
     }
+#if defined(MKW_PSP_MATRIX_UNIT_PRODUCT)
+    // A normal value times ±1 plus ±0 is the signed product exactly.
+    constexpr uint32_t one = 0x3f800000u;
+    if (sumMagnitude == 0) {
+        if (lhsMagnitude == one && rhsMagnitude - minNormal < infinity - minNormal)
+            return std::bit_cast<float>(rhsBits ^ (lhsBits & ~magnitudeMask));
+        if (rhsMagnitude == one && lhsMagnitude - minNormal < infinity - minNormal)
+            return std::bit_cast<float>(lhsBits ^ (rhsBits & ~magnitudeMask));
+    }
+#endif
     return std::fmaf(lhs, rhs, sum);
 }
 

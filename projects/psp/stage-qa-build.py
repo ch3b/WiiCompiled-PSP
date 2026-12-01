@@ -22,7 +22,7 @@ def stage(template, build, destination, fast_menu, race_hud, menu_single):
 
     destination.mkdir(parents=True)
     for name in assets:
-        (destination / name).symlink_to(template / name)
+        (destination / name).symlink_to((template / name).resolve(strict=True))
     for name in required:
         shutil.copy2(build / name, destination / name)
     shutil.copytree(template / "WiiCompiled", destination / "WiiCompiled", symlinks=True)
@@ -43,7 +43,7 @@ def stage(template, build, destination, fast_menu, race_hud, menu_single):
     if menu_single:
         replacements[Path("files/Scene/UI/MenuSingle.szs")] = menu_single
     if not replacements:
-        target_data.symlink_to(source_data)
+        target_data.symlink_to(source_data.resolve(strict=True))
         return
 
     def overlay_dir(source, target, entries):
@@ -59,7 +59,7 @@ def stage(template, build, destination, fast_menu, race_hud, menu_single):
                 children.setdefault(head, {})[Path(*relative.parts[1:])] = replacement
         for sibling in source.iterdir() if source.is_dir() else ():
             if sibling.name not in children and sibling.name not in direct:
-                (target / sibling.name).symlink_to(sibling)
+                (target / sibling.name).symlink_to(sibling.resolve(strict=True))
         for name, nested in children.items():
             overlay_dir(source / name, target / name, nested)
 

@@ -115,9 +115,13 @@ psp-objcopy @"$output/menu-sections.rsp" --globalize-symbols="$output/globalize.
     --redefine-sym func_80243080=PspOriginalTextureBufferInit \
     "$@" \
     "$layout/game-translation.o" "$output/translation.o"
+set_matrix_unit=
+if [ "${MKW_PSP_MATRIX_UNIT_PRODUCT:-1}" = 1 ]; then
+    set_matrix_unit=-DMKW_PSP_MATRIX_UNIT_PRODUCT
+fi
 psp-g++ -std=c++20 -DMKW_PSP_RUNTIME $set_trace $set_boot_sampler $set_qa_perf $set_layout_profile $boot_bank_targets -Os -ffunction-sections -fdata-sections -I"$sdk_include" \
     -Iruntime/include -c runtime/src/platform/psp/psp_code_banks.cpp -o "$output/banks.o"
-psp-g++ -std=c++20 -DMKW_PSP_RUNTIME -DMKW_PSP_BANKED $set_trace $set_boot_sampler $set_qa_perf -Os -ffunction-sections -fdata-sections \
+psp-g++ -std=c++20 -DMKW_PSP_RUNTIME -DMKW_PSP_BANKED $set_trace $set_boot_sampler $set_qa_perf $set_matrix_unit -Os -ffunction-sections -fdata-sections \
     -Iruntime/include -Iruntime/src -I"$sdk_include" -I. \
     -c runtime/src/platform/psp/psp_game_boot.cpp -o "$output/banked_boot.o"
 psp-objcopy --redefine-syms="$output/menu-stubs.txt" --redefine-sym func_8000B5C8=PspOriginalRipFromDisc \

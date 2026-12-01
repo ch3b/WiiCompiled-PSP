@@ -725,3 +725,193 @@ extern "C" void GX_HLE_FIFO_WriteBurst(const uint8_t* data, uint32_t sizeBytes) 
         HleFifoWriteBurstChunked(data + applied, sizeBytes - applied);
     }
 }
+
+
+// A text writer can submit a whole glyph after GXBegin. Keep the FIFO
+// path for display-list recording and any other vertex layout.
+extern "C" void PspSubmitGlyphQuad(const uint8_t* data, uint32_t sizeBytes) {
+    auto& state = g_hleGxState;
+    const auto& formats = state.vtxAttrFmt[GX_VTXFMT0];
+    const auto& position = formats[GX_VA_POS];
+    const auto& uv = formats[GX_VA_TEX0];
+    if (sizeBytes != 32 || IsDisplayListActive() || !state.inBegin ||
+        state.auroraBeginCalled || state.currentPrim != GX_QUADS ||
+        state.currentVtxFmt != GX_VTXFMT0 || state.vertsRemaining != 4 ||
+        state.fifoByteCount != 0 || state.currentAttr != GX_VA_POS ||
+        state.currentComp != 0 || state.vtxDesc[GX_VA_POS] != GX_DIRECT ||
+        state.vtxDesc[GX_VA_TEX0] != GX_DIRECT ||
+        state.NextEnabledAttr(GX_VA_POS) != GX_VA_TEX0 ||
+        state.NextEnabledAttr(GX_VA_TEX0) != GX_VA_NULL ||
+        position.cnt != GX_POS_XY || position.type != GX_S16 ||
+        uv.cnt != GX_TEX_ST || uv.type != GX_U16) {
+        GX_HLE_FIFO_WriteBurst(data, sizeBytes);
+        return;
+    }
+
+    EnsureAuroraFrameActive();
+    ApplyAuroraVtxStateForRawBegin(GX_VTXFMT0);
+    EnsureDefaultGxAlphaCompare();
+    GXBegin(GX_QUADS, GX_VTXFMT0, 4);
+    GXMarkFrameWork();
+    for (unsigned offset = 0; offset < sizeBytes; offset += 8) {
+        const auto* vertex = data + offset;
+        GXPosition2s16(static_cast<s16>(ReadBE16(vertex)),
+                       static_cast<s16>(ReadBE16(vertex + 2)));
+        GXTexCoord2u16(ReadBE16(vertex + 4), ReadBE16(vertex + 6));
+    }
+
+    state.vertsRemaining = 0;
+    state.inBegin = false;
+    state.ResetVertex();
+    GXEnd();
+}
+
+#if defined(MKW_PSP_QA_PERF)
+#include <cstdio>
+#include <cstring>
+
+extern "C" int g_gxFrameCount;
+extern "C" void GX__Begin_8016f0f0(uint32_t primitive, uint32_t format, uint32_t count);
+
+namespace {
+constexpr unsigned kGlyphBytes = 24;
+constexpr unsigned kMaxRunGlyphs = 16;
+constexpr unsigned kRunSlots = 8;
+
+struct GlyphVertex {
+    int16_t x, y;
+    uint16_t u, v;
+};
+
+struct PreparedGlyphRun {
+    unsigned count;
+    uint8_t source[kGlyphBytes * kMaxRunGlyphs];
+    GlyphVertex vertices[4 * kMaxRunGlyphs];
+};
+
+bool MatchesGlyphState(const uint8_t* glyph, uint32_t style, uint32_t colour,
+                       uint32_t texture)
+{
+    return ReadBE16(glyph + 10) != 8 &&
+           static_cast<int16_t>(ReadBE16(glyph)) >= static_cast<int16_t>(ReadBE16(glyph + 2)) &&
+           ReadBE16(glyph + 8) == style && ReadBE16(glyph + 10) == colour &&
+           ReadBE32(glyph + 12) == texture;
+}
+}
+#endif
+
+extern "C" unsigned PspTryDrawGlyphRun(uint32_t writer, uint32_t drawState, uint32_t index)
+{
+#if defined(MKW_PSP_QA_PERF)
+    static const bool enabled = [] {
+        auto* marker = std::fopen("qa-native-glyph-runs", "rb");
+        if (!marker) return false;
+        std::fclose(marker);
+        return true;
+    }();
+    if (!enabled) return 0;
+
+    static PreparedGlyphRun cache[kRunSlots]{};
+    static unsigned hits = 0, misses = 0, skipped = 0;
+    static int reportFrame = -1;
+    uint32_t manager, section, sectionId;
+    if (!Memory::TryRead32(0x809c1e38u, manager) || !manager ||
+        !Memory::TryRead32(manager, section) || !section ||
+        !Memory::TryRead32(section, sectionId) || sectionId != 0x48) {
+        if (reportFrame >= 0) {
+            std::memset(cache, 0, sizeof(cache));
+            reportFrame = -1;
+        }
+        return 0;
+    }
+
+    if (reportFrame < 0 || g_gxFrameCount - reportFrame >= 30) {
+        char line[160];
+        std::snprintf(line, sizeof(line),
+                      "[psp glyph runs] gx=%d hits=%u misses=%u skipped=%u bytes=%u\n",
+                      g_gxFrameCount, hits, misses, skipped, unsigned(sizeof(cache)));
+        std::fputs(line, stderr);
+        reportFrame = g_gxFrameCount;
+    }
+
+    auto& state = g_hleGxState;
+    const auto& formats = state.vtxAttrFmt[GX_VTXFMT0];
+    if (IsDisplayListActive() || state.inBegin || state.fifoByteCount != 0 ||
+        state.NextEnabledAttr(GX_VA_PNMTXIDX - 1) != GX_VA_POS ||
+        state.vtxDesc[GX_VA_POS] != GX_DIRECT || state.vtxDesc[GX_VA_TEX0] != GX_DIRECT ||
+        state.NextEnabledAttr(GX_VA_POS) != GX_VA_TEX0 ||
+        state.NextEnabledAttr(GX_VA_TEX0) != GX_VA_NULL ||
+        formats[GX_VA_POS].cnt != GX_POS_XY || formats[GX_VA_POS].type != GX_S16 ||
+        formats[GX_VA_TEX0].cnt != GX_TEX_ST || formats[GX_VA_TEX0].type != GX_U16) {
+        return 0;
+    }
+
+    uint32_t count, records, style, colour, texture;
+    if (!Memory::TryRead32(writer + 20, count) || count > 1024 || index >= count ||
+        !Memory::TryRead32(writer + 4, records) || !records ||
+        records > UINT32_MAX - count * kGlyphBytes ||
+        !Memory::TryRead32(drawState + 4, style) || !Memory::TryRead32(drawState + 8, colour) ||
+        !Memory::TryRead32(drawState + 12, texture) || !texture) {
+        return 0;
+    }
+    const unsigned limit = (count - index < kMaxRunGlyphs + 1)
+                               ? count - index : kMaxRunGlyphs + 1;
+    if (limit < 3) return 0;
+    const uint32_t address = records + index * kGlyphBytes;
+    if (!Memory::Contains(address, kGlyphBytes * limit)) return 0;
+    const auto* glyphs = Memory::GetPointer(address, kGlyphBytes * limit);
+    unsigned matching = 0;
+    while (matching < limit &&
+           MatchesGlyphState(glyphs + matching * kGlyphBytes, style, colour, texture)) {
+        ++matching;
+    }
+    // Leave one drawable glyph with the current state for the original loop.
+    if (matching < 3) return 0;
+    const unsigned runCount = matching - 1;
+    auto& run = cache[((address >> 3) ^ (address >> 9)) % kRunSlots];
+    if (run.count == runCount && std::memcmp(run.source, glyphs, runCount * kGlyphBytes) == 0) {
+        ++hits;
+    } else {
+        ++misses;
+        run.count = runCount;
+        std::memcpy(run.source, glyphs, runCount * kGlyphBytes);
+        for (unsigned i = 0; i < runCount; ++i) {
+            const auto* glyph = run.source + i * kGlyphBytes;
+            const auto top = static_cast<int16_t>(ReadBE16(glyph));
+            const auto bottom = static_cast<int16_t>(ReadBE16(glyph + 2));
+            const auto left = static_cast<int16_t>(ReadBE16(glyph + 4));
+            const auto right = static_cast<int16_t>(ReadBE16(glyph + 6));
+            const auto u0 = ReadBE16(glyph + 16), u1 = ReadBE16(glyph + 18);
+            const auto v0 = ReadBE16(glyph + 20), v1 = ReadBE16(glyph + 22);
+            auto* v = run.vertices + i * 4;
+            v[0] = {left, top, u0, v0};
+            v[1] = {right, top, u1, v0};
+            v[2] = {right, bottom, u1, v1};
+            v[3] = {left, bottom, u0, v1};
+        }
+    }
+
+    GX__Begin_8016f0f0(GX_QUADS, GX_VTXFMT0, runCount * 4);
+    EnsureAuroraFrameActive();
+    ApplyAuroraVtxStateForRawBegin(GX_VTXFMT0);
+    EnsureDefaultGxAlphaCompare();
+    GXBegin(GX_QUADS, GX_VTXFMT0, static_cast<u16>(runCount * 4));
+    GXMarkFrameWork();
+    for (unsigned i = 0; i < runCount * 4; ++i) {
+        const auto& vertex = run.vertices[i];
+        GXPosition2s16(vertex.x, vertex.y);
+        GXTexCoord2u16(vertex.u, vertex.v);
+    }
+    g_hleGxState.vertsRemaining = 0;
+    g_hleGxState.inBegin = false;
+    g_hleGxState.ResetVertex();
+    GXEnd();
+    skipped += runCount;
+    return runCount;
+#else
+    (void)writer;
+    (void)drawState;
+    (void)index;
+    return 0;
+#endif
+}
