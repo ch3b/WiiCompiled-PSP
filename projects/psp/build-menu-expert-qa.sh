@@ -24,6 +24,9 @@ fi
 if [ "${MKW_PSP_PURE_GX_SETTERS:-0}" = 1 ]; then
     variant_flags="$variant_flags -DMKW_PSP_PURE_GX_SETTERS"
 fi
+if [ "${MKW_PSP_BIND_PAL_GX_SETTERS:-0}" = 1 ]; then
+    variant_flags="$variant_flags -DMKW_PSP_BIND_PAL_GX_SETTERS"
+fi
 mkdir -p "$out/services"
 for object in "$root/$base"/services/*.o; do
     case "${object##*/}" in psp_framebuffer.o|vi.o|psp_pad.o) continue ;; esac

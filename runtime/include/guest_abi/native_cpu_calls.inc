@@ -50,16 +50,27 @@ extern "C" int32_t OS__RestoreInterrupts_801a65d4(int32_t level);
 // Keyed by the translated region's addresses, so only translated code sees them;
 // runtime calls resolve through the registry.
 #if defined(MKW_TRANSLATED_GUEST_REGION)
+#define MKW_NATIVE_CATALOG_ADDRESS(addr) MKW_GADDR_CT(addr)
+#elif defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_BIND_PAL_GX_SETTERS)
+// The banked PSP PAL build uses shared generated shards without a region flag.
+// Enable only the audited state setters and preserve the rest of dispatch.
+#define MKW_NATIVE_CATALOG_ADDRESS(addr) 0x##addr##u
+#endif
 
+#if defined(MKW_NATIVE_CATALOG_ADDRESS)
 #define MKW_TYPED_NATIVE(addr, fn, pure, ...) \
-template <> struct KnownTypedNativeCpuCall<MKW_GADDR_CT(addr)> { \
+template <> struct KnownTypedNativeCpuCall<MKW_NATIVE_CATALOG_ADDRESS(addr)> { \
     static constexpr bool kAvailable = true; \
     static constexpr bool kPure = pure; \
     static void Invoke(CpuContext* cpu) { (void)cpu; fn(__VA_ARGS__); } \
 }
 
+#if defined(MKW_TRANSLATED_GUEST_REGION)
 #define MKW_KNOWN_TYPED_NATIVE(addr, fn, ...) MKW_TYPED_NATIVE(addr, fn, false, __VA_ARGS__)
-#if defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_PURE_GX_SETTERS)
+#else
+#define MKW_KNOWN_TYPED_NATIVE(addr, fn, ...)
+#endif
+#if defined(MKW_PSP_RUNTIME) && (defined(MKW_PSP_PURE_GX_SETTERS) || defined(MKW_PSP_BIND_PAL_GX_SETTERS))
 #define MKW_GX_STATE_SETTER(addr, fn, ...) MKW_TYPED_NATIVE(addr, fn, true, __VA_ARGS__)
 #else
 #define MKW_GX_STATE_SETTER(addr, fn, ...) MKW_TYPED_NATIVE(addr, fn, false, __VA_ARGS__)
@@ -102,7 +113,10 @@ MKW_GX_STATE_SETTER(80173214, GX__SetCurrentMtx_80173214, cpu->gpr[3]);
 #undef MKW_KNOWN_TYPED_NATIVE
 #undef MKW_GX_STATE_SETTER
 #undef MKW_TYPED_NATIVE
+#undef MKW_NATIVE_CATALOG_ADDRESS
+#endif
 
+#if defined(MKW_TRANSLATED_GUEST_REGION)
 // Natives that neither touch CpuContext nor re-enter guest code: no register guard or context scope.
 #define MKW_KNOWN_PURE_TYPED_NATIVE_R3(addr, fn, ...) \
 template <> struct KnownTypedNativeCpuCall<MKW_GADDR_CT(addr)> { \

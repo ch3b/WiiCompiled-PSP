@@ -40,6 +40,7 @@ fi
 variant_flags=
 if [ "${MKW_PSP_SINGLE_GUEST_THREAD:-0}" = 1 ]; then variant_flags=-DMKW_PSP_SINGLE_GUEST_THREAD; fi
 if [ "${MKW_PSP_COUNT_DISPATCH:-0}" = 1 ]; then variant_flags="$variant_flags -DMKW_PSP_COUNT_DISPATCH"; fi
+if [ "${MKW_PSP_BIND_PAL_GX_SETTERS:-0}" = 1 ]; then variant_flags="$variant_flags -DMKW_PSP_BIND_PAL_GX_SETTERS"; fi
 if [ "${MKW_PSP_QA_BANK_CANARY:-0}" = 1 ]; then variant_flags="$variant_flags -DMKW_PSP_QA_BANK_CANARY"; fi
 set_qa_perf=
 if [ "${MKW_PSP_QA_PERF:-0}" = 1 ]; then

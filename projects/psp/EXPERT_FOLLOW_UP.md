@@ -35,13 +35,15 @@ The scanout path uses the same nearest-neighbour mapping and original source pix
 | Skip class-only model pass on that control | 11.990 | 11.735 | 83.40 | 15 skips per steady interval, complete menu visible |
 | Also bypass class layout | 29.960 | — | 33.38 | Missing-art diagnostic, sampled through the first navigation input |
 
-The runtime sequence was control, CPU slot, four slots, 333 MHz, four slots, CPU slot, control. The 333 MHz navigation run showed more interval variation than idle, so the separate model pair uses its own clock-matched control. Inspection of captures verified the visible highlight and description changes during the four-slot run. The model pair's settled 50cc captures show the same artwork. The layout bypass leaves a blank screen, but retains guest update and presentation. It averaged **22.3 ms of guest busy time**, including **8.3 ms of section update** and **3.6 ms of scanout**. The following phase can spend about **44 ms on keeping the menu visible**, after the measured non-layout work, if presentation is to meet 15 FPS. At the current model-skip timing the full menu needs about **14 ms less guest busy time**, plus headroom to catch vblank consistently.
+The runtime sequence was control, CPU slot, four slots, 333 MHz, four slots, CPU slot, control. The 333 MHz navigation run showed more interval variation than idle, so the separate model pair uses its own clock-matched control. Inspection of captures verified the visible highlight and description changes during the four-slot run. The model pair's settled 50cc captures show the same artwork. The layout bypass leaves a blank screen and retains guest update and presentation. The separate 222 MHz layout-only bypass reached 6.662 FPS with 72.86 ms/frame still in scene work. It averaged **22.3 ms of guest busy time**, including **8.3 ms of section update** and **3.6 ms of scanout**. The following phase can spend about **44 ms on keeping the menu visible**, after the measured non-layout work, if presentation is to meet 15 FPS. At the current model-skip timing the full menu needs about **14 ms less guest busy time**, plus headroom to catch vblank consistently.
 
 ## Runtime experiment
 
 The QA link wrapper intercepts external Allegrex toolchain calls to `__emutls_get_address` in both banked and resident code. A runtime marker selects which four guest-scheduler slots use a cached pointer to their existing TLS storage. Fiber context switches continue using that same storage. Mask 1 selects the CPU-context pointer, mask 2 selects the translated execution address and mask 4 selects the two guest floating-point mode fields. The four-field mask is 7. The same executable supplies the off, mask 1, mask 7 and mask 7 at 333 MHz runs.
 
 The initial control recorded roughly **18,100 wrapped lookups per idle frame**. About **3,740** were for the CPU-context pointer, **5,840** for the translated execution address and **6,890** for the two floating-point fields. The mask-7 candidate avoided approximately **16,100 lookups per idle frame** after warming. The initial matched run reduced inclusive scene time from **219.6 to 112.8 ms/frame**, section update from **22.7 to 12.6 ms/frame**, and kept native submission near **26 ms/frame** and **122 draws/frame**. This directly tests the expert's runtime diagnosis. The older PC-sampler share can remain a qualitative lead.
+
+The standalone loop measured **86.404 ms for 10,000 real lookups**, or **8.64 µs per lookup** in this PPSSPP run at 222 MHz. The linked `pthread_getspecific` counter matched the wrapped TLS counter in the settled windows. That puts the cost of the removed lookups in the same range as the full-frame A/B saving. The same windows recorded about **12,900 external soft-double arithmetic calls**, **15,750 single-to-double conversions**, and **13,000 double-to-single conversions per frame**. Those counts justify using real traces to pick narrower float improvements. They are below the report's threshold of 50,000 arithmetic calls per frame for prioritizing a wholesale FPR representation change. Hardware costs can differ.
 
 The wrapper includes a branch, descriptor tests and dynamic counters. Compare its variants using the wrapper-off-marker control from the same binary. Use the rebuild with actual globals to estimate the gain in a package without the wrapper. The four verified fields are behind `MKW_PSP_SINGLE_GUEST_THREAD`, with both generated and resident units compiled consistently. The scheduler and callbacks that execute translated guest code run on the same PSP thread. Diagnostics that sample that thread capture its state addresses from the owner. Other runtime TLS stays thread-local.
 
@@ -66,7 +68,7 @@ The GE-copy test only handles exact native source dimensions and alignment. Sele
 
 ## Full rebuild with scheduler-owned storage
 
-The separately rebuilt 333 MHz candidate, with the scoped GX setter optimization, compact atlas validation, batching, asynchronous flips and model skip, reached **15.146 and 15.085 FPS idle** and **14.838 and 14.832 FPS in navigation**. Its matching control in the same EBOOT used whole encoded snapshots at the default 192 KiB cap. That left one recurring font decode per frame and measured **13.893 and 13.923 FPS idle**, **13.677 and 13.670 FPS in navigation**. The order was whole-snapshot control, compact candidate, compact candidate, whole-snapshot control.
+The separately rebuilt 333 MHz candidate, with scheduler-owned globals, compact atlas validation, batching, asynchronous flips and model skip, reached **15.146 and 15.085 FPS idle** and **14.838 and 14.832 FPS in navigation**. Its matching control in the same EBOOT used whole encoded snapshots at the default 192 KiB cap. That left one recurring font decode per frame and measured **13.893 and 13.923 FPS idle**, **13.677 and 13.670 FPS in navigation**. The order was whole-snapshot control, compact candidate, compact candidate, whole-snapshot control.
 
 Four navigation windows each loaded 13 banks, with approximately 43 ms spent loading across each 15-frame window. That costs about 0.89 ms per presented frame in the complete navigation workload. The 14.83 FPS aggregate includes these stalls. The 15-frame median was 15.03 FPS in the first run, which describes settled portions and cannot replace the full navigation result. The captured navigation and Back output remain visible.
 
@@ -74,15 +76,41 @@ Four navigation windows each loaded 13 banks, with approximately 43 ms spent loa
 |---|---:|---:|---:|
 | TLS storage | 2.854 | 2.837 | 345.21 |
 | Four scheduler-owned globals | 6.660 | 6.600 | 138.71 |
-| Globals and audited GX setters | 6.661 | 6.601 | 138.76 |
+| Globals and the original setter flag | 6.661 | 6.601 | 138.76 |
 
-These builds use their own fresh control. The linked ELF contains emulated TLS descriptors for the four fields in the control and ordinary symbols in the globals build. The setter classifier has negligible separate impact in this comparison. It remains an opt-in build setting. The final package's linked translated image contains no inherited `ScenePhaseTimer`, `RecordScenePhase`, or per-glyph scene-timer symbols.
+These builds use their own fresh control. The linked ELF contains emulated TLS descriptors for the four fields in the control and ordinary symbols in the globals build. The dispatch probe recorded about 4,467 direct helper calls, 1,430 indirect calls and 50 indirect jumps per idle frame. The compile-time native subset was zero. The shared PAL shards omit `MKW_TRANSLATED_GUEST_REGION`, so the original setter flag never selected its typed native path. The identical result measured that inactive flag. The separate `fastcall-gx` build explicitly binds the audited PAL setters and keeps the rest of the dispatch catalogue behind the original region guard. The final package's linked translated image contains no inherited `ScenePhaseTimer`, `RecordScenePhase`, or per-glyph scene-timer symbols.
+
+## Compiler and ABI experiments
+
+| Build, 222 MHz, presentations 105–150 | FPS | Guest busy ms | Bank-loading ms |
+|---|---:|---:|---:|
+| Fresh compatibility control with globals | 6.661 | 138.67 | 0.00 |
+| Fast single widening | 6.660 | 138.48 | 0.00 |
+| Grouped guest memory reads | 5.438 | 175.81 | 35.61 |
+| Native quad for fallback glyphs | 6.664 | 137.60 | 0.00 |
+| Five text routines at `-O2` | 6.663 | 138.57 | 0.00 |
+| All four together | 5.437 | 172.39 | 34.53 |
+| Audited PAL GX setters, ABI-matched rebuild | 6.661 | 135.34 | 0.00 |
+
+The combined regression follows the grouped-read variant. It increased the translated instruction payload from **29,872,928 to 31,875,024 bytes**, with **197 banks instead of 189**, and introduced bank loads in a previously load-free idle window. The small native-quad saving is visible in busy time. It never moved this blocking-vblank control to a faster frame cadence. The final 15 FPS package leaves all four earlier experiments out. The separate PAL setter experiment saved about **3.33 ms of busy time**. The linked translated object directly references the audited setters, and the visible menu reached the first navigation input. The package stayed in the same blocking-vblank cadence, so the setter flag remains separate from the final full-route package.
+
+## Independent display controls
+
+| Same control package, 105–150 | FPS | Guest busy ms | Vblank wait ms | GPU wait ms |
+|---|---:|---:|---:|---:|
+| Blocking scanout and original clock | 3.479 | 281.70 | 4.90 | 2.35 |
+| Asynchronous scanout only | 3.534 | 281.97 | 0.00 | 2.33 |
+| 333 MHz only | 5.012 | 185.09 | 13.41 | 1.54 |
+| GU batching only | 3.525 | 279.15 | 3.65 | 0.30 |
+| Exact-size GE copy probe | 3.467 | 282.07 | See CSV | See CSV |
+
+The 333 MHz test saved about 97 ms of measured work. Vblank consumed more of the shorter frame, which explains why the 1.44× wall-rate gain is smaller than the busy-time gain. The non-blocking change removes waiting without materially changing preparation time. The largest gain from batching in the final menu comes after decoded texture reuse reduces forced list flushes.
 
 ## Remaining frame budget
 
 In the first final navigation run, guest interval averaged 65.71 ms and guest busy time averaged 64.77 ms. The inclusive scene time was 45.66 ms. Section update was 7.85 ms and native scanout was 3.27 ms. The separate GPU-wait counter read 0.025 ms, bank loading averaged 0.048 ms and the decoder recorded zero calls in the same window. These counters overlap. The largest remaining measured category is scene preparation, and the 15 FPS result leaves less than 2 ms of guest busy-time headroom.
 
-After Back, Select Licence in the original model control was 3.161 FPS over presentations 375–405, with 178.60 ms in scene, 40.28 ms in display copy and 37.43 ms in scanout. In the final Select Class package, the same Licence window was 7.724 FPS, with 65.28 ms in scene, 26.59 ms in display copy and 25.12 ms in scanout. The native scanout fast path originally admits sections `0x3f` and `0x48`. Back selects `0x41`, which pays the Wii-format round trip. A separate QA candidate tests admitting `0x41` with the original field, gamma and filter guards.
+After Back, Select Licence in the original model control was 3.161 FPS over presentations 375–405, with 178.60 ms in scene, 40.28 ms in display copy and 37.43 ms in scanout. In the final Select Class package, the same Licence window was 7.724 FPS, with 65.28 ms in scene, 26.59 ms in display copy and 25.12 ms in scanout. The native scanout fast path originally admits sections `0x3f` and `0x48`. Back selects `0x41`, which pays the Wii-format round trip. A matched QA candidate admitting `0x41` under the original field, gamma and filter guards raised Select Licence from **7.720 to 12.215 FPS**. Display copy and scanout fell from **26.64 and 25.18 ms** to **0.02 and 3.26 ms**. Both captures show the same licence selection and artwork. It remains a separate package under `build-psp/menu-expert-licence/native-licence`.
 
 ## Display and renderer experiments
 
@@ -94,7 +122,7 @@ After Back, Select Licence in the original model control was 3.161 FPS over pres
 
 ## Visual and route checks
 
-The repeated final runs show 50cc, 100cc, 150cc, 100cc and 50cc, including the moving highlight and changed description. Back returns to Select Licence. A separate matched route without the class-model skip reached character, vehicle, drift and cup selection. The model-skip route and the final resident-function package also reached those pages. The vehicle checkerboard placeholders are visible in the control and candidate. Cup selection shows Mushroom Cup and its course list. The route stops at cup selection. Held-repeat, settled class re-entry and driving are outside this verified route.
+The final benchmark holds active layer `0x6a` in section `0x48`. The repeated final runs show 50cc, 100cc, 150cc, 100cc and 50cc, including the moving highlight and changed description. Back returns to Select Licence. A separate matched route without the class-model skip reached character, vehicle, drift and cup selection. The model-skip route and the final resident-function package also reached those pages. The vehicle checkerboard placeholders are visible in the control and candidate. Cup selection shows Mushroom Cup and its course list. The route stops at cup selection. Held-repeat, settled class re-entry and driving are outside this verified route.
 
 Local evidence includes `build-psp/menu-expert-next/focus-resident-{120,180,225,270,315,405}.png` and `focus-route-{405,510,600,750}.png`. The model-skip control captures are `map-route-control-{405,510,600,750}.png` in the same directory. Checkpoints give comparable selections and approximate animation phases.
 
@@ -107,6 +135,12 @@ For the PSP-2000, the opt-in `qa-bank-pre-read-cache` marker writes back and inv
 The fixed arena proposal depends on the bank layout. The existing constructor uses equal-size, 64-byte-aligned slots sized to the largest bank. The menu run's 229,376-byte slots require 5.25 MiB for 24 slots. The local 144 KiB race build has 147,456-byte slots and needs 3.375 MiB for 24 slots. A 3–4 MiB arena is feasible with the latter layout if the real hardware has that contiguous space at handoff. A smaller arena on the former layout would require different slot sizing or fewer live banks. Measure the actual simultaneous leases before choosing the slot count. The archived frame-615 trace contains 12,558 transitions across 98 banks. Its matched bank image gave simulated LRU/optimal miss counts of 732/402 at 16 slots, 376/186 at 24, and 158/118 at 32. This model counts executable residency. It cannot reproduce active call leases, allocator fragmentation or hardware storage latency. The local porting log also records course geometry becoming visible after the clear-mask fix and subsequent texture and text corruption on the flyover. That history narrows the older dark-course hypothesis without making it a verified driving result. [Independent porting history](PORTING_STATUS.md)
 
 The packer already contains the reused MIPS LO16 relocation fix from `19008e3` and a regression test. Continue separating hardware exception capture, startup tracing, race bank allocation and race TEV diagnostics from menu acceptance.
+
+## Scope of the next review
+
+The measured fixes cover the scheduler-owned state, model pass, atlas validation, GU batching, display pacing, scanout and focused residency. Full pane command retention, a PSP backbuffer renderer, a wider FPR representation change and a race cache arena remain architecture options. The scene budget and bank/texture measurements above give the reviewer starting points. Physical PSP startup remains the limiting dependency for hardware acceptance.
+
+The host IA4 snapshot and decoder test, matrix and FMULS checks, and Python bank relocation tests passed. The PSP toolchain compiled the main runtime, selected comparison builds and the optional hardware diagnostic source. [Raw per-window benchmark data](menu-expert-benchmarks.csv)
 
 ## Reproduction
 
@@ -122,7 +156,7 @@ sh projects/psp/replay-menu-expert.sh build-psp/menu-expert-logs \
 python3 projects/psp/export-menu-expert-benchmarks.py build-psp/menu-expert-logs/*.log
 ```
 
-Separate QA link modes are `timing`, `model`, `double` and `modeltls`. Use a distinct `MKW_PSP_MENU_EXPERT_DIR` for each. For ABI-matched fresh builds, run `projects/psp/build-menu-expert-full.sh` with `control`, `globals`, `pure`, `counts` or `compat`. Use the existing generated input and appropriate locally staged service objects. Bank layouts changed across the full-rebuild variants, so keep each package's EBOOT, map and banks together. Local worktree experiments use the pre-existing boot and race source edits alongside these patches. The menu benchmarks should be interpreted within their matched pairs.
+Separate QA link modes are `timing`, `model`, `double` and `modeltls`. Use a distinct `MKW_PSP_MENU_EXPERT_DIR` for each. For ABI-matched fresh builds, run `projects/psp/build-menu-expert-full.sh` with `control`, `globals`, `pure`, `counts`, `compat`, `widen`, `ranges`, `glyph-quad`, `text-o2` or `fastcall-gx`. Use the existing generated input and appropriate locally staged service objects. Bank layouts changed across the full-rebuild variants, so keep each package's EBOOT, map and banks together. Local worktree experiments use the pre-existing boot and race source edits alongside these patches. The menu benchmarks should be interpreted within their matched pairs.
 
 
 ## Runnable full-render package

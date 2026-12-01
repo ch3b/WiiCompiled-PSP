@@ -128,6 +128,7 @@ printf '%s\n' "$@" | xargs -P 6 -I '{}' sh -c '
     if [ "${MKW_PSP_SINGLE_GUEST_THREAD:-0}" = 1 ]; then variant_flags=-DMKW_PSP_SINGLE_GUEST_THREAD; fi
     if [ "${MKW_PSP_COUNT_DISPATCH:-0}" = 1 ]; then variant_flags="$variant_flags -DMKW_PSP_COUNT_DISPATCH"; fi
     if [ "${MKW_PSP_PURE_GX_SETTERS:-0}" = 1 ]; then variant_flags="$variant_flags -DMKW_PSP_PURE_GX_SETTERS"; fi
+    if [ "${MKW_PSP_BIND_PAL_GX_SETTERS:-0}" = 1 ]; then variant_flags="$variant_flags -DMKW_PSP_BIND_PAL_GX_SETTERS"; fi
     psp-g++ -std=c++20 $variant_flags -DMKW_PSP_RUNTIME $MKW_PSP_TRANSLATED_TRACE_FLAG $widen_flag $range_flag "-$MKW_PSP_OPT" -fno-jump-tables \
         -ffunction-sections -fdata-sections -I"$(psp-config --pspsdk-path)/include" -Iruntime/include -Igenerated -I. -I"${1%/*}" \
         -c "$source" -o "$object.tmp" 2>"$object.log"

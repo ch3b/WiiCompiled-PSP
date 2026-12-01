@@ -20,6 +20,7 @@ if [ "${MKW_PSP_QA_PERF:-0}" = 1 ]; then set_qa_perf=-DMKW_PSP_QA_PERF; fi
 variant_flags=
 if [ "${MKW_PSP_SINGLE_GUEST_THREAD:-0}" = 1 ]; then variant_flags=-DMKW_PSP_SINGLE_GUEST_THREAD; fi
 if [ "${MKW_PSP_COUNT_DISPATCH:-0}" = 1 ]; then variant_flags="$variant_flags -DMKW_PSP_COUNT_DISPATCH"; fi
+if [ "${MKW_PSP_BIND_PAL_GX_SETTERS:-0}" = 1 ]; then variant_flags="$variant_flags -DMKW_PSP_BIND_PAL_GX_SETTERS"; fi
 set -- runtime/src/platform/psp/psp_game_boot.cpp runtime/src/platform/psp/psp_runtime_diagnostics.cpp runtime/src/product/base_product.cpp \
     runtime/src/abi_bridge.cpp runtime/src/ppc_helpers.cpp runtime/src/ppc_quantized.cpp \
     runtime/src/fpu_helpers.cpp runtime/src/memory.cpp runtime/src/platform/psp/psp_guest_memory.cpp \
