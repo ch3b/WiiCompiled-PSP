@@ -32,6 +32,44 @@ struct NativeMenuFrame {
 NativeMenuFrame pendingMenuFrame{};
 
 #if defined(MKW_PSP_QA_PERF)
+bool TryMappedMenuScanout(const NativeMenuFrame& native, uint32_t* target)
+{
+    static const bool enabled = [] {
+        auto* marker = std::fopen("qa-menu-scanout-map", "rb");
+        if (!marker) return false;
+        std::fclose(marker);
+        return true;
+    }();
+    if (!enabled) return false;
+
+    struct Map {
+        unsigned width = 0, height = 0;
+        std::array<uint16_t, kWidth> columns{};
+        std::array<uint16_t, kHeight> rows{};
+    };
+    static Map map;
+    if (map.width != native.width || map.height != native.height) {
+        for (unsigned x = 0; x < kWidth; ++x)
+            map.columns[x] = x * native.width / kWidth;
+        for (unsigned y = 0; y < kHeight; ++y)
+            map.rows[y] = y * native.height / kHeight;
+        map.width = native.width;
+        map.height = native.height;
+    }
+    for (unsigned y = 0; y < kHeight; ++y) {
+        const auto* row = native.pixels + map.rows[y] * kStride;
+        auto* output = target + y * kStride;
+        if (native.width == kWidth) {
+            std::memcpy(output, row, kWidth * sizeof(*output));
+        } else {
+#pragma GCC unroll 8
+            for (unsigned x = 0; x < kWidth; ++x)
+                output[x] = row[map.columns[x]];
+        }
+    }
+    return true;
+}
+
 bool TryGeMenuScanout(const NativeMenuFrame& native, uint32_t* target)
 {
     static const bool enabled = [] {
@@ -162,11 +200,12 @@ void PspPresentXfb(uint32_t address, uint32_t width, uint32_t height)
     const unsigned pitch = ((width + 15) & ~15u) * 2;
     {
         PSP_TIME_SCOPE(scanout);
-        bool copiedOnGe = false;
+        bool copiedNative = false;
 #if defined(MKW_PSP_QA_PERF)
-        if (nativeMenu) copiedOnGe = TryGeMenuScanout(native, target);
+        if (nativeMenu) copiedNative = TryGeMenuScanout(native, target) ||
+            TryMappedMenuScanout(native, target);
 #endif
-        if (nativeMenu && !copiedOnGe) {
+        if (nativeMenu && !copiedNative) {
             std::array<unsigned, kWidth> columns;
             for (unsigned x = 0; x < kWidth; ++x) columns[x] = x * native.width / kWidth;
             for (unsigned y = 0; y < kHeight; ++y) {

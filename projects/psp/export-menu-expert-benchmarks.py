@@ -12,8 +12,8 @@ RUNTIME = "[psp menu runtime]"
 DISPATCH = "[psp menu dispatch]"
 PRINTF = re.compile(r"^\s*(\d+):(\d{2}):(\d{3}).*?stderr: (.*)$")
 FIELDS = (
-    "scene_draw", "section_update", "native_draw", "gpu", "vblank_wait",
-    "vi_sleep", "ge_scanout", "model_pass", "model_draws", "model_skips", "guest_interval", "guest_busy",
+    "scene_draw", "section_update", "native_draw", "gpu", "decode", "cache", "copy", "scanout", "vblank_wait",
+    "vi_sleep", "ge_scanout", "atlas_check", "atlas_hits", "atlas_bytes", "raster_reuse", "model_pass", "model_draws", "model_skips", "guest_interval", "guest_busy",
     "code_bank", "slots", "emutls", "fast", "cpu", "execution", "ni",
     "threshold", "double", "widen", "narrow", "pthread_get", "direct", "indirect_call",
     "indirect_jump", "direct_native",
@@ -62,7 +62,14 @@ def samples(log):
         previous = display.get(shown - 15)
         if shown <= 105 or not previous:
             continue
-        phase = "idle" if shown <= 150 else "navigation" if shown <= 345 else "back"
+        if shown <= 150:
+            phase = "idle"
+        elif shown <= 345:
+            phase = "navigation"
+        elif "route" in log.stem.split("-"):
+            phase = "route"
+        else:
+            phase = "back-transition" if shown <= 375 else "licence"
         yield {
             "run": log.stem, "phase": phase, "start_shown": shown - 15,
             "end_shown": shown, "wall_ms": stamp - previous[0],

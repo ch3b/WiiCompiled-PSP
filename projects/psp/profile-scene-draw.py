@@ -105,6 +105,23 @@ def instrument(source, scope="scene", include_logger=True, timer="ScenePhaseTime
     return before + logger + start + body + after
 
 
+def optimize_text_writer(source):
+    targets = ("805CEE08", "805CF2BC", "805CF598", "805CF680", "805CF7E4")
+    for address in targets:
+        marker = f'#line 1 "func_{address}.cpp"\n'
+        if marker not in source:
+            continue
+        before, tail = source.split(marker)
+        stop = tail.index("\n#line ")
+        function, after = tail[:stop], tail[stop:]
+        declaration = f'extern "C" void func_{address}('
+        if function.count(declaration) != 1:
+            raise ValueError(f"expected one text routine at {address}")
+        function = function.replace(declaration, declaration.replace("void", '__attribute__((optimize("O2"))) void'))
+        source = before + marker + function + after
+    return source
+
+
 def profile_model_pass(source):
     marker = '#line 1 "func_8059F508.cpp"\n'
     before, tail = source.split(marker)
@@ -379,6 +396,8 @@ if __name__ == "__main__":
             "8017310C": ("LoadPosMtxImm", 2),
             "80173214": ("SetCurrentMtx", 1),
         }))
+    elif scope == "text-o2":
+        output.write_text(optimize_text_writer(content))
     elif scope == "model-pass":
         output.write_text(profile_model_pass(content))
     elif scope == "glyph-runs":

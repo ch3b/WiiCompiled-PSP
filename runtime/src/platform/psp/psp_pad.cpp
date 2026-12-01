@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 #if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_AUTOCONFIRM)
 #include "memory.h"
 #include <cstdio>
@@ -42,6 +43,12 @@ u16 ReadGrandPrixButtonsForQa()
         std::fclose(file);
         return true;
     }();
+    static const bool continueAfterClass = [] {
+        auto* file = std::fopen("qa-continue-after-class", "rb");
+        if (!file) return false;
+        std::fclose(file);
+        return true;
+    }();
     if (!navigate && g_gxFrameCount % 8 >= 2) return 0;
 #else
     if (g_gxFrameCount % 8 >= 2) return 0;
@@ -75,9 +82,16 @@ u16 ReadGrandPrixButtonsForQa()
                 {96, PAD_BUTTON_DOWN}, {144, PAD_BUTTON_DOWN},
                 {192, PAD_BUTTON_UP}, {240, PAD_BUTTON_UP},
                 {288, PAD_BUTTON_B},
+            }, route[] = {
+                {96, PAD_BUTTON_DOWN}, {144, PAD_BUTTON_DOWN},
+                {192, PAD_BUTTON_UP}, {240, PAD_BUTTON_UP},
+                {288, PAD_BUTTON_A}, {384, PAD_BUTTON_A},
+                {480, PAD_BUTTON_A}, {576, PAD_BUTTON_A},
             };
-            if (nextStep < sizeof(steps) / sizeof(steps[0])) {
-                const auto& step = steps[nextStep];
+            const auto* replay = continueAfterClass ? route : steps;
+            const size_t replaySize = continueAfterClass ? std::size(route) : std::size(steps);
+            if (nextStep < replaySize) {
+                const auto& step = replay[nextStep];
                 if (elapsed >= step.frame && elapsed < step.frame + 2) {
                     static int lastReportedFrame = -1;
                     if (lastReportedFrame != step.frame) {

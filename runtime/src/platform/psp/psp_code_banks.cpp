@@ -168,6 +168,18 @@ void ProfileRaceBankMiss(size_t bank, uint32_t entry, size_t bytes, bool evicted
 #if defined(MKW_PSP_RUNTIME) && (defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_PERF))
 void ProfileMenuMiss(uint32_t entry)
 {
+    static const bool traceClassNavigation = [] {
+        auto* file = std::fopen("qa-profile-class-bank-misses", "rb");
+        if (!file) return false;
+        std::fclose(file);
+        return true;
+    }();
+    if (traceClassNavigation && g_gxFrameCount >= 230 && g_gxFrameCount <= 440) {
+        char line[112];
+        std::snprintf(line, sizeof(line), "[psp class bank miss] gx=%d linked=%08lx\n",
+                      g_gxFrameCount, static_cast<unsigned long>(entry));
+        std::fputs(line, stderr);
+    }
     static const bool enabled = [] {
         auto* file = std::fopen("qa-profile-menu", "rb");
         if (file) std::fclose(file);

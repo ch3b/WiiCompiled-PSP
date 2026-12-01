@@ -16,6 +16,7 @@
 
 #if defined(MKW_PSP_QA_PERF)
 #include "memory.h"
+#include "psp_menu_atlas_samples.h"
 #include <cstdio>
 extern "C" int g_gxFrameCount;
 #endif
@@ -52,6 +53,11 @@ struct DecodedTexture {
     unsigned width = 0, height = 0, stride = 0, rows = 0, sampleStep = 1;
     uint64_t lastUse = 0;
     bool valid = false;
+#if defined(MKW_PSP_QA_PERF)
+    std::vector<uint8_t> encoded;
+    bool mayRevalidate = false;
+    bool compactSnapshot = false;
+#endif
 };
 
 static_assert(sizeof(Texture) <= sizeof(GXTexObj));
@@ -88,6 +94,96 @@ size_t DecodedTextureBudget()
     return kDecodedTextureBudget;
 }
 
+#if defined(MKW_PSP_QA_PERF)
+size_t EncodedSnapshotBudget()
+{
+    static const size_t budget = [] {
+        unsigned kib = 192;
+        if (auto* marker = std::fopen("qa-menu-atlas-raw-budget", "rb")) {
+            if (std::fscanf(marker, "%u", &kib) != 1) kib = 192;
+            std::fclose(marker);
+        }
+        return std::clamp(kib, 192u, 768u) * size_t{1024};
+    }();
+    return budget;
+}
+size_t encodedSnapshotBytes = 0;
+
+bool ValidateMenuAtlas()
+{
+    static const bool enabled = [] {
+        auto* marker = std::fopen("qa-validate-menu-atlas", "rb");
+        if (!marker) return false;
+        std::fclose(marker);
+        return true;
+    }();
+    return enabled && DecodedTextureBudget() > kDecodedTextureBudget;
+}
+
+void ClearEncodedSnapshot(DecodedTexture& entry)
+{
+    encodedSnapshotBytes -= entry.encoded.capacity();
+    std::vector<uint8_t>().swap(entry.encoded);
+    entry.mayRevalidate = false;
+    entry.compactSnapshot = false;
+    PspMenuTiming::encodedAtlasBytes = encodedSnapshotBytes;
+}
+
+void SaveEncodedSnapshot(DecodedTexture& entry, const uint8_t* source, size_t bytes,
+                         const Palette& palette)
+{
+    if (!ValidateMenuAtlas()) return;
+    static const bool compact = [] {
+        auto* marker = std::fopen("qa-compact-menu-atlas", "rb");
+        if (!marker) return false;
+        std::fclose(marker);
+        return true;
+    }();
+    const auto& key = entry.key;
+    const size_t sampled = compact && key.format == GX_TF_IA4
+        ? PspGx::Ia4SampleSnapshotSize(key.width, key.height, entry.sampleStep) : 0;
+    const size_t paletteBytes = palette.count * 2u;
+    const size_t total = sampled ? sampled : bytes + paletteBytes;
+    const auto budget = EncodedSnapshotBudget();
+    if (total > budget - encodedSnapshotBytes) return;
+    try {
+        entry.encoded.resize(total);
+    } catch (const std::bad_alloc&) {
+        return;
+    }
+    encodedSnapshotBytes += entry.encoded.capacity();
+    if (encodedSnapshotBytes > budget) {
+        ClearEncodedSnapshot(entry);
+        return;
+    }
+    entry.compactSnapshot = sampled != 0;
+    if (entry.compactSnapshot) {
+        PspGx::CaptureIa4Samples(source, entry.encoded);
+    } else {
+        std::memcpy(entry.encoded.data(), source, bytes);
+        if (paletteBytes) std::memcpy(entry.encoded.data() + bytes, palette.source, paletteBytes);
+    }
+    PspMenuTiming::encodedAtlasBytes = encodedSnapshotBytes;
+}
+
+bool RevalidateEncodedSnapshot(DecodedTexture& entry, const uint8_t* source, size_t bytes,
+                               const Palette& palette)
+{
+    if (!entry.mayRevalidate || !ValidateMenuAtlas()) return false;
+    PSP_FINE_TIME_SCOPE(textureValidation);
+    const size_t paletteBytes = palette.count * 2u;
+    entry.mayRevalidate = false;
+    if (entry.compactSnapshot) {
+        entry.valid = PspGx::MatchIa4Samples(source, entry.encoded);
+    } else {
+        entry.valid = entry.encoded.size() == bytes + paletteBytes &&
+            std::memcmp(entry.encoded.data(), source, bytes) == 0 &&
+            (!paletteBytes || std::memcmp(entry.encoded.data() + bytes, palette.source, paletteBytes) == 0);
+    }
+    if (entry.valid) ++PspMenuTiming::textureRevalidated;
+    return entry.valid;
+}
+#endif
 
 size_t decodedTextureBytes = 0;
 uint64_t decodedTextureClock = 0;
@@ -124,13 +220,21 @@ void InvalidateDecodedTextures(const uint8_t* start, uint32_t size)
 {
     if (!start || !size) return;
     for (auto& entry : decodedTextures) {
+#if defined(MKW_PSP_QA_PERF)
+        if (!entry.valid && !entry.mayRevalidate) continue;
+#else
         if (!entry.valid) continue;
+#endif
         const size_t textureBytes = PspGx::TextureBytes(entry.key.format,
                                                         entry.key.width, entry.key.height);
         const size_t paletteBytes = entry.key.paletteCount * 2u;
         if (RangesOverlap(start, size, entry.key.source, textureBytes) ||
-            RangesOverlap(start, size, entry.key.paletteSource, paletteBytes))
+            RangesOverlap(start, size, entry.key.paletteSource, paletteBytes)) {
+#if defined(MKW_PSP_QA_PERF)
+            entry.mayRevalidate = false;
+#endif
             entry.valid = false;
+        }
     }
 }
 
@@ -139,6 +243,9 @@ void ClearDecodedTexture(DecodedTexture& entry)
     decodedTextureBytes -= entry.pixels.capacity() * sizeof(uint32_t);
     PSP_TEXTURE_CACHE_BYTES(decodedTextureBytes);
     std::vector<uint32_t>().swap(entry.pixels);
+#if defined(MKW_PSP_QA_PERF)
+    ClearEncodedSnapshot(entry);
+#endif
     entry.valid = false;
     entry.lastUse = 0;
 }
@@ -221,8 +328,13 @@ extern "C" void GXLoadTlut(const GXTlutObj* object, u32 index)
     const auto next = ReadObject<Palette>(object);
     const auto previous = palettes[index];
     if (previous.source != next.source || previous.format != next.format || previous.count != next.count) {
-        for (auto& entry : decodedTextures)
-            if (entry.key.paletteIndex == index) entry.valid = false;
+        for (auto& entry : decodedTextures) {
+            if (entry.key.paletteIndex != index) continue;
+            entry.valid = false;
+#if defined(MKW_PSP_QA_PERF)
+            entry.mayRevalidate = false;
+#endif
+        }
     }
     palettes[index] = next;
     if (selectedMap < bound.size() && bound[selectedMap].palette == index) dirty = true;
@@ -266,7 +378,12 @@ extern "C" void GXInitTexObjWrapMode(GXTexObj* object, GXTexWrapMode s, GXTexWra
 extern "C" void GXInvalidateTexAll()
 {
     dirty = true;
-    for (auto& entry : decodedTextures) entry.valid = false;
+    for (auto& entry : decodedTextures) {
+#if defined(MKW_PSP_QA_PERF)
+        entry.mayRevalidate = (entry.valid || entry.mayRevalidate) && !entry.encoded.empty();
+#endif
+        entry.valid = false;
+    }
 }
 
 void PspGx::InvalidateTextureRange(const uint8_t* start, uint32_t size)
@@ -334,7 +451,12 @@ void PspGx::RefreshTexture()
         for (auto& entry : decodedTextures) ClearDecodedTexture(entry);
     }
     for (auto& entry : decodedTextures) {
-        if (entry.valid && SameKey(entry.key, key)) {
+        if (!SameKey(entry.key, key)) continue;
+#if defined(MKW_PSP_QA_PERF)
+        if (!entry.valid && entry.sampleStep == sampleStep)
+            RevalidateEncodedSnapshot(entry, tex.source, bytes, palette);
+#endif
+        if (entry.valid) {
             entry.lastUse = ++decodedTextureClock;
             PSP_TEXTURE_CACHE_HIT();
             BindDecodedTexture(entry.pixels, entry.width, entry.height, entry.stride,
@@ -343,6 +465,29 @@ void PspGx::RefreshTexture()
         }
     }
     PSP_TEXTURE_CACHE_MISS();
+#if defined(MKW_PSP_QA_PERF)
+    static const bool traceMenuAtlas = [] {
+        auto* marker = std::fopen("qa-trace-menu-atlas", "rb");
+        if (!marker) return false;
+        std::fclose(marker);
+        return true;
+    }();
+    if (traceMenuAtlas && ValidateMenuAtlas()) {
+        static std::array<const uint8_t*, 64> reported{};
+        const auto slot = std::find_if(reported.begin(), reported.end(), [&](const auto* source) {
+            return !source || source == tex.source;
+        });
+        if (slot != reported.end() && !*slot) {
+            *slot = tex.source;
+            char line[224];
+            std::snprintf(line, sizeof(line),
+                "[psp menu atlas] frame=%d fmt=%x size=%ux%u step=%u raw=%zu decoded=%zu snapshots=%zu\n",
+                g_gxFrameCount, tex.format, tex.width, tex.height, sampleStep,
+                bytes + palette.count * 2u, outputBytes, encodedSnapshotBytes);
+            std::fputs(line, stderr);
+        }
+    }
+#endif
     // A queued draw can still reference an atlas entry or the scratch
     // buffer. Complete the list before replacing any decoded pixels.
 #if defined(MKW_PSP_RUNTIME)
@@ -425,6 +570,9 @@ void PspGx::RefreshTexture()
         cached->sampleStep = sampleStep;
         cached->lastUse = ++decodedTextureClock;
         cached->valid = true;
+#if defined(MKW_PSP_QA_PERF)
+        SaveEncodedSnapshot(*cached, tex.source, bytes, palette);
+#endif
     }
     BindDecodedTexture(*destination, width, height, stride, rows, sampleStep, tex);
 }

@@ -78,7 +78,7 @@ printf '%s\n' "$@" | xargs -P 6 -I '{}' sh -c '
     name=${1##*/}
     object="$MKW_PSP_OBJECT_OUTPUT/${name%.cpp}.o"
     source="$1"
-    trap '\''rm -f "$object.cursor.cpp" "$object.widen.cpp" "$object.picture.cpp" "$object.material.cpp" "$object.glyph.cpp" "$object.runs.cpp"'\'' 0
+    trap '\''rm -f "$object.cursor.cpp" "$object.widen.cpp" "$object.picture.cpp" "$object.material.cpp" "$object.glyph.cpp" "$object.runs.cpp" "$object.text.cpp"'\'' 0
     if [ "$source" = "$MKW_PSP_STREAM_CURSOR_SHARD" ] || [ "$source" = "$MKW_PSP_AX_CURSOR_SHARD" ]; then
         source="$object.cursor.cpp"
         if [ "$1" = "$MKW_PSP_AX_CURSOR_SHARD" ]; then
@@ -104,6 +104,11 @@ printf '%s\n' "$@" | xargs -P 6 -I '{}' sh -c '
         source="$object.glyph.cpp"
     fi
     widen_flag=
+    if [ "${MKW_PSP_TEXT_WRITER_O2:-0}" = 1 ] &&
+        grep -Eq "^#line 1 .func_(805CEE08|805CF2BC|805CF598|805CF680|805CF7E4)\.cpp.$" "$source"; then
+        python3 projects/psp/profile-scene-draw.py "$source" "$object.text.cpp" text-o2
+        source="$object.text.cpp"
+    fi
     if [ "$MKW_PSP_FAST_SINGLE_WIDEN" = 1 ]; then
         # Existing local shards may have been emitted before the translator
         # started naming this conversion explicitly.

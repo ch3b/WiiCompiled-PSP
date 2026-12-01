@@ -81,8 +81,14 @@ struct RasterState {
     unsigned destinationAlpha = 0;
     GXCompare alphaCompare = GX_ALWAYS;
     unsigned alphaReference = 0;
+#if defined(MKW_PSP_QA_PERF)
+    bool operator==(const RasterState&) const = default;
+#endif
 };
 RasterState raster;
+#if defined(MKW_PSP_QA_PERF)
+bool rasterStateApplied;
+#endif
 struct Rect { int64_t x, y, width, height; };
 Rect scissor{0, 0, 640, 480};
 Rect copySource{0, 0, 640, 480};
@@ -204,6 +210,9 @@ bool Start(size_t drawBytes = 0)
     }
     if (sceGuStart(GU_DIRECT, commands) < 0) return false;
     listOpen = true;
+#if defined(MKW_PSP_QA_PERF)
+    rasterStateApplied = false;
+#endif
     sceGuDrawBuffer(GU_PSM_8888, reinterpret_cast<void*>(kColor), kStride);
     sceGuDepthBuffer(reinterpret_cast<void*>(kDepth), kStride);
     sceGuOffset(2048 - kWidth / 2, 2048 - kHeight / 2);
@@ -820,7 +829,7 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
         }
         return true;
     }
-    PSP_TIME_SCOPE(nativeDraw);
+    PSP_FINE_TIME_SCOPE(nativeDraw);
     const size_t outputCount = expand ? vertices.size() / step * 6 : vertices.size();
     if (textured) RefreshTexture();
     const bool batch = UseDrawBatch();
@@ -955,13 +964,42 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
             bp[0x55 + axis] = boundingBox[2*axis] | (uint32_t(boundingBox[2*axis + 1]) << 10);
         }
     }
-    sceGuScissor(clip.left, clip.top, clip.right, clip.bottom);
-    ApplyRasterState(depthOnly);
-    if (expand) sceGuDisable(GU_CULL_FACE);
+#if defined(MKW_PSP_QA_PERF)
+    static const bool reuseRaster = [] {
+        auto* marker = std::fopen("qa-cache-menu-raster", "rb");
+        if (!marker) return false;
+        std::fclose(marker);
+        return true;
+    }();
+    static RasterState appliedRaster;
+    static ScreenRect appliedClip{};
+    static bool appliedDepthOnly, appliedExpand;
+    const bool useRasterCache = reuseRaster && batch;
+    if (useRasterCache && rasterStateApplied && appliedRaster == raster &&
+        appliedDepthOnly == depthOnly && appliedExpand == expand &&
+        appliedClip.left == clip.left && appliedClip.top == clip.top &&
+        appliedClip.right == clip.right && appliedClip.bottom == clip.bottom) {
+        ++PspMenuTiming::rasterReuses;
+    } else {
+#endif
+        sceGuScissor(clip.left, clip.top, clip.right, clip.bottom);
+        ApplyRasterState(depthOnly);
+        if (expand) sceGuDisable(GU_CULL_FACE);
+#if defined(MKW_PSP_QA_PERF)
+        if (useRasterCache) {
+            appliedRaster = raster;
+            appliedClip = clip;
+            appliedDepthOnly = depthOnly;
+            appliedExpand = expand;
+            rasterStateApplied = true;
+        }
+    }
+#endif
 #if defined(MKW_PSP_QA_PERF)
     const bool probeDepth = raster.depthTest && !depthOnly && raster.colorWrite &&
         raster.pixelFormat != GX_PF_Z24 && ProbeRaceDepthCompare();
     if (probeDepth) {
+        rasterStateApplied = false;
         // Let color through without altering depth for the subsequent draws.
         sceGuDepthFunc(GU_ALWAYS);
         sceGuDepthMask(GU_TRUE);
@@ -1138,12 +1176,22 @@ bool CopyDisplay(uint32_t guestAddress, unsigned width, unsigned height)
     // Keep Wii-format copies for other scenes, field copies and copy effects.
     static const bool disableFilter = RuntimeConfigFile::DisableCopyFilter();
     const bool applyFilter = filterDisplay && !disableFilter;
+    bool nativeLicence = false;
+#if defined(MKW_PSP_QA_PERF)
+    static const bool enableNativeLicence = [] {
+        auto* marker = std::fopen("qa-native-licence-scanout", "rb");
+        if (!marker) return false;
+        std::fclose(marker);
+        return true;
+    }();
+    nativeLicence = enableNativeLicence;
+#endif
     if (!applyFilter && displayField < 2 && displayGamma == GX_GM_1_0 &&
         PspCanPresentMenuFrame(width, height)) {
         uint32_t manager, section, id;
         if (Memory::TryRead32(0x809c1e38u, manager) && manager &&
             Memory::TryRead32(manager, section) && section && Memory::TryRead32(section, id) &&
-            (id == 0x3f || id == 0x48)) {
+            (id == 0x3f || id == 0x48 || (nativeLicence && id == 0x41))) {
             PspStageMenuFrame(guestAddress, input + source.top * kStride + source.left,
                               sourceWidth, sourceHeight);
             return true;

@@ -13,6 +13,7 @@ PHASES = {
     "scene_draw": 1,
     "gpu": 1,
     "ge_scanout": 1,
+    "atlas_check": 1,
     "vblank_wait": 1,
     "vi_sleep": 1,
     "model_pass": 1,

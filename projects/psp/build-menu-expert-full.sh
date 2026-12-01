@@ -4,8 +4,8 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
 case "${1:-}" in
-    control|globals|pure|counts) ;;
-    *) echo "Expected control, globals, pure or counts" >&2; exit 2 ;;
+    control|globals|pure|counts|compat) ;;
+    *) echo "Expected control, globals, pure, counts or compat" >&2; exit 2 ;;
 esac
 export PSPDEV="${PSPDEV:-$root/build-psp/pspdev}"
 export PATH="$PSPDEV/bin:$PATH"
@@ -20,8 +20,12 @@ export MKW_PSP_MENU_RESIDENT_LIST=build-psp/menu-glyph-runs/link/resident-symbol
 case "$1" in
     globals) export MKW_PSP_SINGLE_GUEST_THREAD=1 ;;
     counts) export MKW_PSP_COUNT_DISPATCH=1 ;;
-    pure) export MKW_PSP_SINGLE_GUEST_THREAD=1 MKW_PSP_PURE_GX_SETTERS=1 ;;
+    pure|compat) export MKW_PSP_SINGLE_GUEST_THREAD=1 MKW_PSP_PURE_GX_SETTERS=1 ;;
 esac
+if [ "$1" = compat ]; then
+    export MKW_PSP_NATIVE_GLYPH_QUAD=1 MKW_PSP_FAST_SINGLE_WIDEN=1
+    export MKW_PSP_RESOLVE_READ_RANGES=1 MKW_PSP_TEXT_WRITER_O2=1
+fi
 sh projects/psp/build-translated-shards.sh
 psp-ld -r -o "$out/objects/game-translation.o" "$out/objects/"*.o
 sh projects/psp/build-startup-services.sh
