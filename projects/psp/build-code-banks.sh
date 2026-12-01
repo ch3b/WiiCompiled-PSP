@@ -31,12 +31,17 @@ psp-ld -r -o "$layout/startup-services.o" "$layout/game-translation.o" \
     "$services"/*.o
 make -C "$layout" -f "$root/projects/psp/Makefile" TARGET=wiicompiled_game \
     "OBJS=$root/$layout/startup-services.o" \
-    "LDFLAGS=-L$sdk/lib -L$PSPDEV/psp/lib -specs=$sdk/lib/prxspecs -Wl,-q,--gc-sections,-zmax-page-size=128,-T,$root/$layout/banks.ld" \
+    "LDFLAGS=-L$sdk/lib -L$PSPDEV/psp/lib -specs=$sdk/lib/prxspecs -Wl,-q,--gc-sections,-zmax-page-size=128${MKW_PSP_MENU_WRAP_FLAGS:-},-T,$root/$layout/banks.ld" \
     'LIBS=-lstdc++ -latomic -lpspgu -lpspdebug -lpspdisplay -lpspge -lpspctrl -lpsprtc -lm' wiicompiled_game.elf
 python3 projects/psp/pack-code-banks.py "$layout/wiicompiled_game.elf" "$layout/StaticR.banks"
 python3 projects/psp/generate-bank-entries.py "$layout/wiicompiled_game.elf" "$layout/entries"
+export MKW_PSP_SINGLE_GUEST_THREAD MKW_PSP_QA_BANK_CANARY MKW_PSP_COUNT_DISPATCH
 printf '%s\n' "$layout"/entries/bank_entries_*.cpp | xargs -P 6 -I '{}' sh -c '
-    psp-g++ -std=c++20 -DMKW_PSP_RUNTIME -Os -ffunction-sections -fdata-sections \
+    variant_flags=
+    if [ "${MKW_PSP_SINGLE_GUEST_THREAD:-0}" = 1 ]; then variant_flags=-DMKW_PSP_SINGLE_GUEST_THREAD; fi
+    if [ "${MKW_PSP_COUNT_DISPATCH:-0}" = 1 ]; then variant_flags="$variant_flags -DMKW_PSP_COUNT_DISPATCH"; fi
+    if [ "${MKW_PSP_QA_BANK_CANARY:-0}" = 1 ]; then variant_flags="$variant_flags -DMKW_PSP_QA_BANK_CANARY"; fi
+    psp-g++ -std=c++20 -DMKW_PSP_RUNTIME $variant_flags -Os -ffunction-sections -fdata-sections \
         -Iruntime/include -Iruntime/src/platform/psp -I. -c "$1" -o "${1%.cpp}.o"
 ' sh '{}'
 psp-ld -r -o "$layout/bank-entries.o" "$layout"/entries/bank_entries_*.o

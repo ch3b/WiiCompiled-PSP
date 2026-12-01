@@ -1,3 +1,4 @@
+#include <cstdio>
 #include "fiber_manager.h"
 #include "memory.h"
 #include "abi_bridge.h"
@@ -309,6 +310,13 @@ bool GuestFiberManager::CreateGuestFiber(uint32_t guestThreadAddr, uint32_t entr
                                    reinterpret_cast<void*>(static_cast<uintptr_t>(guestThreadAddr)));
     
     if (!gf.fiber) {
+#if defined(MKW_PSP_RUNTIME) && defined(MKW_PSP_BOOT_SAMPLER)
+        if (auto* log = std::fopen("wiicompiled-boot.log", "a")) {
+            std::fprintf(log, "host context allocation failed thread=%08x entry=%08x host_stack=%zu\n",
+                         guestThreadAddr, entryPoint, kHostStackSize);
+            std::fclose(log);
+        }
+#endif
         RT_LOG(RT_TAG_OS) << "Failed to create host context for thread 0x"
                   << std::hex << guestThreadAddr << std::dec << std::endl;
         return false;

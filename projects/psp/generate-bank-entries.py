@@ -46,7 +46,11 @@ for i, (name, address) in enumerate(sorted(entries.items())):
     arguments = "".join(f", {arg}" for arg in names)
     groups[i % len(groups)].append(
         f'extern "C" {result} {name}({parameters})\n'
-        f'{{\n    return PspCode::InvokeBankEntry<decltype(&{name})>(0x{address:08x}u{arguments});\n}}\n'
+        f'{{\n#if defined(MKW_PSP_QA_BANK_CANARY)\n'
+        f'    return PspCode::InvokeCheckedBankEntry<decltype(&{name})>('
+        f'__builtin_extract_return_addr(__builtin_return_address(0)), 0x{address:08x}u{arguments});\n'
+        f'#else\n    return PspCode::InvokeBankEntry<decltype(&{name})>(0x{address:08x}u{arguments});\n'
+        f'#endif\n}}\n'
     )
 
 for i, group in enumerate(groups):

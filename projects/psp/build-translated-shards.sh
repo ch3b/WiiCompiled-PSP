@@ -16,14 +16,14 @@ if [ ! -f "$1" ]; then
     echo "Generate the base game translation shards first." >&2
     exit 1
 fi
-case "${MKW_PSP_OPT:-O0}" in
+case "${MKW_PSP_OPT:-Os}" in
     O0) output="$root/build-psp/translated-objects" ;;
     Os) output="$root/build-psp/translated-size-objects" ;;
     Oz) output="$root/build-psp/translated-oz-objects" ;;
     *) echo "MKW_PSP_OPT must be O0, Os, or Oz." >&2; exit 2 ;;
 esac
 output=${MKW_PSP_TRANSLATED_DIR:-"$output"}
-export MKW_PSP_OPT="${MKW_PSP_OPT:-O0}"
+export MKW_PSP_OPT="${MKW_PSP_OPT:-Os}"
 mkdir -p "$output"
 export MKW_PSP_OBJECT_OUTPUT="$output"
 MKW_PSP_TRANSLATED_TRACE_FLAG=
@@ -57,6 +57,12 @@ if [ "${MKW_PSP_NATIVE_MENU_GX:-0}" = 1 ]; then
     test -f "$MKW_PSP_MENU_MATERIAL_SHARD"
     test -f "$MKW_PSP_MENU_PICTURE_SHARD"
 fi
+MKW_PSP_MENU_GLYPH_RUNS_SHARD=
+if [ "${MKW_PSP_MENU_GLYPH_RUNS:-0}" = 1 ]; then
+    MKW_PSP_MENU_GLYPH_RUNS_SHARD=$(find_shard 805CEE08)
+    test -f "$MKW_PSP_MENU_GLYPH_RUNS_SHARD"
+fi
+export MKW_PSP_MENU_GLYPH_RUNS_SHARD
 MKW_PSP_MENU_GLYPH_SHARD=
 if [ "${MKW_PSP_NATIVE_GLYPH_QUAD:-0}" = 1 ]; then
     MKW_PSP_MENU_GLYPH_SHARD=$(find_shard 805CF598)
@@ -72,7 +78,7 @@ printf '%s\n' "$@" | xargs -P 6 -I '{}' sh -c '
     name=${1##*/}
     object="$MKW_PSP_OBJECT_OUTPUT/${name%.cpp}.o"
     source="$1"
-    trap '\''rm -f "$object.cursor.cpp" "$object.widen.cpp" "$object.picture.cpp" "$object.material.cpp" "$object.glyph.cpp"'\'' 0
+    trap '\''rm -f "$object.cursor.cpp" "$object.widen.cpp" "$object.picture.cpp" "$object.material.cpp" "$object.glyph.cpp" "$object.runs.cpp"'\'' 0
     if [ "$source" = "$MKW_PSP_STREAM_CURSOR_SHARD" ] || [ "$source" = "$MKW_PSP_AX_CURSOR_SHARD" ]; then
         source="$object.cursor.cpp"
         if [ "$1" = "$MKW_PSP_AX_CURSOR_SHARD" ]; then
@@ -88,6 +94,10 @@ printf '%s\n' "$@" | xargs -P 6 -I '{}' sh -c '
     if [ "$1" = "$MKW_PSP_MENU_MATERIAL_SHARD" ]; then
         python3 projects/psp/profile-scene-draw.py "$source" "$object.material.cpp" material-gx-calls
         source="$object.material.cpp"
+    fi
+    if [ "$1" = "$MKW_PSP_MENU_GLYPH_RUNS_SHARD" ]; then
+        python3 projects/psp/profile-scene-draw.py "$source" "$object.runs.cpp" glyph-runs
+        source="$object.runs.cpp"
     fi
     if [ "$1" = "$MKW_PSP_MENU_GLYPH_SHARD" ]; then
         python3 projects/psp/profile-scene-draw.py "$source" "$object.glyph.cpp" glyph-native-quad
@@ -109,8 +119,12 @@ printf '%s\n' "$@" | xargs -P 6 -I '{}' sh -c '
     # through an unresident table.
     range_flag=
     if [ "$MKW_PSP_RESOLVE_READ_RANGES" = 1 ]; then range_flag=-DMKW_PSP_RESOLVE_READ_RANGES; fi
-    psp-g++ -std=c++20 -DMKW_PSP_RUNTIME $MKW_PSP_TRANSLATED_TRACE_FLAG $widen_flag $range_flag "-$MKW_PSP_OPT" -fno-jump-tables \
-        -ffunction-sections -fdata-sections -Iruntime/include -Igenerated -I. -I"${1%/*}" \
+    variant_flags=
+    if [ "${MKW_PSP_SINGLE_GUEST_THREAD:-0}" = 1 ]; then variant_flags=-DMKW_PSP_SINGLE_GUEST_THREAD; fi
+    if [ "${MKW_PSP_COUNT_DISPATCH:-0}" = 1 ]; then variant_flags="$variant_flags -DMKW_PSP_COUNT_DISPATCH"; fi
+    if [ "${MKW_PSP_PURE_GX_SETTERS:-0}" = 1 ]; then variant_flags="$variant_flags -DMKW_PSP_PURE_GX_SETTERS"; fi
+    psp-g++ -std=c++20 $variant_flags -DMKW_PSP_RUNTIME $MKW_PSP_TRANSLATED_TRACE_FLAG $widen_flag $range_flag "-$MKW_PSP_OPT" -fno-jump-tables \
+        -ffunction-sections -fdata-sections -I"$(psp-config --pspsdk-path)/include" -Iruntime/include -Igenerated -I. -I"${1%/*}" \
         -c "$source" -o "$object.tmp" 2>"$object.log"
     mv "$object.tmp" "$object"
 ' sh '{}'

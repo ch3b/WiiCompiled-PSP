@@ -10,7 +10,13 @@
 #include <pspdisplay.h>
 #include <pspdebug.h>
 #include <pspge.h>
+#if defined(MKW_PSP_QA_PERF)
+#include <pspgu.h>
+#endif
 
+#if defined(MKW_PSP_BOOT_SAMPLER)
+extern "C" void PspFlushBootEpilogue() noexcept;
+#endif
 #if defined(MKW_PSP_QA_PERF)
 extern "C" int g_gxFrameCount;
 #endif
@@ -24,6 +30,33 @@ struct NativeMenuFrame {
     unsigned width, height;
 };
 NativeMenuFrame pendingMenuFrame{};
+
+#if defined(MKW_PSP_QA_PERF)
+bool TryGeMenuScanout(const NativeMenuFrame& native, uint32_t* target)
+{
+    static const bool enabled = [] {
+        auto* marker = std::fopen("qa-ge-menu-scanout", "rb");
+        if (!marker) return false;
+        std::fclose(marker);
+        return true;
+    }();
+    const auto source = reinterpret_cast<uintptr_t>(native.pixels);
+    if (!enabled || native.width != kWidth || native.height != kHeight || (source & 15))
+        return false;
+
+    // CopyDisplay already completed the preceding GX list before staging
+    // a native menu frame. The two endpoints are distinct eDRAM pages.
+    auto* src = reinterpret_cast<void*>(source & ~uintptr_t{0x40000000u});
+    auto* dst = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(target) & ~uintptr_t{0x40000000u});
+    alignas(16) static uint32_t commands[64];
+    PSP_TIME_SCOPE(geScanout);
+    if (sceGuStart(GU_DIRECT, commands) < 0) return false;
+    sceGuCopyImage(GU_PSM_8888, 0, 0, kWidth, kHeight, kStride, src, 0, 0, kStride, dst);
+    sceGuFinish();
+    return sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE) >= 0;
+}
+#endif
+
 
 #if defined(MKW_PSP_BOOT_SAMPLER)
 void TraceScanout(const char* phase, uint32_t address, uint32_t width, uint32_t height, int result)
@@ -97,11 +130,43 @@ void PspPresentXfb(uint32_t address, uint32_t width, uint32_t height)
     }
     static unsigned buffer = 0;
     auto* vram = reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u);
+#if defined(MKW_PSP_QA_PERF)
+    static const bool asyncFlip = [] {
+        auto* marker = std::fopen("qa-async-flip", "rb");
+        if (!marker) return false;
+        std::fclose(marker);
+        return true;
+    }();
+    static int pendingPage = -1;
+    static bool pendingFresh = false;
+    if (pendingPage >= 0) {
+        const auto latched = [&] {
+            void* pixels = nullptr;
+            int stride = 0, format = 0;
+            if (sceDisplayGetFrameBuf(&pixels, &stride, &format, PSP_DISPLAY_SETBUF_IMMEDIATE) < 0)
+                return false;
+            const auto expected = vram + pendingPage * kStride * kHeight;
+            return ((reinterpret_cast<uintptr_t>(pixels) ^ reinterpret_cast<uintptr_t>(expected))
+                    & 0x1fffffffu) == 0;
+        };
+        if (!latched()) {
+            PSP_TIME_SCOPE(vblankWait);
+            if (sceDisplayWaitVblankStart() < 0 || !latched()) return;
+        }
+        displayedPage = pendingPage;
+        pendingPage = -1;
+        if (pendingFresh) PspMenuTiming::Presented();
+    }
+#endif
     auto* target = vram + buffer * kStride * kHeight;
     const unsigned pitch = ((width + 15) & ~15u) * 2;
     {
         PSP_TIME_SCOPE(scanout);
-        if (nativeMenu) {
+        bool copiedOnGe = false;
+#if defined(MKW_PSP_QA_PERF)
+        if (nativeMenu) copiedOnGe = TryGeMenuScanout(native, target);
+#endif
+        if (nativeMenu && !copiedOnGe) {
             std::array<unsigned, kWidth> columns;
             for (unsigned x = 0; x < kWidth; ++x) columns[x] = x * native.width / kWidth;
             for (unsigned y = 0; y < kHeight; ++y) {
@@ -110,7 +175,7 @@ void PspPresentXfb(uint32_t address, uint32_t width, uint32_t height)
                 if (native.width == kWidth) std::memcpy(out, row, kWidth * sizeof(*out));
                 else for (unsigned x = 0; x < kWidth; ++x) out[x] = row[columns[x]];
             }
-        } else {
+        } else if (!nativeMenu) {
             std::array<unsigned, kWidth> sourceColumns;
             for (unsigned x = 0; x < kWidth; ++x)
                 sourceColumns[x] = x * width / kWidth;
@@ -185,7 +250,26 @@ void PspPresentXfb(uint32_t address, uint32_t width, uint32_t height)
     if (trace) TraceScanout("submitted", address, width, height, result);
 #endif
     if (result >= 0) {
-        sceDisplayWaitVblankStart();
+#if defined(MKW_PSP_BOOT_SAMPLER)
+        static bool firstFramePending = true;
+        if (address && firstFramePending) {
+            firstFramePending = false;
+            PspFlushBootEpilogue();
+        }
+#endif
+#if defined(MKW_PSP_QA_PERF)
+        if (asyncFlip) {
+            pendingPage = buffer;
+            pendingFresh = address != 0;
+            buffer ^= 1;
+            showingBlack = !address;
+            return;
+        }
+#endif
+        {
+            PSP_TIME_SCOPE(vblankWait);
+            sceDisplayWaitVblankStart();
+        }
 #if defined(MKW_PSP_BOOT_SAMPLER)
         if (trace) TraceScanout("vblank returned", address, width, height, 0);
 #endif

@@ -21,6 +21,15 @@
 extern "C" char _ftext[];
 #endif
 
+#if defined(MKW_PSP_BOOT_SAMPLER) || defined(MKW_PSP_QA_PERF)
+#include <malloc.h>
+#include <cstddef>
+extern "C" void* sbrk(std::ptrdiff_t increment);
+#endif
+#if defined(MKW_PSP_BOOT_SAMPLER)
+extern "C" void PspFlushBootEpilogue() noexcept;
+#endif
+
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -1821,6 +1830,26 @@ void RecordBootProgress(const char* line, const char* mode = "a")
     }
 }
 
+#if defined(MKW_PSP_BOOT_SAMPLER) || defined(MKW_PSP_QA_PERF)
+void RecordBootHeap(const char* phase)
+{
+    static const bool enabled = [] {
+        auto* file = std::fopen("qa-boot-heap", "rb");
+        if (!file) return false;
+        std::fclose(file);
+        return true;
+    }();
+    if (!enabled) return;
+    const auto heap = mallinfo();
+    char line[192];
+    std::snprintf(line, sizeof(line),
+                  "heap phase=%s arena=%d free=%d break=%p kernel_free=%d kernel_largest=%d",
+                  phase, heap.arena, heap.fordblks, sbrk(0),
+                  sceKernelTotalFreeMemSize(), sceKernelMaxFreeMemSize());
+    RecordBootProgress(line);
+}
+#endif
+
 #if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_BOOT_SAMPLER)
 struct BootTrace {
     const volatile CpuContext* cpu;
@@ -1939,9 +1968,15 @@ int main()
 {
     const char* phase = "starting PSP application";
     RecordBootProgress(phase, "w");
+#if defined(MKW_PSP_BOOT_SAMPLER) || defined(MKW_PSP_QA_PERF)
+    RecordBootHeap(phase);
+#endif
     const auto beginPhase = [&phase](const char* name) {
         phase = name;
         RecordBootProgress(phase);
+#if defined(MKW_PSP_BOOT_SAMPLER) || defined(MKW_PSP_QA_PERF)
+        RecordBootHeap(phase);
+#endif
     };
     pspDebugScreenInit();
     try {
@@ -2041,6 +2076,9 @@ int main()
         InvokeIndirectCpu(kDefaultEntryAddress, &cpu);
         beginPhase("Wii startup returned");
     } catch (const std::exception& error) {
+#if defined(MKW_PSP_BOOT_SAMPLER)
+        PspFlushBootEpilogue();
+#endif
         RecordBootProgress(error.what());
         ShowRuntimeFatalPopup(phase, error.what());
         sceKernelDelayThread(5000000);

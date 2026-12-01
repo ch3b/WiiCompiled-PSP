@@ -97,6 +97,17 @@ public:
     }
     void LogActiveCodeBanks() const noexcept;
 
+#if defined(MKW_PSP_QA_BANK_CANARY)
+    struct ReturnSite {
+        uintptr_t address = 0;
+        size_t slot = SIZE_MAX;
+        size_t bank = SIZE_MAX;
+        std::array<uint32_t, 4> words{};
+    };
+    ReturnSite CaptureReturnSite(uintptr_t address) const noexcept;
+    void VerifyReturnSite(const ReturnSite& site) const noexcept;
+#endif
+
 private:
     struct DeleteBuffer {
         int partitionBlock = -1;
@@ -137,6 +148,27 @@ void StartRaceBankProfile() noexcept;
 #endif
 void LogActiveCodeBanks() noexcept;
 BankCache::Lease AcquireBankEntry(uint32_t linkedAddress);
+
+#if defined(MKW_PSP_QA_BANK_CANARY)
+class BankReturnGuard {
+public:
+    explicit BankReturnGuard(void* address) noexcept;
+    ~BankReturnGuard() { Verify(); }
+    void Verify() const noexcept;
+private:
+    BankCache::ReturnSite site_;
+};
+
+template <typename Function, typename... Args>
+decltype(auto) InvokeCheckedBankEntry(void* caller, uint32_t linkedAddress, Args&&... args)
+{
+    BankReturnGuard callerGuard(caller);
+    const auto lease = AcquireBankEntry(linkedAddress);
+    callerGuard.Verify();
+    const auto function = reinterpret_cast<Function>(static_cast<uintptr_t>(lease.Entry()));
+    return function(std::forward<Args>(args)...);
+}
+#endif
 
 template <typename Function, typename... Args>
 decltype(auto) InvokeBankEntry(uint32_t linkedAddress, Args&&... args)

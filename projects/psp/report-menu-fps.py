@@ -11,6 +11,13 @@ TIMING = re.compile(
 )
 PHASES = {
     "scene_draw": 1,
+    "gpu": 1,
+    "ge_scanout": 1,
+    "vblank_wait": 1,
+    "vi_sleep": 1,
+    "model_pass": 1,
+    "guest_interval": 0,
+    "guest_busy": 0,
     "gx_list": 1,
     "gx_end": 1,
     "native_draw": 1,

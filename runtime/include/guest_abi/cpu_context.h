@@ -1,5 +1,7 @@
 #pragma once
 
+#include "guest_abi/psp_guest_storage.h"
+
 #include "isa/ppc_isa_fpenv.h"
 
 #include <cstdint>
@@ -47,7 +49,7 @@ struct CpuContext {
     uint32_t msr;       // Machine State Register
 };
 
-inline thread_local CpuContext* g_currentCpuContext = nullptr;
+inline MKW_GUEST_SCHEDULER_LOCAL CpuContext* g_currentCpuContext = nullptr;
 
 class CpuContextScope {
 public:

@@ -37,6 +37,10 @@ if [ "${MKW_PSP_BOOT_SAMPLER:-0}" = 1 ]; then
             $3 == "func_80008E80" { print "-DMKW_PSP_BOOT_ENTRY_8E80=0x" $1 "u" }
         ')
 fi
+variant_flags=
+if [ "${MKW_PSP_SINGLE_GUEST_THREAD:-0}" = 1 ]; then variant_flags=-DMKW_PSP_SINGLE_GUEST_THREAD; fi
+if [ "${MKW_PSP_COUNT_DISPATCH:-0}" = 1 ]; then variant_flags="$variant_flags -DMKW_PSP_COUNT_DISPATCH"; fi
+if [ "${MKW_PSP_QA_BANK_CANARY:-0}" = 1 ]; then variant_flags="$variant_flags -DMKW_PSP_QA_BANK_CANARY"; fi
 set_qa_perf=
 if [ "${MKW_PSP_QA_PERF:-0}" = 1 ]; then
     set_qa_perf=-DMKW_PSP_QA_PERF
@@ -119,9 +123,9 @@ set_matrix_unit=
 if [ "${MKW_PSP_MATRIX_UNIT_PRODUCT:-1}" = 1 ]; then
     set_matrix_unit=-DMKW_PSP_MATRIX_UNIT_PRODUCT
 fi
-psp-g++ -std=c++20 -DMKW_PSP_RUNTIME $set_trace $set_boot_sampler $set_qa_perf $set_layout_profile $boot_bank_targets -Os -ffunction-sections -fdata-sections -I"$sdk_include" \
+psp-g++ -std=c++20 -DMKW_PSP_RUNTIME $variant_flags $set_trace $set_boot_sampler $set_qa_perf $set_layout_profile $boot_bank_targets -Os -ffunction-sections -fdata-sections -I"$sdk_include" \
     -Iruntime/include -c runtime/src/platform/psp/psp_code_banks.cpp -o "$output/banks.o"
-psp-g++ -std=c++20 -DMKW_PSP_RUNTIME -DMKW_PSP_BANKED $set_trace $set_boot_sampler $set_qa_perf $set_matrix_unit -Os -ffunction-sections -fdata-sections \
+psp-g++ -std=c++20 -DMKW_PSP_RUNTIME $variant_flags -DMKW_PSP_BANKED $set_trace $set_boot_sampler $set_qa_perf $set_matrix_unit -Os -ffunction-sections -fdata-sections \
     -Iruntime/include -Iruntime/src -I"$sdk_include" -I. \
     -c runtime/src/platform/psp/psp_game_boot.cpp -o "$output/banked_boot.o"
 psp-objcopy --redefine-syms="$output/menu-stubs.txt" --redefine-sym func_8000B5C8=PspOriginalRipFromDisc \
@@ -188,7 +192,7 @@ esac
 for source in runtime/src/memory.cpp runtime/src/platform/psp/psp_guest_memory.cpp; do
     unit=${source##*/}
     unit=${unit%.cpp}
-    psp-g++ -std=c++20 -DMKW_PSP_RUNTIME $set_trace $set_boot_sampler "-DMKW_PSP_MEM2_MIB=$mem2" \
+    psp-g++ -std=c++20 -DMKW_PSP_RUNTIME $variant_flags $set_trace $set_boot_sampler "-DMKW_PSP_MEM2_MIB=$mem2" \
         "-DMKW_PSP_MEM2_EXTRA_KIB=${mem2_extra:-0}" -DTARGET_PC \
         -Os -ffunction-sections -fdata-sections -Iruntime/include -Iruntime/src -I"$sdk_include" \
         -Iruntime/third_party/toml11 -I. -c "$source" -o "$output/$unit.o"
@@ -212,7 +216,7 @@ awk '/^\.globl / { print "--undefined=" $2 }' "$output/literals.S" >> "$output/r
 psp-nm -u "$output/startup.o" |
     awk '$NF ~ /^_ZN12MemoryInline/ && $NF ~ /Fallback/ { print "--undefined=" $NF }' \
     | sort -u >> "$output/roots.rsp"
-LDFLAGS="${LDFLAGS:+$LDFLAGS }-Wl,--gc-sections,@$root/$output/roots.rsp" \
+LDFLAGS="${LDFLAGS:+$LDFLAGS }-Wl,--gc-sections${MKW_PSP_MENU_WRAP_FLAGS:-},@$root/$output/roots.rsp" \
 make -C "$output" -f "$root/projects/psp/Makefile" TARGET=wiicompiled_game \
     "OBJS=$root/$output/startup.o" \
     'LIBS=-lstdc++ -latomic -lpspgu -lpspdebug -lpspdisplay -lpspge -lpspctrl -lpsprtc -lpsppower -lm' \

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "guest_abi/psp_guest_storage.h"
+
 #include <atomic>
 #include <cstdint>
 
@@ -9,7 +11,7 @@ namespace RecompMod {
 // Defined here as `inline thread_local` with a constant initializer, not `extern thread_local`
 // in the .cpp: every indirect dispatch scopes this, so an out-of-line ctor/dtor would cost two
 // un-inlinable calls plus a register spill each for three instructions of work.
-inline thread_local uint32_t g_currentTranslatedExecutionAddress = 0;
+inline MKW_GUEST_SCHEDULER_LOCAL uint32_t g_currentTranslatedExecutionAddress = 0;
 
 class ScopedTranslatedExecutionAddress {
 public:

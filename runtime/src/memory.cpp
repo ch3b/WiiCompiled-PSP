@@ -40,6 +40,31 @@ const MemoryInline::SparseWritablePageTable*
     MemoryInline::g_sparseWritablePageTables[MemoryInline::kPageCount]{};
 uint8_t MemoryInline::g_deferredReadCoveredPages[MemoryInline::kPageCount]{};
 #if defined(MKW_PSP_BOOT_SAMPLER)
+namespace {
+struct BootEpilogueRecord {
+    const char* phase;
+    uint32_t address, value;
+};
+std::array<BootEpilogueRecord, 32> bootEpiloguePending{};
+size_t bootEpilogueCount;
+
+void WriteBootEpilogue(FILE* file, const BootEpilogueRecord& record)
+{
+    std::fprintf(file, "startup %s address=%08lx value=%08lx\n", record.phase,
+                 static_cast<unsigned long>(record.address), static_cast<unsigned long>(record.value));
+}
+}
+
+extern "C" void PspFlushBootEpilogue() noexcept
+{
+    if (!bootEpilogueCount) return;
+    if (auto* file = std::fopen("wiicompiled-boot.log", "a")) {
+        for (size_t i = 0; i < bootEpilogueCount; ++i)
+            WriteBootEpilogue(file, bootEpiloguePending[i]);
+        if (std::fclose(file) == 0) bootEpilogueCount = 0;
+    }
+}
+
 extern "C" void PspTraceBootEpilogue(PspBootTracePoint phase, uint32_t address, uint32_t value) noexcept
 {
     constexpr const char* names[] = {
@@ -73,9 +98,24 @@ extern "C" void PspTraceBootEpilogue(PspBootTracePoint phase, uint32_t address, 
     static unsigned records = 0;
     if (index >= std::size(names) || records >= 192) return;
     ++records;
-    if (auto* log = std::fopen("wiicompiled-boot.log", "a")) {
-        std::fprintf(log, "startup %s address=%08lx value=%08lx\n",
-                     names[index], static_cast<unsigned long>(address), static_cast<unsigned long>(value));
+    static const bool bufferTrace = [] {
+        auto* marker = std::fopen("qa-buffer-boot-trace", "rb");
+        if (!marker) return false;
+        std::fclose(marker);
+        return true;
+    }();
+    const BootEpilogueRecord record{names[index], address, value};
+    if (bufferTrace) {
+        if (bootEpilogueCount == bootEpiloguePending.size()) PspFlushBootEpilogue();
+        if (bootEpilogueCount < bootEpiloguePending.size())
+            bootEpiloguePending[bootEpilogueCount++] = record;
+        // Preserve the last known durable checkpoints in the failing path.
+        if (phase == PspBootTracePoint::InnerNativeReturn ||
+            phase == PspBootTracePoint::MeterChildReturned ||
+            bootEpilogueCount == bootEpiloguePending.size())
+            PspFlushBootEpilogue();
+    } else if (auto* log = std::fopen("wiicompiled-boot.log", "a")) {
+        WriteBootEpilogue(log, record);
         std::fclose(log);
     }
 }

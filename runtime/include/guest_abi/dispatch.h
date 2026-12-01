@@ -3,6 +3,7 @@
 #include "guest_abi/cpu_context.h"
 #include "guest_abi/exec_guard.h"
 #include "guest_abi/guest_region.h"
+#include "guest_abi/psp_dispatch_counters.h"
 #include "isa/ppc_isa_config.h"
 #include "isa/ppc_isa_cr.h"
 
@@ -592,10 +593,12 @@ inline bool IsBaseTranslatedCpuTargetActive() {
 
 template <uint32_t Target, bool TraceBootReturn = false>
 inline void InvokeDirectCpu(CpuContext* ctx) {
+    PSP_COUNT_GUEST_DISPATCH(direct);
     static_assert(Target != 0, "InvokeDirectCpu cannot target address 0");
     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
     ApplyRuntimeCallOptions(Target, cpu);
     if constexpr (KnownNativeCpuCall<Target>::kAvailable) {
+        PSP_COUNT_GUEST_DISPATCH(directNative);
         const auto invokeKnownNative = [&]() {
             PpcNonvolatileGprGuard gprGuard(cpu);
             if (TryGetCpuContext() != cpu) {
@@ -615,9 +618,11 @@ inline void InvokeDirectCpu(CpuContext* ctx) {
     }
 
     if constexpr (IsPureTypedNativeCpuCall<KnownTypedNativeCpuCall<Target>>::value) {
+        PSP_COUNT_GUEST_DISPATCH(directNative);
         KnownTypedNativeCpuCall<Target>::Invoke(cpu);
         return;
     } else if constexpr (KnownTypedNativeCpuCall<Target>::kAvailable) {
+        PSP_COUNT_GUEST_DISPATCH(directNative);
         PpcNonvolatileGprGuard gprGuard(cpu);
         if (TryGetCpuContext() != cpu) {
             CpuContextScope scope(cpu);
@@ -674,6 +679,7 @@ MKW_PPC_NO_INLINE inline void InvokeIndirectJumpSlow(uint32_t target, CpuContext
 
 // Indirect jump (bctr without link) - used for switch tables.
 inline void InvokeIndirectJump(uint32_t target, CpuContext* ctx) {
+    PSP_COUNT_GUEST_DISPATCH(indirectJump);
     // Use the caller's context, not the persistent global context!
     // This is essential for tail calls via bctr where the 'this' pointer (r3)
     // must be passed correctly to the target function.
@@ -698,6 +704,7 @@ MKW_PPC_NO_INLINE inline void InvokeIndirectCpuSlow(uint32_t target, CpuContext*
 }
 
 inline void InvokeIndirectCpu(uint32_t target, CpuContext* ctx) {
+    PSP_COUNT_GUEST_DISPATCH(indirectCall);
     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
     ApplyRuntimeCallOptions(target, cpu);
     if (TryDispatchUnguardedRawCpuTarget(target, cpu)) {

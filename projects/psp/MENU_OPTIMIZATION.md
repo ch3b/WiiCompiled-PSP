@@ -423,3 +423,10 @@ removed safely.
 
 [Call-site log](../../build-psp/menu-glyph-runs/details.log) ·
 [Diagnostic build and replay](../../build-psp/menu-glyph-runs/profile-details.sh)
+
+## Expert follow-up on Allegrex runtime overhead
+
+The [follow-up report](EXPERT_FOLLOW_UP.md) records the matched TLS and clock
+experiments, display wait and renderer probes, independent startup diagnostics,
+and the [raw timing windows](menu-expert-benchmarks.csv). The prepared-glyph
+package above is the starting point for these experiments.

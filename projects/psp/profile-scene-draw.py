@@ -105,6 +105,29 @@ def instrument(source, scope="scene", include_logger=True, timer="ScenePhaseTime
     return before + logger + start + body + after
 
 
+def profile_model_pass(source):
+    marker = '#line 1 "func_8059F508.cpp"\n'
+    before, tail = source.split(marker)
+    stop = tail.index("\n#line ")
+    body, after = tail[:stop], tail[stop:]
+    call = "InvokeIndirectCpu(ctr, ctx);"
+    if body.count(call) != 1:
+        raise ValueError("unexpected RendererMenu::Draw indirect call count")
+    layout_call = "InvokeDirectCpu<0x80622764u>(ctx);"
+    if body.count(layout_call) != 2:
+        raise ValueError("unexpected RendererMenu::Draw layout call count")
+    body = body.replace(layout_call, "if (!PspQaBypassClassLayout()) " + layout_call)
+    declaration = (
+        'extern "C" bool PspQaBypassClassLayout();\n'
+        'extern "C" void PspMeasureMenuModelPass(uint32_t target, '
+        'void (*draw)(uint32_t, void*), void* context);\n'
+    )
+    probe = """PspMeasureMenuModelPass(ctr, [](uint32_t target, void* context) {
+        InvokeIndirectCpu(target, static_cast<CpuContext*>(context));
+    }, ctx);"""
+    return before + declaration + marker + body.replace(call, probe) + after
+
+
 def profile_rotation_inputs(source):
     marker = '#line 1 "func_80078EF0.cpp"\n'
     before, tail = source.split(marker)
@@ -356,6 +379,8 @@ if __name__ == "__main__":
             "8017310C": ("LoadPosMtxImm", 2),
             "80173214": ("SetCurrentMtx", 1),
         }))
+    elif scope == "model-pass":
+        output.write_text(profile_model_pass(content))
     elif scope == "glyph-runs":
         output.write_text(specialize_glyph_runs(content))
     elif scope in ("glyph-fifo", "glyph-native-quad"):

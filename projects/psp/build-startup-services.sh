@@ -6,7 +6,7 @@ if ! command -v psp-g++ >/dev/null 2>&1; then
     export PATH="$PSPDEV/bin:$PATH"
 fi
 cd "$root"
-output=build-psp/startup-services
+output=${MKW_PSP_STARTUP_SERVICES_DIR:-build-psp/startup-services}
 sdk_include="$(psp-config --pspsdk-path)/include"
 mkdir -p "$output"
 set_sampler=
@@ -17,6 +17,9 @@ set_qa_autoconfirm=
 if [ "${MKW_PSP_QA_AUTOCONFIRM:-0}" = 1 ]; then set_qa_autoconfirm=-DMKW_PSP_QA_AUTOCONFIRM; fi
 set_qa_perf=
 if [ "${MKW_PSP_QA_PERF:-0}" = 1 ]; then set_qa_perf=-DMKW_PSP_QA_PERF; fi
+variant_flags=
+if [ "${MKW_PSP_SINGLE_GUEST_THREAD:-0}" = 1 ]; then variant_flags=-DMKW_PSP_SINGLE_GUEST_THREAD; fi
+if [ "${MKW_PSP_COUNT_DISPATCH:-0}" = 1 ]; then variant_flags="$variant_flags -DMKW_PSP_COUNT_DISPATCH"; fi
 set -- runtime/src/platform/psp/psp_game_boot.cpp runtime/src/platform/psp/psp_runtime_diagnostics.cpp runtime/src/product/base_product.cpp \
     runtime/src/abi_bridge.cpp runtime/src/ppc_helpers.cpp runtime/src/ppc_quantized.cpp \
     runtime/src/fpu_helpers.cpp runtime/src/memory.cpp runtime/src/platform/psp/psp_guest_memory.cpp \
@@ -51,11 +54,12 @@ for source in "$@"; do
     name=${source##*/}
     standard=c++20
     if [ "$name" = nand_async.cpp ]; then standard=gnu++20; fi
-    psp-g++ "-std=$standard" -DMKW_PSP_RUNTIME $set_trace $set_sampler $set_qa_autoconfirm $set_qa_perf -DTARGET_PC -Os -ffunction-sections -fdata-sections \
+    psp-g++ "-std=$standard" -DMKW_PSP_RUNTIME $variant_flags $set_trace $set_sampler $set_qa_autoconfirm $set_qa_perf -DTARGET_PC -Os -ffunction-sections -fdata-sections \
         -Iruntime/include -Iruntime/src -Iruntime/src/platform/psp -Iruntime/src/hle/gx -Iaurora-main/include -Iaurora-main/lib/gfx -I"$sdk_include" -Iruntime/third_party/toml11 -Iruntime/third_party/pugixml -I. \
         -c "$source" -o "$output/${name%.cpp}.o"
 done
 psp-gcc $set_sampler -c runtime/src/platform/psp/co_switch.S -o "$output/co_switch.o"
+if [ "${MKW_PSP_SKIP_STARTUP_PARTIAL:-0}" = 1 ]; then exit 0; fi
 psp-ld -r -o build-psp/startup-services-partial.o \
     build-psp/translated-size-objects/game-translation.o "$output"/*.o
 psp-nm -uC build-psp/startup-services-partial.o > build-psp/startup-services-unresolved.txt

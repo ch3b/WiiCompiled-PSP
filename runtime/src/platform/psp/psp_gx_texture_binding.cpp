@@ -14,6 +14,12 @@
 #include <stdexcept>
 #include <vector>
 
+#if defined(MKW_PSP_QA_PERF)
+#include "memory.h"
+#include <cstdio>
+extern "C" int g_gxFrameCount;
+#endif
+
 namespace {
 struct Texture {
     const uint8_t* source;
@@ -56,6 +62,33 @@ std::vector<uint32_t> pixels;
 std::array<Texture, 8> bound{};
 std::array<DecodedTexture, 16> decodedTextures{};
 constexpr size_t kDecodedTextureBudget = 256 * 1024;
+
+size_t DecodedTextureBudget()
+{
+#if defined(MKW_PSP_QA_PERF)
+    static const bool enabled = [] {
+        auto* marker = std::fopen("qa-menu-atlas-cache", "rb");
+        if (!marker) return false;
+        std::fclose(marker);
+        return true;
+    }();
+    if (enabled) {
+        static int checkedFrame = -1;
+        static bool classSection;
+        if (checkedFrame != g_gxFrameCount) {
+            checkedFrame = g_gxFrameCount;
+            uint32_t manager, section, sectionId;
+            classSection = Memory::TryRead32(0x809c1e38u, manager) && manager &&
+                Memory::TryRead32(manager, section) && section &&
+                Memory::TryRead32(section, sectionId) && sectionId == 0x48;
+        }
+        if (classSection) return 768 * 1024;
+    }
+#endif
+    return kDecodedTextureBudget;
+}
+
+
 size_t decodedTextureBytes = 0;
 uint64_t decodedTextureClock = 0;
 unsigned selectedMap = 0;
@@ -293,6 +326,13 @@ void PspGx::RefreshTexture()
     const size_t outputWords = size_t(stride) * rows;
     const size_t outputBytes = outputWords * sizeof(uint32_t);
     const auto key = MakeDecodedKey(tex, palette);
+    const auto budget = DecodedTextureBudget();
+    if (decodedTextureBytes > budget) {
+#if defined(MKW_PSP_RUNTIME)
+        PspGx::FlushDrawBatch();
+#endif
+        for (auto& entry : decodedTextures) ClearDecodedTexture(entry);
+    }
     for (auto& entry : decodedTextures) {
         if (entry.valid && SameKey(entry.key, key)) {
             entry.lastUse = ++decodedTextureClock;
@@ -310,9 +350,9 @@ void PspGx::RefreshTexture()
 #endif
 
     // Keep a small decoded-atlas working set. Larger textures use the
-    // existing reusable scratch buffer so this cache stays within 256 KiB.
+    // existing reusable scratch buffer so this cache stays within budget.
     DecodedTexture* cached = nullptr;
-    if (outputBytes <= kDecodedTextureBudget) {
+    if (outputBytes <= budget) {
         for (auto& entry : decodedTextures) {
             if (!entry.pixels.capacity()) { cached = &entry; break; }
             if (!cached || entry.lastUse < cached->lastUse) cached = &entry;
@@ -321,7 +361,7 @@ void PspGx::RefreshTexture()
     std::vector<uint32_t>* destination = &pixels;
     if (cached) {
         ClearDecodedTexture(*cached);
-        while (decodedTextureBytes + outputBytes > kDecodedTextureBudget) {
+        while (decodedTextureBytes + outputBytes > budget) {
             DecodedTexture* oldest = nullptr;
             for (auto& entry : decodedTextures)
                 if (&entry != cached && entry.pixels.capacity() &&
@@ -329,11 +369,11 @@ void PspGx::RefreshTexture()
             if (!oldest) break;
             ClearDecodedTexture(*oldest);
         }
-        if (decodedTextureBytes + outputBytes <= kDecodedTextureBudget) {
+        if (decodedTextureBytes + outputBytes <= budget) {
             try {
                 cached->pixels.resize(outputWords);
                 const size_t capacityBytes = cached->pixels.capacity() * sizeof(uint32_t);
-                if (decodedTextureBytes + capacityBytes <= kDecodedTextureBudget) {
+                if (decodedTextureBytes + capacityBytes <= budget) {
                     decodedTextureBytes += capacityBytes;
                     PSP_TEXTURE_CACHE_BYTES(decodedTextureBytes);
                     destination = &cached->pixels;

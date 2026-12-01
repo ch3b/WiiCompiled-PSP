@@ -330,6 +330,17 @@ void Banks::Load(size_t index, std::span<uint32_t> buffer, uint32_t address,
         if (sceIoLseek(codeFile_, bank.offset, PSP_SEEK_SET) != bank.offset)
             throw std::runtime_error("Cannot seek PSP code bank instructions");
         auto* code = reinterpret_cast<uint8_t*>(buffer.data());
+#if defined(MKW_PSP_QA_PERF)
+        // Hardware diagnostic for reused executable slots. Keep the current
+        // post-relocation D-cache writeback and I-cache invalidation as well.
+        static const bool flushBeforeRead = [] {
+            auto* marker = std::fopen("qa-bank-pre-read-cache", "rb");
+            if (!marker) return false;
+            std::fclose(marker);
+            return true;
+        }();
+        if (flushBeforeRead) sceKernelDcacheWritebackInvalidateRange(code, size);
+#endif
         for (size_t done = 0; done < size;) {
             const int received = sceIoRead(codeFile_, code + done, size - done);
             if (received <= 0)
@@ -562,6 +573,39 @@ void BankCache::LogActiveCodeBanks() const noexcept
                          i, slot.bank, slot.allocatedWords * sizeof(uint32_t), slot.users);
     }
 }
+
+#if defined(MKW_PSP_QA_BANK_CANARY)
+BankCache::ReturnSite BankCache::CaptureReturnSite(uintptr_t address) const noexcept
+{
+    if (address < 8 || (address & 3)) return {};
+    for (size_t index = 0; index < slotCount_; ++index) {
+        const auto& slot = slots_[index];
+        if (slot.bank == SIZE_MAX || address - 8 < slot.address) continue;
+        const auto offset = address - 8 - slot.address;
+        if (offset + 16ull > banks_.Size(slot.bank)) continue;
+        ReturnSite site{address, index, slot.bank};
+        const auto* instructions = reinterpret_cast<const volatile uint32_t*>(address - 8);
+        for (size_t word = 0; word < site.words.size(); ++word)
+            site.words[word] = instructions[word];
+        return site;
+    }
+    return {};
+}
+
+void BankCache::VerifyReturnSite(const ReturnSite& site) const noexcept
+{
+    if (site.slot == SIZE_MAX) return;
+    const auto actual = CaptureReturnSite(site.address);
+    if (site.slot == actual.slot && site.bank == actual.bank && site.words == actual.words) return;
+    if (auto* log = std::fopen("wiicompiled-boot.log", "a")) {
+        std::fprintf(log, "bank return canary failed ra=%08lx slot=%zu bank=%zu actual=%zu:%zu\n",
+                     static_cast<unsigned long>(site.address), site.slot, site.bank,
+                     actual.slot, actual.bank);
+        std::fclose(log);
+    }
+    std::abort();
+}
+#endif
 
 bool BankCache::ReleaseOldestIdleAllocation() noexcept
 {
@@ -949,6 +993,19 @@ void LogActiveCodeBanks() noexcept
 {
     if (activeCache) activeCache->LogActiveCodeBanks();
 }
+
+#if defined(MKW_PSP_QA_BANK_CANARY)
+BankReturnGuard::BankReturnGuard(void* address) noexcept
+    : site_(activeCache ? activeCache->CaptureReturnSite(reinterpret_cast<uintptr_t>(address))
+                        : BankCache::ReturnSite{})
+{
+}
+
+void BankReturnGuard::Verify() const noexcept
+{
+    if (activeCache) activeCache->VerifyReturnSite(site_);
+}
+#endif
 
 BankCache::Lease AcquireBankEntry(uint32_t linkedAddress)
 {
