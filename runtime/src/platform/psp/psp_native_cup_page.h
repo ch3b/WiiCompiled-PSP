@@ -30,6 +30,7 @@ struct KartView {
 };
 struct LicenceCard {
     std::array<char, 11> name{};
+    std::array<uint8_t, 8> miiId{};
     std::array<uint8_t, 4> completed{};
     uint8_t cupUnlocks = 0x33;
     bool mirror = false;
@@ -53,6 +54,9 @@ inline constexpr unsigned kLicenceViewHeader = 512;
 inline constexpr unsigned kLicenceViewWidth = 512, kLicenceViewHeight = 256;
 inline constexpr unsigned kLicenceTextureBytes = kLicenceViewWidth * kLicenceViewHeight * 2;
 inline constexpr unsigned kLicenceViewBytes = kLicenceViewHeader + 2 * kLicenceTextureBytes;
+inline constexpr unsigned kLicencePortraitHeader = 64, kLicencePortraitTile = 128, kLicencePortraitExtent = 96;
+inline constexpr unsigned kLicencePortraitViewBytes = kLicenceViewBytes + kLicencePortraitHeader +
+                                                     4 * kLicencePortraitTile * kLicencePortraitTile * 4;
 bool ValidateLicenceView(std::span<const uint8_t> view);
 inline constexpr unsigned kClassSwitchAvailable = 1u << 8;
 

@@ -24,13 +24,15 @@ public:
         auto* file = fopen("pause.ui", "rb");
         if (!file) return false;
         char magic[8];
-        constexpr unsigned bytes = Size * Size * sizeof(uint16_t);
-        pixels_ = static_cast<uint16_t*>(memalign(64, bytes));
-        const bool headerRead = pixels_ && fread(magic, sizeof(magic), 1, file) == 1;
-        endMenu_ = headerRead && std::memcmp(magic, "WCPAUSE4", sizeof(magic)) == 0;
+        const bool headerRead = fread(magic, sizeof(magic), 1, file) == 1;
+        nativeText_ = headerRead && std::memcmp(magic, "WCPAUSE5", sizeof(magic)) == 0;
+        endMenu_ = nativeText_ || (headerRead && std::memcmp(magic, "WCPAUSE4", sizeof(magic)) == 0);
         authored_ = endMenu_ || (headerRead && std::memcmp(magic, "WCPAUSE3", sizeof(magic)) == 0);
-        const unsigned regionCount = endMenu_ ? 10 : authored_ ? 7 : 9;
-        const bool ok = headerRead && (authored_ || std::memcmp(magic, "WCPAUSE1", sizeof(magic)) == 0) &&
+        textureWidth_ = nativeText_ ? 512 : 256;
+        const unsigned bytes = textureWidth_ * Height * sizeof(uint16_t);
+        pixels_ = static_cast<uint16_t*>(memalign(64, bytes));
+        const unsigned regionCount = nativeText_ ? 17 : endMenu_ ? 10 : authored_ ? 7 : 9;
+        const bool ok = pixels_ && headerRead && (authored_ || std::memcmp(magic, "WCPAUSE1", sizeof(magic)) == 0) &&
             fread(&width_, sizeof(width_), 1, file) == 1 && fread(&height_, sizeof(height_), 1, file) == 1 &&
             fread(points_, sizeof(points_), 1, file) == 1 &&
             (!authored_ || (fread(quitPoints_, sizeof(quitPoints_), 1, file) == 1 &&
@@ -46,7 +48,7 @@ public:
             width_ <= 0 || width_ > 480 || height_ <= 0 || height_ > 272) return false;
         for (unsigned i = 0; i < regionCount; ++i) {
             const auto& region = regions_[i];
-            if (!region.w || !region.h || region.x + region.w > Size || region.y + region.h > Size)
+            if (!region.w || !region.h || region.x + region.w > textureWidth_ || region.y + region.h > Height)
                 return false;
         }
         for (const auto& point : points_) {
@@ -158,6 +160,7 @@ public:
             const float scale = focused ? 1.0f : .9f;
             const float w = width_ * scale, h = height_ * scale;
             sprite(regions_[focused], p.x - w / 2, p.y - h / 2, w, h, enabled ? 0xffffffff : 0x80ffffff);
+            if (nativeText_ && focused) label += label <= 3 ? 8 : 7;
             const auto& r = regions_[label];
             const float textWidth = r.w * captionScale_.x * scale, textHeight = r.h * captionScale_.y * scale;
             sprite(r, p.x - textWidth / 2, p.y - textHeight / 2, textWidth, textHeight,
@@ -205,9 +208,10 @@ public:
         sceGuEnable(GU_BLEND);
         sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
         sceGuTexMode(GU_PSM_4444, 0, 0, GU_FALSE);
-        sceGuTexImage(0, Size, Size, Size, pixels_);
+        sceGuTexImage(0, textureWidth_, Height, textureWidth_, pixels_);
         sceGuTexWrap(GU_CLAMP, GU_CLAMP);
-        sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+        const auto filter = nativeText_ ? GU_LINEAR : GU_NEAREST;
+        sceGuTexFilter(filter, filter);
         sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
         if (used) sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
                        used, nullptr, vertices);
@@ -219,17 +223,18 @@ private:
         RaceLog("%s race_ms=%u\n", event, raceMs);
     }
 
-    static constexpr unsigned Size = 256;
+    static constexpr unsigned Height = 256;
+    unsigned textureWidth_ = 256;
     struct Point { float x, y; };
     struct Region { uint16_t x, y, w, h; };
     float width_ = 0, height_ = 0;
     Point points_[2]{};
     Point quitPoints_[2]{}, question_{}, endPoints_[5]{};
     Point captionScale_{1.2f, 1.2f}, questionScale_{};
-    Region regions_[10]{};
+    Region regions_[17]{};
     uint32_t captionColor_ = 0xff202020;
     uint16_t* pixels_ = nullptr;
     long leaderboardOffset_ = 0;
-    bool authored_ = false, endMenu_ = false, endQuit_ = false;
+    bool authored_ = false, endMenu_ = false, endQuit_ = false, nativeText_ = false;
     bool active_ = false, quit_ = false, confirm_ = false, yes_ = false;
 };

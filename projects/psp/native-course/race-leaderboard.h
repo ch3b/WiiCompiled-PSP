@@ -32,9 +32,13 @@ public:
         if (!file) return false;
         char magic[8];
         const bool magicRead = fseek(file, offset, SEEK_SET) == 0 && fread(magic, sizeof(magic), 1, file) == 1;
-        sequence_ = magicRead && std::memcmp(magic, "WCGPRSL3", sizeof(magic)) == 0;
+        palette_ = magicRead && std::memcmp(magic, "WCGPRSL5", sizeof(magic)) == 0;
+        sequence_ = palette_ || (magicRead &&
+            (std::memcmp(magic, "WCGPRSL3", sizeof(magic)) == 0 ||
+             std::memcmp(magic, "WCGPRSL4", sizeof(magic)) == 0));
         animated_ = sequence_ || (magicRead && std::memcmp(magic, "WCGPRSL2", sizeof(magic)) == 0);
-        const unsigned regionCount = sequence_ ? unsigned(Regions) : animated_ ? unsigned(TimeGlyphs) : unsigned(Unselected);
+        const unsigned regionCount = palette_ ? unsigned(Regions) : sequence_ ? unsigned(LocalTimeGlyphs)
+            : animated_ ? unsigned(TimeGlyphs) : unsigned(Unselected);
         const bool header = magicRead && (animated_ || std::memcmp(magic, "WCGPRSL1", sizeof(magic)) == 0) &&
             fread(rowY_, sizeof(rowY_), 1, file) == 1 &&
             (!animated_ || fread(delays_, sizeof(delays_), 1, file) == 1) &&
@@ -104,22 +108,24 @@ public:
                 x += advance(ids[i]);
             }
         };
-        const auto points = [&](const Column& p, float y, unsigned value, bool plus) {
-            const unsigned ids[]{Plus, Digit + value / 100, Digit + value / 10 % 10, Digit + value % 10};
-            const unsigned begin = value >= 100 ? 1 : value >= 10 ? 2 : 3;
+        const auto points = [&](const Column& p, float y, unsigned value, bool plus, bool local) {
+            const unsigned base = !palette_ || local ? unsigned(Digit)
+                : plus ? unsigned(RivalEarnedGlyphs) : unsigned(RivalTotalGlyphs);
+            const unsigned ids[]{base + value / 100, base + value / 10 % 10, base + value % 10};
+            const unsigned begin = value >= 100 ? 0 : value >= 10 ? 1 : 2;
             unsigned number[4];
             unsigned used = 0;
-            if (plus) number[used++] = Plus;
-            for (unsigned i = begin; i < 4; ++i) number[used++] = ids[i];
+            if (plus) number[used++] = base + 10;
+            for (unsigned i = begin; i < 3; ++i) number[used++] = ids[i];
             glyphs(p, y, number, used);
         };
-        const auto time = [&](float y, unsigned ms) {
+        const auto time = [&](float y, unsigned ms, bool local) {
             if (!ms) return;
             ms = std::min(ms, 5999999u);
             const unsigned digits[]{ms / 600000, ms / 60000 % 10, 10, ms / 10000 % 6,
                                     ms / 1000 % 10, 11, ms / 100 % 10, ms / 10 % 10, ms % 10};
             unsigned ids[9];
-            for (unsigned i = 0; i < 9; ++i) ids[i] = TimeGlyphs + digits[i];
+            for (unsigned i = 0; i < 9; ++i) ids[i] = (palette_ && local ? LocalTimeGlyphs : TimeGlyphs) + digits[i];
             glyphs(columns_[5], y, ids, 9);
         };
 
@@ -143,22 +149,22 @@ public:
             caption(columns_[0], y, Rank + row.rank - 1);
             if (page == Page::Race) {
                 alpha = sequence_ ? frame.alpha[6] : frame.alpha[2];
-                if (sequence_) time(y, row.finishMs);
+                if (sequence_) time(y, row.finishMs, row.local);
             } else {
                 alpha = frame.alpha[2];
                 caption(columns_[1], y, (animated_ && row.local ? unsigned(LocalDrivers) : Drivers) + row.driver);
             }
             if (page != Page::Cup) {
                 alpha = frame.alpha[3];
-                points(columns_[2], y, row.racePoints, true);
+                points(columns_[2], y, row.racePoints, true, row.local);
             }
             const unsigned total = page == Page::Race
                 ? row.cupPoints - row.racePoints + std::min(row.racePoints, frames / FramesPerPoint)
                 : row.cupPoints;
             alpha = frame.alpha[4];
-            points(columns_[3], y, total, false);
+            points(columns_[3], y, total, false, row.local);
             alpha = frame.alpha[5];
-            caption(columns_[4], y, total == 1 ? Singular : Plural);
+            caption(columns_[4], y, (palette_ && !row.local ? RivalUnit : Singular) + (total != 1));
         }
 
         sceGuTexMode(GU_PSM_4444, 0, 0, GU_FALSE);
@@ -184,7 +190,9 @@ private:
     static_assert(sizeof(Frame) == 12);
     static constexpr unsigned Width = 512, Height = 256, Drivers = 24, Ranks = 12, IntroFrames = 71;
     enum { Rank = 2 * Drivers, Digit = Rank + Ranks, Plus = Digit + 10, Singular, Plural,
-           Unselected, Selected, LocalDrivers, TimeGlyphs = LocalDrivers + Drivers, Regions = TimeGlyphs + 12 };
+           Unselected, Selected, LocalDrivers, TimeGlyphs = LocalDrivers + Drivers,
+           LocalTimeGlyphs = TimeGlyphs + 12, RivalEarnedGlyphs = LocalTimeGlyphs + 12,
+           RivalTotalGlyphs = RivalEarnedGlyphs + 11, RivalUnit = RivalTotalGlyphs + 10, Regions = RivalUnit + 2 };
     // CtrlRaceResult stores tenths of a point and transfers two per update.
     static constexpr unsigned FramesPerPoint = 5;
     unsigned EntranceFrames(unsigned count) const
@@ -216,7 +224,7 @@ private:
     }
 
     uint16_t* pixels_ = nullptr;
-    bool animated_ = false, sequence_ = false;
+    bool animated_ = false, sequence_ = false, palette_ = false;
     float rowY_[Ranks]{};
     uint8_t delays_[Ranks]{};
     Portrait portrait_{};
