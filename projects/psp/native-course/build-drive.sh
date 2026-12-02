@@ -89,10 +89,11 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
   race_ui_dir=${RACE_UI_DIR:-$(dirname "$1")/../../Scene/UI}
   "${PYTHON:-python3}" "$source_dir/pack-race-hud.py" "$race_ui_dir/Race_E.szs" "$race_ui_dir/Race.szs" "$race_ui_dir/Font.szs" "$1" "$dest/race.ui" "${hud_options[@]}"
   "${PYTHON:-python3}" "$source_dir/pack-race-pause.py" "$race_ui_dir/Race.szs" "$race_ui_dir/Race_E.szs" "$race_ui_dir/Font.szs" "$dest/pause.ui"
+  "${PYTHON:-python3}" "$source_dir/pack-lakitu.py" "$3" "$dest/decode-texture" "$dest/lakitu.actor"
   # The driving build targets Luigi Circuit. Reuse the validated closed route
   # for the native rival in both the launcher and the benchmark package.
   "${PYTHON:-python3}" "$source_dir/pack-bench-route.py" "$1" "$dest/rival.route" 0 4 3 1
-  manifest+=(KINOKO-LICENSE Race/Common.szs Race/Course/beginner_course.szs race.ui pause.ui rival.route)
+  manifest+=(KINOKO-LICENSE Race/Common.szs Race/Course/beginner_course.szs race.ui pause.ui lakitu.actor rival.route)
 else
   if [[ -n ${PSP_KART_ROSTER:-} || ${PSP_KART_BANK:-0} == 1 ]]; then
     printf 'PSP_KART_ROSTER requires KINOKO_SOURCE and KINOKO_PSP_LIB.\n' >&2

@@ -48,6 +48,7 @@
 #include "farm-actors.h"
 #endif
 #include "race-hud-details.h"
+#include "race-lakitu.h"
 #include "race-leaderboard.h"
 #include "race-pause.h"
 #endif
@@ -952,8 +953,10 @@ static bool RunPreview()
 #if MKW_PSP_KINOKO
     KinokoDrive driving;
     RaceHud hud;
+    RaceLakitu lakitu;
     RacePause pause;
     if (!hud.Load(course.hud) || !pause.Load()) return false;
+    lakitu.Load();
 #else
     Driving driving;
 #endif
@@ -1574,6 +1577,9 @@ static bool RunPreview()
             }
 #endif
             driving.Step(input);
+#if MKW_PSP_KINOKO
+            lakitu.Step(driving.State(), driving.LakituState(), driving.RaceTimeMs());
+#endif
             ++textureTick;
 #if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
             if (launchHoldAt >= 0 && stage != 0 && remaining >= -140)
@@ -1970,6 +1976,7 @@ static bool RunPreview()
 #endif
 #if MKW_PSP_NATIVE_DRIVE
 #if MKW_PSP_KINOKO
+        if (!results) lakitu.Draw(kart, view);
         const bool endMenu = results && resultStage == ResultStage::EndMenu;
         if (endMenu) {
             pause.Draw(false, false, true, finalRound, canAdvance);

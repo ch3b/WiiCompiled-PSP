@@ -26,6 +26,10 @@ struct RaceBanner {
     unsigned id = 0, frame = 0; // 1 through 5 are the localized race cues.
 };
 
+struct KinokoLakituState {
+    bool wrongWay = false, inAction = false, beforeRespawn = false, inRespawn = false;
+};
+
 class KinokoDrive {
 public:
     KinokoDrive() = default;
@@ -51,6 +55,7 @@ public:
     bool GrandPrix() const { return grandPrix_; }
     unsigned Items() const { return mushrooms_; }
     RaceBanner Banner() const { return banner_; }
+    const KinokoLakituState& LakituState() const { return lakitu_; }
     unsigned Lap() const { return lap_; }
     float FrontSteer(unsigned player) const;
     unsigned FrontWheelCount(unsigned player) const;
@@ -87,6 +92,7 @@ private:
     RaceOrder racerOrder_;
     GrandPrixItems courseItems_;
     RaceBanner banner_{};
+    KinokoLakituState lakitu_{};
     WheelMotion wheels_[2]{};
     DriverMotion drivers_[2]{};
     unsigned raceTimeMs_ = 0, lap_ = 1, mushrooms_ = 0;

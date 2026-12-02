@@ -425,6 +425,8 @@ void KinokoDrive::ReadState()
         banner_ = {};
     }
     state_.checkpoint = race->player().checkpointId();
+    lakitu_ = {race->player().drivingWrongWay(), status.onBit(Kart::eStatus::InAction),
+               status.onBit(Kart::eStatus::BeforeRespawn), status.onBit(Kart::eStatus::InRespawn)};
     const auto milliseconds = [](const System::Timer& timer) {
         return timer.valid ? 60000u * timer.min + 1000u * timer.sec + timer.mil : 0u;
     };
