@@ -201,8 +201,11 @@ the 512-texel reference cooker for frame and image comparisons.
 
 Grand Prix ends when the local player crosses the finish line. If the rival
 crosses first, the local player keeps racing. Final placement uses recorded
-finish time and is held through the finish cue and the summary. Once the
-summary opens, Cross or Circle continues to Licence.
+finish time and is held through the finish cue and Results. The current
+Mushroom Cup opener shows each active entrant's final rank, portrait, race
+points and cup total. The rows use the supplied Grand Prix results layout,
+driver portraits, localized messages and entrance animation. A fresh Cross
+or Circle press continues to Licence.
 
 The opt-in `qa-kinoko-ghost.rkg` plays Luigi Circuit ghost input with its
 recorded vehicle physics and Time Trial inventory rules for replay comparison. The preview still draws the fixed Standard Kart M
@@ -242,7 +245,9 @@ python3 projects/psp/native-course/pack-bench-route.py \
 ```
 
 Add the `qa-gp-finish-flow` marker to wait on the summary, continue, and
-render the first frame of Licence before the benchmark exits.
+render the first frame of Licence before the benchmark exits. Write
+`manual` into the marker to leave Results open for a normal Cross or Circle
+press while keeping the same driving route.
 
 In PSPLINK, use Start and confirm Quit to end an active Grand Prix
 test early. Circle exits the ghost stress test. After the module exits

@@ -39,6 +39,7 @@
 #endif
 #if MKW_PSP_KINOKO
 #include "kinoko-drive.h"
+#include "race-leaderboard.h"
 #include "race-pause.h"
 #endif
 #else
@@ -1072,17 +1073,20 @@ static bool RunPreview()
         fclose(marker);
         benchUseItems = true;
     }
-    bool benchFinishFlow = false;
+    bool benchFinishFlow = false, benchAutoContinue = false;
     uint32_t resultsOpenedAt = 0;
     if (auto* marker = fopen("qa-gp-finish-flow", "rb")) {
-        fclose(marker);
+        // "manual" keeps the normal Results controls with the timed route.
         benchFinishFlow = benchGrandPrixRoute;
+        benchAutoContinue = benchFinishFlow && fgetc(marker) != 'm';
+        fclose(marker);
     }
 #endif
-    bool benchWheelSteering = false;
+    int benchWheelSteering = 0;
     if (auto* marker = fopen("qa-gp-wheel-steer", "rb")) {
+        const int mode = fgetc(marker);
+        benchWheelSteering = mode == 'r' ? 1 : mode == 'a' ? 2 : -1;
         fclose(marker);
-        benchWheelSteering = true;
     }
     bool benchSteering = false;
     if (auto* marker = fopen("qa-gp-steer", "rb")) {
@@ -1108,6 +1112,10 @@ static bool RunPreview()
     uint32_t trialStart = 0;
     bool trialLogged = false;
     bool resultsShown = false;
+    RaceLeaderboard leaderboard;
+    RaceLeaderboard::Row resultRows[2]{};
+    unsigned resultCount = 0;
+    unsigned resultFrames = 0;
 #endif
     constexpr bool culled = true;
 #else
@@ -1171,13 +1179,30 @@ static bool RunPreview()
             if (!resultsShown) {
                 resultsShown = true;
                 RaceLog("results-open race_ms=%u place=%u\n", driving.State().finishMs, driving.Place());
+                const unsigned count = driving.HasRival() ? 2 : 1;
+                const unsigned localRank = driving.Place();
+                if (localRank && localRank <= count && leaderboard.Load(pause.LeaderboardOffset())) {
+                    resultCount = count;
+                    const unsigned points = RaceLeaderboard::Points(count, localRank);
+                    resultRows[localRank - 1] = {race.driver, localRank, points, points, true};
+                    if (count == 2) {
+                        const unsigned rivalRank = 3 - localRank;
+                        const unsigned rivalPoints = RaceLeaderboard::Points(count, rivalRank);
+                        resultRows[rivalRank - 1] = {unsigned(rivalDriver), rivalRank, rivalPoints, rivalPoints, false};
+                    }
+                    for (unsigned i = 0; i < resultCount; ++i) {
+                        const auto& row = resultRows[i];
+                        RaceLog("results-row rank=%u driver=%u race_points=%u cup_points=%u\n",
+                                row.rank, row.driver, row.racePoints, row.cupPoints);
+                    }
+                }
 #if MKW_PSP_RACE_BENCH
                 resultsOpenedAt = sceKernelGetSystemTimeLow();
 #endif
             }
             bool leaveResults = resultsWereVisible && (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE));
 #if MKW_PSP_RACE_BENCH
-            leaveResults |= benchFinishFlow && sceKernelGetSystemTimeLow() - resultsOpenedAt >= 1500000;
+            leaveResults |= benchAutoContinue && sceKernelGetSystemTimeLow() - resultsOpenedAt >= 1500000;
 #endif
             if (leaveResults) {
                 RaceLog("results-continue race_ms=%u place=%u buttons=%04x\n",
@@ -1199,6 +1224,7 @@ static bool RunPreview()
             simulationAt = now;
         } else if (wasPaused || pause.Active()) {
             if (trialFrames) trialStart += now - simulationAt;
+            accumulated %= StepDenominator;
             simulationAt = now;
             if (!pause.Active()) acceptThrottle = false;
         }
@@ -1216,10 +1242,14 @@ static bool RunPreview()
             } else if (!benchFullRace) {
                 if (driving.State().stage == 2) ++benchRaceStep;
                 if (benchRaceStep >= 60 && benchRaceStep < 400) input.Buttons = PSP_CTRL_CROSS;
-                if (benchWheelSteering) {
-                    if (benchRaceStep >= 70 && benchRaceStep < 85) input.Lx = 167;
+                if (benchWheelSteering == 2) {
+                    if (benchRaceStep >= 80 && benchRaceStep < 120) input.Lx = 0;
+                    if (benchRaceStep >= 145 && benchRaceStep < 185) input.Lx = 255;
+                } else if (benchWheelSteering) {
+                    if (benchRaceStep >= 70 && benchRaceStep < 85)
+                        input.Lx = 128 - 39 * benchWheelSteering;
                     if (benchRaceStep >= 85 && benchRaceStep < 120) {
-                        input.Lx = 70;
+                        input.Lx = 128 + 58 * benchWheelSteering;
                         input.Buttons |= PSP_CTRL_RTRIGGER;
                     }
                 }
@@ -1346,6 +1376,7 @@ static bool RunPreview()
         unsigned drawingKart = 0;
 #if MKW_PSP_KINOKO
         const unsigned driverFrame = driving.DriverFrame();
+        const unsigned rivalDriverFrame = rivalSlot ? driving.DriverFrame(1) : 1;
         Batch rivalBounds{};
         const auto& rivalPosition = driving.RivalState().position;
         rivalBounds.center[0] = rivalPosition.x;
@@ -1427,7 +1458,7 @@ static bool RunPreview()
                 kartOwner = 2;
             }
             const auto frame = (flags >> DriverFrameShift) & 7;
-            if (frame && frame != (kartOwner == 2 ? 1u : driverFrame)) continue;
+            if (frame && frame != (kartOwner == 2 ? rivalDriverFrame : driverFrame)) continue;
             if ((flags & ItemBox) && !boxCount) continue;
             if ((flags & ItemBox) && !(flags & ItemQuestion) &&
                 ((flags & ItemFar) ? !distantCount : distantCount == boxCount)) continue;
@@ -1592,11 +1623,15 @@ static bool RunPreview()
         }
 #if MKW_PSP_NATIVE_DRIVE
 #if MKW_PSP_KINOKO
-        if (results) pause.Draw(true);
-        hud.Draw(driving.RaceTimeMs(), driving.Lap(), driving.GrandPrix() ? 0 : driving.Items(),
-                 kart.position, results,
-                 driving.GrandPrix() ? race.driver : 7u, rivalSlot ? &rivalPosition : nullptr, rivalDriver);
-        if (driving.GrandPrix()) hud.DrawGrandPrix(items.HudItem(driving.Items()), driving.Place(), results);
+        if (results) pause.Draw(true, !resultCount);
+        if (results && resultCount) {
+            leaderboard.Draw(resultRows, resultCount, resultFrames++);
+        } else {
+            hud.Draw(driving.RaceTimeMs(), driving.Lap(), driving.GrandPrix() ? 0 : driving.Items(),
+                     kart.position, results,
+                     driving.GrandPrix() ? race.driver : 7u, rivalSlot ? &rivalPosition : nullptr, rivalDriver);
+            if (driving.GrandPrix()) hud.DrawGrandPrix(items.HudItem(driving.Items()), driving.Place(), results);
+        }
         if (!results) {
             if (pause.Active()) pause.Draw();
             else hud.DrawBanner(driving.Banner());
@@ -1627,8 +1662,10 @@ static bool RunPreview()
         if (raceCaptureDue()) {
             const auto tick = captureRaceTicks[captureRaceNext++];
             Capture(tick, true, displayed);
-            RaceLog("race-tick-capture tick=%u race_ms=%u checkpoint=%u triangles=%u driver_frame=%u drift_steps=%u\n",
-                    tick, driving.RaceTimeMs(), kart.checkpoint, triangles, driverFrame, kart.driftSteps);
+            RaceLog("race-tick-capture tick=%u race_ms=%u checkpoint=%u triangles=%u driver_frame=%u "
+                    "drift_steps=%u rival_driver_frame=%u\n",
+                    tick, driving.RaceTimeMs(), kart.checkpoint, triangles, driverFrame, kart.driftSteps,
+                    rivalDriverFrame);
         }
 #endif
         if (captureBanners && displayedBanner.id && displayedBanner.frame >= 12 &&
