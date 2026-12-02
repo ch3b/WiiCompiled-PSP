@@ -199,6 +199,37 @@ def sample_light(image, coords):
                   fx * rgba[(y0 + 1) % height, (x0 + 1) % width]))
 
 
+def diffuse_lightmap(material):
+    stages = material.shader.stages
+    if len(material.layers) != 2 or len(stages) != 2:
+        return None
+    shadow, diffuse = stages
+    if any(not stage.enabled or stage.map_id not in (0, 1) or
+           stage.map_id != stage.coord_id or stage.ind_matrix or
+           stage.bias or stage.oper or stage.dest or not stage.clamp or
+           stage.bias_a or stage.oper_a or stage.dest_a or stage.scale_a or not stage.clamp_a
+           for stage in stages) or shadow.map_id == diffuse.map_id:
+        return None
+    light_layer = material.layers[shadow.map_id]
+    if light_layer.name != "kage" or light_layer.uwrap != 1 or light_layer.vwrap != 1:
+        return None
+    rgb = [(stage.sel_a, stage.sel_b, stage.sel_c, stage.sel_d, stage.scale) for stage in stages]
+    if rgb != [(2, 10, 8, 15, 0), (15, 8, 0, 15, 1)]:
+        return None
+    alpha = [(stage.sel_a_a, stage.sel_b_a, stage.sel_c_a, stage.sel_d_a) for stage in stages]
+    if alpha == [(7, 4, 6, 7), (7, 4, 5, 7)]:
+        keep_vertex_alpha = True
+    elif alpha == [(7, 4, 6, 7), (4, 7, 6, 0)] and all(stage.constant_a == 31 for stage in stages):
+        # K3A mixes the two map alphas. When coverage matters, preserve the
+        # materials whose authored coefficient is zero (diffuse alpha only).
+        if (material.blend_enabled or material.ref0) and material.constant_colors[3][3]:
+            return None
+        keep_vertex_alpha = False
+    else:
+        return None
+    return diffuse.map_id, light_layer, keep_vertex_alpha
+
+
 def posed_vertices(geometry, pose):
     result = geometry.vertices.points.copy()
     influences = geometry.influences.influences
@@ -209,6 +240,18 @@ def posed_vertices(geometry, pose):
             point = np.append(position, 1.0)
             result[index] = sum(weight.weight * (pose[weight.bone.name] @ point)[:3] for weight in weights)
     return result
+
+
+def rigid_bone_ids(geometry, bones):
+    influences = geometry.influences.influences
+    rigid = next(iter(influences.values())) if len(influences) == 1 else None
+    result = []
+    for index in range(len(geometry.vertices.points)):
+        weights = tuple((rigid or influences[index]).bone_weights.values())
+        if len(weights) != 1 or weights[0].weight != 1:
+            raise ValueError(f"{geometry.name} has a non-rigid vertex at {index}")
+        result.append(bones[weights[0].bone.name])
+    return np.array(result, dtype=np.uint8)[geometry.vertices.face_indices]
 
 
 def road_textures(image, key, textures):
@@ -289,18 +332,23 @@ def vertex_color_surface(material, geometry, textures):
 
 
 def model_batches(brres, sky, images, textures, batches, placement=None,
-                  kart_part=None, driving=False, pose=None, wheel=0, driver_frame=0, full_road=False, item_box=False, kart_slot=0, part_transform=None):
+                  kart_part=None, driving=False, pose=None, wheel=0, driver_frame=0,
+                  full_road=False, item_box=False, kart_slot=0, part_transform=None,
+                  rigid_bones=None):
     for model in brres.models:
         if kart_part and model.name != kart_part:
             continue
         for polygon in model.objects:
             material = polygon.material
             geom = polygon.get_decoded()
+            bone_ids = rigid_bone_ids(geom, rigid_bones) if rigid_bones is not None else None
             # The PSP pass uses the authored arrow gradient from the boost material.
             is_boost = tuple(layer.name for layer in material.layers) == (
                 "ef_rainbowRed2", "ef_arrowBumpS", "ef_arrowGradS",
             )
-            layer = material.layers[2 if is_boost else 0] if material.layers else None
+            lightmap = diffuse_lightmap(material)
+            layer_index = 2 if is_boost else lightmap[0] if lightmap else 0
+            layer = material.layers[layer_index] if material.layers else None
             scroll = boost_scroll(material, 2) if is_boost else None
             specular = layer is not None and layer.map_mode == 4
             if layer is None:
@@ -373,17 +421,21 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
             stages = material.shader.stages
             if stages[-1].scale == 1:
                 flags |= DOUBLE_RGB
-            if len(material.layers) > 1 and material.layers[1].name.endswith("_kage_04"):
-                light_uv = uv_for(geom, material.layers[1])
-                light = sample_light(images[material.layers[1].name], light_uv)
+            if lightmap or (len(material.layers) > 1 and material.layers[1].name.endswith("_kage_04")):
+                light_layer = lightmap[1] if lightmap else material.layers[1]
+                light = sample_light(images[light_layer.name], uv_for(geom, light_layer))
                 # The terrain TEV stage mixes its authored shadow colour
                 # with the original vertex colour using the lightmap RGB.
                 shadow = np.array(material.colors[0][:3])
                 colors[..., :3] = shadow + (colors[..., :3] - shadow) * light[..., :3]
+                if lightmap and not lightmap[2]:
+                    colors[..., 3] = 255
 
             cell_size = DRIVE_CELL_SIZE if driving else CELL_SIZE
             for i, (pos, tex, col) in enumerate(zip(positions, uv, colors.astype(np.uint8))):
-                cell = (0, 0) if sky or kart_part or item_box else tuple(np.floor(pos.mean(axis=0)[[0, 2]] / cell_size))
+                cell = (0, 0) if sky or kart_part or item_box or bone_ids is not None else tuple(
+                    np.floor(pos.mean(axis=0)[[0, 2]] / cell_size)
+                )
                 if road_keys:
                     for tile, triangle in road_triangles(tex, col, pos, road_keys):
                         batches[tile, flags, *cell, kart_slot].append(triangle)
@@ -393,6 +445,8 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
                     ]
                     if specular:
                         triangle = [(*vertex, *normal) for vertex, normal in zip(triangle, normals[i])]
+                    if bone_ids is not None:
+                        triangle = [(*vertex, bone) for vertex, bone in zip(triangle, bone_ids[i])]
                     batches[texture_key, flags, *cell, kart_slot].append(triangle)
 
 
