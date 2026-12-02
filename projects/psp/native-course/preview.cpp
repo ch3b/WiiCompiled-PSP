@@ -36,6 +36,7 @@
 #include "race-log.h"
 #if MKW_PSP_QA_DIRECT_COURSE
 #include "qa-direct-course.h"
+#include <Common.hh>
 #endif
 #if MKW_PSP_RACE_BENCH
 #include "race-bench-route.h"
@@ -876,10 +877,12 @@ constexpr GrandPrixCourse MushroomCup[]{
 
 #if MKW_PSP_QA_DIRECT_COURSE
 constexpr GrandPrixCourse DirectOnlyCourses[]{
-    {7, "courses/truck_course/course.psp", "courses/truck_course/race.ui",
-         "Race/Course/truck_course.szs", "courses/truck_course/rival.route"},
-    {28, "courses/old_koopa_64/course.psp", "courses/old_koopa_64/race.ui",
-          "Race/Course/old_koopa_64.szs", "courses/old_koopa_64/rival.route"},
+    {unsigned(Kinoko::Course::Moonview_Highway),
+     "courses/truck_course/course.psp", "courses/truck_course/race.ui",
+     "Race/Course/truck_course.szs", "courses/truck_course/rival.route"},
+    {unsigned(Kinoko::Course::N64_Bowsers_Castle),
+     "courses/old_koopa_64/course.psp", "courses/old_koopa_64/race.ui",
+     "Race/Course/old_koopa_64.szs", "courses/old_koopa_64/rival.route"},
 };
 #endif
 
