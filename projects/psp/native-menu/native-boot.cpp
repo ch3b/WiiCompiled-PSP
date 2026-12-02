@@ -801,7 +801,9 @@ private:
     {
         switch (screen_) {
         case MenuScreen::Licence:
+#if !MKW_PSP_NATIVE_DRIVE
             sceKernelExitGame();
+#endif
             return false;
         case MenuScreen::Main:
         case MenuScreen::Mii: return ShowLicence(licenceSlot_);
@@ -958,6 +960,9 @@ bool RunNativeMenu(bool firstFrameOnly = false)
 #endif
     bool shown = false;
     for (;;) {
+#if MKW_PSP_NATIVE_DRIVE
+        if (PspHomeExitRequested()) break;
+#endif
         const auto now = sceKernelGetSystemTimeLow();
         SceCtrlData pad{};
         unsigned pressed = 0;
@@ -1009,7 +1014,7 @@ void PspFinishRaceHandoff()
 extern "C" int PspMenuBoot()
 {
 #if MKW_PSP_NATIVE_DRIVE
-    while (RunNativeMenu()) {
+    while (!PspHomeExitRequested() && RunNativeMenu() && !PspHomeExitRequested()) {
         if (!PspRunLuigiDrive(pendingRace)) return 1;
 #if MKW_PSP_RACE_BENCH
         if (auto* marker = std::fopen("qa-gp-finish-flow", "rb")) {

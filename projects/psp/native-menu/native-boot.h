@@ -15,3 +15,7 @@ struct PspRaceRequest {
 
 const PspRaceRequest* PspPendingRace();
 void PspFinishRaceHandoff();
+
+#if MKW_PSP_NATIVE_DRIVE
+bool PspHomeExitRequested();
+#endif

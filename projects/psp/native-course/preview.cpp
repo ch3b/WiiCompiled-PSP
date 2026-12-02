@@ -1382,6 +1382,7 @@ static bool RunPreview()
 #endif
         SceCtrlData input{};
 #if MKW_PSP_NATIVE_DRIVE
+        if (PspHomeExitRequested()) break;
         unsigned pressed = 0;
 #if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
         const bool probing = inputGap && driving.State().stage == 2 && driving.RaceTimeMs() >= 1001;
@@ -2180,7 +2181,7 @@ bool PspDirectCourseQa::Run(const Selection& selection)
 bool PspRunLuigiDrive(const PspRaceRequest& request)
 {
     GrandPrixSession cup;
-    for (; cup.round < std::size(MushroomCup); ++cup.round) {
+    for (; !PspHomeExitRequested() && cup.round < std::size(MushroomCup); ++cup.round) {
         auto action = RaceAction::ReturnToLicence;
         if (!RunDrive(request, MushroomCup[cup.round], cup, action)) return false;
         if (action != RaceAction::NextRace) return true;
