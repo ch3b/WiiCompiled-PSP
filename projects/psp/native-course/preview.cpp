@@ -1062,11 +1062,13 @@ static bool RunPreview()
         fclose(marker);
         benchUseItems = true;
     }
-    bool benchFinishFlow = false;
+    bool benchFinishFlow = false, benchAutoContinue = false;
     uint32_t resultsOpenedAt = 0;
     if (auto* marker = fopen("qa-gp-finish-flow", "rb")) {
-        fclose(marker);
+        // "manual" keeps the normal Results controls with the timed route.
         benchFinishFlow = benchGrandPrixRoute;
+        benchAutoContinue = benchFinishFlow && fgetc(marker) != 'm';
+        fclose(marker);
     }
 #endif
     int benchWheelSteering = 0;
@@ -1168,7 +1170,7 @@ static bool RunPreview()
             }
             bool leaveResults = resultsWereVisible && (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE));
 #if MKW_PSP_RACE_BENCH
-            leaveResults |= benchFinishFlow && sceKernelGetSystemTimeLow() - resultsOpenedAt >= 1500000;
+            leaveResults |= benchAutoContinue && sceKernelGetSystemTimeLow() - resultsOpenedAt >= 1500000;
 #endif
             if (leaveResults) {
                 RaceLog("results-continue race_ms=%u place=%u buttons=%04x\n",
@@ -1190,6 +1192,7 @@ static bool RunPreview()
             simulationAt = now;
         } else if (wasPaused || pause.Active()) {
             if (trialFrames) trialStart += now - simulationAt;
+            accumulated %= StepDenominator;
             simulationAt = now;
             if (!pause.Active()) acceptThrottle = false;
         }
