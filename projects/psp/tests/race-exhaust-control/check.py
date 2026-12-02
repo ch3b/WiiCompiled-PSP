@@ -7,6 +7,14 @@ import subprocess
 import tempfile
 
 
+PRODUCTION_RUNTIME_HEADERS = {
+    '#include "abi_bridge.h"',
+    '#include "memory.h"',
+    '#include "ppc_runtime.h"',
+    '#include "recomp_mod_loader.h"',
+}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("translated_source", type=Path,
@@ -26,7 +34,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="psp-exhaust-control-") as scratch:
         original = Path(scratch) / "original.cpp"
         executable = Path(scratch) / "compare"
-        original.write_text(body, encoding="utf-8")
+        # Keep the supplied routine and its original diagnostic line numbers.
+        # Build it with the host oracle's memory and event callbacks.
+        lines = (line if line not in PRODUCTION_RUNTIME_HEADERS else "" for line in body.splitlines())
+        original.write_text('#include "guest_abi/guest_abi.h"\n' + first + "\n".join(lines),
+                            encoding="utf-8")
         subprocess.run([
             os.environ.get("CXX", "c++"), "-std=c++20", "-O2",
             "-I", str(fixtures), "-I", str(root / "runtime/include"),
