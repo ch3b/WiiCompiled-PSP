@@ -5,14 +5,25 @@
 #include <pspgum.h>
 #include <pspkernel.h>
 
+#include "course-format.h"
+
+#ifndef MKW_PSP_KART_BANK
+#define MKW_PSP_KART_BANK 0
+#endif
+#if MKW_PSP_KART_BANK
+#include "course-bank.h"
+#endif
+
 #include <algorithm>
 #include <cstdarg>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <malloc.h>
 #include <iterator>
+#include <memory>
 
 #ifndef MKW_PSP_NATIVE_DRIVE
 #define MKW_PSP_NATIVE_DRIVE 0
@@ -29,6 +40,7 @@
 #if MKW_PSP_KINOKO
 #include "kinoko-drive.h"
 #include "race-driver-pose.h"
+#include "race-leaderboard.h"
 #include "race-pause.h"
 #endif
 #else
@@ -122,9 +134,9 @@ struct RaceHud {
         free(pixels);
     }
 
-    bool Load()
+    bool Load(const char* path)
     {
-        auto* file = fopen("race.ui", "rb");
+        auto* file = fopen(path, "rb");
         if (!file) return false;
         char version[8];
         const bool versionRead = fread(version, sizeof(version), 1, file) == 1;
@@ -331,22 +343,9 @@ struct RaceHud {
 };
 #endif
 
-struct Header {
-    char version[8];
-    uint32_t bytes, textureCount, batchCount, triangles, reserved;
-    float start[3], heading;
-};
-
-struct Texture {
-    uint32_t offset;
-    uint16_t width, height, flags;
-    uint8_t repeatU, repeatV;
-};
-
-struct Batch {
-    uint32_t vertices, indices, count, material;
-    float center[3], radius;
-};
+using Header = CourseHeader;
+using Texture = CourseTexture;
+using Batch = CourseBatch;
 
 struct KartVariants {
     const uint8_t* pairs = nullptr;
@@ -354,7 +353,22 @@ struct KartVariants {
     unsigned count = 0;
 };
 
-static_assert(sizeof(Header) == 44 && sizeof(Texture) == 12 && sizeof(Batch) == 32);
+class CourseBuffer {
+public:
+    uint8_t* Reserve(size_t bytes)
+    {
+        if (bytes > capacity) {
+            data.reset();
+            data.reset(static_cast<uint8_t*>(memalign(64, bytes)));
+            capacity = data ? bytes : 0;
+        }
+        return data.get();
+    }
+
+private:
+    std::unique_ptr<uint8_t, decltype(&std::free)> data{nullptr, &std::free};
+    size_t capacity = 0;
+};
 
 struct Camera {
     ScePspFVector3 eye, target;
@@ -627,7 +641,8 @@ bool Valid(const uint8_t* payload, size_t size, KartVariants& variants)
         if (!count || !Fits(size, offset, 1 + 2 * count + header.batchCount)) return false;
         variants = {payload + offset + 1, payload + offset + 1 + 2 * count, count};
         for (unsigned i = 0; i < count; ++i) {
-            if (variants.pairs[2*i] >= 24 || variants.pairs[2*i + 1] >= 18) return false;
+            constexpr unsigned VehicleCount = MKW_PSP_KART_BANK ? 36 : 18;
+            if (variants.pairs[2*i] >= 24 || variants.pairs[2*i + 1] >= VehicleCount) return false;
         }
     }
     const auto* textures = reinterpret_cast<const Texture*>(payload + sizeof(Header));
@@ -687,10 +702,10 @@ public:
         free(bytes_);
     }
 
-    bool Load(const Header& course, const Batch* batches, const KartVariants& variants,
+    bool Load(const char* path, const Header& course, const Batch* batches, const KartVariants& variants,
               unsigned kartSlot, unsigned rivalSlot, std::span<const uint16_t> drawn)
     {
-        auto* file = fopen("driver.psp", "rb");
+        auto* file = fopen(path, "rb");
         if (!file) return false;
         const long length = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
         const bool readable = length >= long(sizeof(FileHeader)) && length <= 4 * 1024 * 1024 &&
@@ -861,7 +876,44 @@ void Log(const char* event, unsigned view, bool culled, unsigned frames, unsigne
 } // namespace
 
 #if MKW_PSP_NATIVE_DRIVE
-bool PspRunLuigiDrive(const PspRaceRequest& request)
+namespace {
+struct GrandPrixCourse {
+    unsigned id;
+    const char *mesh, *hud, *archive, *rival, *driverSkin;
+};
+
+constexpr GrandPrixCourse MushroomCup[]{
+    {8, "course.psp", "race.ui", "Race/Course/beginner_course.szs", "rival.route", "driver.psp"},
+    {1, "courses/farm/course.psp", "courses/farm/race.ui", "Race/Course/farm_course.szs",
+        "courses/farm/rival.route", "courses/farm/driver.psp"},
+    {2, "courses/kinoko/course.psp", "courses/kinoko/race.ui", "Race/Course/kinoko_course.szs",
+        "courses/kinoko/rival.route", "courses/kinoko/driver.psp"},
+    {4, "courses/factory/course.psp", "courses/factory/race.ui", "Race/Course/factory_course.szs",
+        "courses/factory/rival.route", "courses/factory/driver.psp"},
+};
+
+enum class RaceAction { ReturnToLicence, NextRace };
+
+struct GrandPrixSession {
+    unsigned round = 0;
+    unsigned totals[2]{};
+};
+
+bool HasSuccessor(const GrandPrixSession& cup)
+{
+    if (cup.round + 1 >= std::size(MushroomCup)) return false;
+    const auto& next = MushroomCup[cup.round + 1];
+    for (const char* path : {next.mesh, next.hud, next.archive}) {
+        auto* file = fopen(path, "rb");
+        if (!file) return false;
+        fclose(file);
+    }
+    return true;
+}
+}
+
+static bool RunDrive(const PspRaceRequest& request, [[maybe_unused]] GrandPrixSession& cup,
+                     [[maybe_unused]] RaceAction& action)
 #else
 static bool RunPreview()
 #endif
@@ -869,17 +921,40 @@ static bool RunPreview()
 #if MKW_PSP_NATIVE_DRIVE
     const auto loadStarted = sceKernelGetSystemTimeLow();
     const RaceLogSession logSession;
+    const auto& course = MushroomCup[cup.round];
 #if MKW_PSP_KINOKO
     KinokoDrive driving;
     RaceHud hud;
     RacePause pause;
-    if (!hud.Load() || !pause.Load()) return false;
+    if (!hud.Load(course.hud) || !pause.Load()) return false;
 #else
     Driving driving;
 #endif
+    RaceLog("gp-course id=%u round=%u\n", course.id, cup.round + 1);
     LogDrive("loading", 0, 0, 0, 0, driving.State());
 #endif
+#if MKW_PSP_KINOKO
+    // Keep the aligned course buffer across menu visits, as the physics
+    // arena does. Reallocating it can fail once the PSP heap fragments.
+    static CourseBuffer courseStorage;
+#else
+    CourseBuffer courseStorage;
+#endif
+    KartVariants variants;
+#if MKW_PSP_KART_BANK
+    const auto loaded = PspCourseBank::Load(courseStorage, request.driver, request.vehicle, course.mesh);
+    auto* payload = loaded.payload;
+    const auto size = loaded.size;
+    if (!payload || !Valid(payload, size, variants)) {
+        RaceLog("banked-course-load-failed driver=%u vehicle=%u\n", request.driver, request.vehicle);
+        return false;
+    }
+#else
+#if MKW_PSP_NATIVE_DRIVE
+    auto* file = fopen(course.mesh, "rb");
+#else
     auto* file = fopen("course.psp", "rb");
+#endif
     if (!file) return false;
     if (fseek(file, 0, SEEK_END) != 0) {
         fclose(file);
@@ -890,14 +965,18 @@ static bool RunPreview()
         fclose(file);
         return false;
     }
-    auto* payload = static_cast<uint8_t*>(memalign(64, size));
-    const auto bytes = payload ? fread(payload, 1, size, file) : 0;
-    fclose(file);
-    KartVariants variants;
-    if (bytes != size_t(size) || !Valid(payload, size, variants)) {
-        free(payload);
+    auto* payload = courseStorage.Reserve(size);
+    if (!payload) {
+        fclose(file);
+#if MKW_PSP_NATIVE_DRIVE
+        RaceLog("course-buffer-allocation-failed bytes=%ld\n", size);
+#endif
         return false;
     }
+    const auto bytes = fread(payload, 1, size, file);
+    fclose(file);
+    if (bytes != size_t(size) || !Valid(payload, size, variants)) return false;
+#endif
     sceKernelDcacheWritebackRange(payload, size);
     const auto& header = *reinterpret_cast<const Header*>(payload);
     const auto* textures = reinterpret_cast<const Texture*>(payload + sizeof(Header));
@@ -929,7 +1008,8 @@ static bool RunPreview()
             break;
         }
     }
-    const bool drivingLoaded = driving.Load(start, yaw, race, rivalSlot ? rivalDriver : -1);
+    const bool drivingLoaded = driving.Load(start, yaw, race, rivalSlot ? rivalDriver : -1,
+                                            course.id, course.archive, course.rival);
     if (!driving.HasRival()) rivalSlot = 0;
 #else
     const bool drivingLoaded = driving.Load(start, yaw, race);
@@ -940,9 +1020,13 @@ static bool RunPreview()
 #else
         LogDrive("collision-load-failed", 0, 0, 0, 0, driving.State());
 #endif
-        free(payload);
         return false;
     }
+#if MKW_PSP_KINOKO
+    const unsigned frontWheelCount[] = {
+        driving.FrontWheelCount(0), rivalSlot ? driving.FrontWheelCount(1) : 0,
+    };
+#endif
     const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr());
     const uint8_t* textureData[128]{};
 #if MKW_PSP_KINOKO
@@ -980,9 +1064,9 @@ static bool RunPreview()
 #if MKW_PSP_KINOKO
     DriverSkin driverSkin;
     if (memcmp(header.version, "WCTRACK7", 8) == 0 &&
-        !driverSkin.Load(header, batches, variants, kartSlot, rivalSlot, {drawBatches, drawCount})) {
+        !driverSkin.Load(course.driverSkin, header, batches, variants, kartSlot, rivalSlot,
+                         {drawBatches, drawCount})) {
         RaceLog("driver-rig load failed\n");
-        free(payload);
         return false;
     }
     // Radius about the model origin encloses the shell at any spin and tilt,
@@ -1124,8 +1208,8 @@ static bool RunPreview()
 #endif
     RaceBenchRoute benchRoute;
 #if MKW_PSP_KINOKO
-    const bool benchGrandPrixRoute = driving.GrandPrix() && benchRoute.Load();
-    const bool benchFullRace = !driving.GrandPrix() || benchGrandPrixRoute;
+    const bool benchGrandPrixRoute = !cup.round && driving.GrandPrix() && benchRoute.Load();
+    const bool benchFullRace = cup.round || !driving.GrandPrix() || benchGrandPrixRoute;
 #else
     constexpr bool benchGrandPrixRoute = false;
     constexpr bool benchFullRace = false;
@@ -1167,11 +1251,13 @@ static bool RunPreview()
         fclose(marker);
         benchUseItems = true;
     }
-    bool benchFinishFlow = false;
+    bool benchFinishFlow = false, benchAutoContinue = false;
     uint32_t resultsOpenedAt = 0;
     if (auto* marker = fopen("qa-gp-finish-flow", "rb")) {
-        fclose(marker);
+        // "manual" keeps the normal Results controls with the timed route.
         benchFinishFlow = benchGrandPrixRoute;
+        benchAutoContinue = benchFinishFlow && fgetc(marker) != 'm';
+        fclose(marker);
     }
 #endif
     int benchWheelSteering = 0;
@@ -1204,6 +1290,17 @@ static bool RunPreview()
     uint32_t trialStart = 0;
     bool trialLogged = false;
     bool resultsShown = false;
+    RaceLeaderboard leaderboard;
+    RaceLeaderboard::Row resultRows[2]{};
+    unsigned resultCount = 0;
+    using ResultPage = RaceLeaderboard::Page;
+    ResultPage resultPage = ResultPage::Race;
+    enum class ResultStage { Table, LeavingTable, EndMenu };
+    ResultStage resultStage = ResultStage::Table;
+    unsigned resultFrames = 0, resultExit = 0, resultTimeout = 600;
+    const bool finalRound = cup.round + 1 == std::size(MushroomCup);
+    const bool canAdvance = finalRound || HasSuccessor(cup);
+    RaceLeaderboard::Row cupRows[2]{};
 #endif
     constexpr bool culled = true;
 #else
@@ -1267,18 +1364,93 @@ static bool RunPreview()
             if (!resultsShown) {
                 resultsShown = true;
                 RaceLog("results-open race_ms=%u place=%u\n", driving.State().finishMs, driving.Place());
+                const unsigned count = driving.HasRival() ? 2 : 1;
+                const unsigned localRank = driving.Place();
+                if (localRank && localRank <= count && leaderboard.Load(pause.LeaderboardOffset())) {
+                    resultCount = count;
+                    const unsigned localPoints = RaceLeaderboard::Points(count, localRank);
+                    cup.totals[0] += localPoints;
+                    resultRows[localRank - 1] =
+                        {race.driver, localRank, localPoints, cup.totals[0], true, driving.State().finishMs};
+                    if (count == 2) {
+                        const unsigned rivalRank = 3 - localRank;
+                        const unsigned rivalPoints = RaceLeaderboard::Points(count, rivalRank);
+                        cup.totals[1] += rivalPoints;
+                        resultRows[rivalRank - 1] = {unsigned(rivalDriver), rivalRank, rivalPoints, cup.totals[1],
+                                                     false, driving.RivalState().finishMs};
+                    }
+                    std::copy_n(resultRows, resultCount, cupRows);
+                    if (count == 2 && (cupRows[0].cupPoints < cupRows[1].cupPoints ||
+                                       (cupRows[0].cupPoints == cupRows[1].cupPoints && cupRows[1].local)))
+                        std::swap(cupRows[0], cupRows[1]);
+                    for (unsigned i = 0; i < resultCount; ++i) {
+                        cupRows[i].rank = i + 1;
+                        const auto& row = resultRows[i];
+                        RaceLog("results-row rank=%u driver=%u race_points=%u cup_points=%u\n",
+                                row.rank, row.driver, row.racePoints, row.cupPoints);
+                        RaceLog("results-time rank=%u finish_ms=%u\n", row.rank, row.finishMs);
+                    }
+                }
+                if (!resultCount || !leaderboard.SupportsSequence() || !pause.HasEndMenu())
+                    resultPage = ResultPage::Legacy;
 #if MKW_PSP_RACE_BENCH
                 resultsOpenedAt = sceKernelGetSystemTimeLow();
 #endif
             }
-            bool leaveResults = resultsWereVisible && (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE));
+            if (resultPage == ResultPage::Legacy) {
+                bool leave = resultsWereVisible && (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE));
 #if MKW_PSP_RACE_BENCH
-            leaveResults |= benchFinishFlow && sceKernelGetSystemTimeLow() - resultsOpenedAt >= 1500000;
+                leave |= benchAutoContinue && sceKernelGetSystemTimeLow() - resultsOpenedAt >= 1500000;
 #endif
-            if (leaveResults) {
-                RaceLog("results-continue race_ms=%u place=%u buttons=%04x\n",
-                        driving.State().finishMs, driving.Place(), pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE));
-                break;
+                if (leave) {
+                    RaceLog("results-continue race_ms=%u place=%u buttons=%04x\n",
+                            driving.State().finishMs, driving.Place(), pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE));
+                    break;
+                }
+            } else if (resultStage == ResultStage::Table) {
+                const auto* rows = resultPage == ResultPage::Race ? resultRows : cupRows;
+                // PAL Pages::Leaderboard sets a 600-frame deadline on activation,
+                // extending it while any result control is still updating.
+                const bool ready = leaderboard.CanAdvance(rows, resultCount, resultPage, resultFrames);
+                if (!ready) ++resultTimeout;
+                constexpr unsigned LeaderboardActions = PSP_CTRL_CROSS | PSP_CTRL_CIRCLE | PSP_CTRL_START;
+                if (ready && ((pressed & LeaderboardActions) || resultFrames >= resultTimeout)) {
+                    resultStage = ResultStage::LeavingTable;
+                    resultExit = 0;
+                }
+            } else if (resultStage == ResultStage::LeavingTable) {
+                if (++resultExit == RaceLeaderboard::ExitFrames) {
+                    if (resultPage == ResultPage::Race) {
+                        resultPage = ResultPage::Cup;
+                        resultStage = ResultStage::Table;
+                        resultFrames = resultExit = 0;
+                        resultTimeout = 600;
+                        RaceLog("cup-standings-open round=%u\n", cup.round + 1);
+                        for (unsigned i = 0; i < resultCount; ++i) {
+                            const auto& row = cupRows[i];
+                            RaceLog("cup-row rank=%u driver=%u cup_points=%u\n", row.rank, row.driver, row.cupPoints);
+                        }
+                    } else {
+                        resultStage = ResultStage::EndMenu;
+                        RaceLog("gp-end-open round=%u final=%u next_enabled=%u\n",
+                                cup.round + 1, unsigned(finalRound), unsigned(canAdvance));
+                    }
+                }
+            } else {
+                const auto endAction = pause.UpdateEnd(pressed, finalRound, canAdvance);
+                if (endAction == RacePause::EndAction::Next) {
+                    if (!finalRound) {
+                        action = RaceAction::NextRace;
+                        RaceLog("gp-next-race from=%u to=%u\n", course.id, MushroomCup[cup.round + 1].id);
+                    } else {
+                        RaceLog("gp-cup-finished round=%u\n", cup.round + 1);
+                    }
+                    break;
+                }
+                if (endAction == RacePause::EndAction::Quit) {
+                    RaceLog("gp-end-quit round=%u\n", cup.round + 1);
+                    break;
+                }
             }
         } else if ((!grandPrix && !wasPaused && (pressed & PSP_CTRL_CIRCLE)) ||
                    (!finished && !pause.Update(pressed, driving.State().stage, driving.RaceTimeMs()))) {
@@ -1295,6 +1467,7 @@ static bool RunPreview()
             simulationAt = now;
         } else if (wasPaused || pause.Active()) {
             if (trialFrames) trialStart += now - simulationAt;
+            accumulated %= StepDenominator;
             simulationAt = now;
             if (!pause.Active()) acceptThrottle = false;
         }
@@ -1305,8 +1478,10 @@ static bool RunPreview()
         if (!acceptThrottle) input.Buttons &= ~PSP_CTRL_CROSS;
         while (accumulated >= StepDenominator) {
 #if MKW_PSP_RACE_BENCH
-            input.Lx = input.Ly = 128;
-            input.Buttons = 0;
+            if (benchGrandPrixRoute || !benchFullRace) {
+                input.Lx = input.Ly = 128;
+                input.Buttons = 0;
+            }
             if (benchGrandPrixRoute) {
                 benchRoute.Steer(driving.State(), input);
             } else if (!benchFullRace) {
@@ -1554,7 +1729,7 @@ static bool RunPreview()
                     auto model = part ? driving.Wheel(part - 1, player) : driving.Model(player);
                     sceGumLoadMatrix(&model);
                     if (part) {
-                        if (part <= 2) {
+                        if (part <= frontWheelCount[player]) {
                             const auto angle = driving.FrontSteer(player);
                             if (angle != 0.f) sceGumRotateY(angle);
                         }
@@ -1701,11 +1876,21 @@ static bool RunPreview()
         }
 #if MKW_PSP_NATIVE_DRIVE
 #if MKW_PSP_KINOKO
-        if (results) pause.Draw(true);
-        hud.Draw(driving.RaceTimeMs(), driving.Lap(), driving.GrandPrix() ? 0 : driving.Items(),
-                 kart.position, results,
-                 driving.GrandPrix() ? race.driver : 7u, rivalSlot ? &rivalPosition : nullptr, rivalDriver);
-        if (driving.GrandPrix()) hud.DrawGrandPrix(items.HudItem(driving.Items()), driving.Place(), results);
+        const bool endMenu = results && resultStage == ResultStage::EndMenu;
+        if (endMenu) {
+            pause.Draw(false, false, true, finalRound, canAdvance);
+        } else if (results) {
+            pause.Draw(true, !resultCount, false, false, true, resultPage != ResultPage::Legacy);
+        }
+        if (results && resultCount && !endMenu) {
+            leaderboard.Draw(resultPage == ResultPage::Cup ? cupRows : resultRows,
+                             resultCount, resultFrames++, resultPage, resultExit);
+        } else if (!endMenu) {
+            hud.Draw(driving.RaceTimeMs(), driving.Lap(), driving.GrandPrix() ? 0 : driving.Items(),
+                     kart.position, results,
+                     driving.GrandPrix() ? race.driver : 7u, rivalSlot ? &rivalPosition : nullptr, rivalDriver);
+            if (driving.GrandPrix()) hud.DrawGrandPrix(items.HudItem(driving.Items()), driving.Place(), results);
+        }
         if (!results) {
             if (pause.Active()) pause.Draw();
             else hud.DrawBanner(driving.Banner());
@@ -1829,9 +2014,21 @@ static bool RunPreview()
 #endif
 #endif
     sceGuTerm();
-    free(payload);
     return true;
 }
+
+#if MKW_PSP_NATIVE_DRIVE
+bool PspRunLuigiDrive(const PspRaceRequest& request)
+{
+    GrandPrixSession cup;
+    for (; cup.round < std::size(MushroomCup); ++cup.round) {
+        auto action = RaceAction::ReturnToLicence;
+        if (!RunDrive(request, cup, action)) return false;
+        if (action != RaceAction::NextRace) return true;
+    }
+    return true;
+}
+#endif
 
 #if !MKW_PSP_NATIVE_DRIVE
 int main()

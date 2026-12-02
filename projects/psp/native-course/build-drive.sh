@@ -3,6 +3,7 @@ set -euo pipefail
 if [[ $# != 5 ]]; then
   printf 'Usage: %s beginner_course.szs mdf_kart-lg.szs Common.szs menu-pack-directory output-directory\n' "$0" >&2
   printf 'Optional: PSP_KART_ROSTER=/path/to/roster.txt for extra driver/vehicle archives with Kinoko.\n' >&2
+  printf 'Use PSP_KART_BANK=1 to build the full stock roster, or use both options for a subset.\n' >&2
   exit 2
 fi
 source_dir=$(cd "$(dirname "$0")" && pwd)
@@ -27,31 +28,50 @@ physics="$source_dir/driving.cpp"
 extra_libs=
 extra_sources=()
 art_options=()
+driver_options=()
 manifest=(EBOOT.PBP course.psp {cup,driver,kart,licence,mii,start}.ui)
+if [[ -f "$4/licence.view" ]]; then
+  cp "$4/licence.view" "$dest/licence.view"
+  manifest+=(licence.view)
+fi
 if [[ -n ${KINOKO_SOURCE:-} ]]; then
   : "${KINOKO_PSP_LIB:?Set KINOKO_PSP_LIB to the PSP physics library}"
   cxx+=(-std=c++23 -fshort-wchar -DREVOLUTION -DMKW_PSP_KINOKO=1
         -isystem "$KINOKO_SOURCE/include" -isystem "$KINOKO_SOURCE/source")
+  roster=${PSP_KART_ROSTER:-}
+  if [[ ${PSP_KART_BANK:-0} == 1 ]]; then
+    if [[ -z $roster ]]; then
+      roster="$dest/stock-kart-roster.txt"
+      "${PYTHON:-python3}" "$source_dir/pack-stock-roster.py" "$(dirname "$2")" "$roster"
+    fi
+    cxx+=(-DMKW_PSP_KART_BANK=1)
+    art_options+=(--kart-bank "$dest/karts.psp" --common "$3")
+    manifest+=(karts.psp)
+  fi
   physics="$source_dir/kinoko-drive.cpp"
   extra_sources+=("$source_dir/grand-prix-items.cpp")
   extra_libs="$KINOKO_PSP_LIB"
   art_options+=(--stock-pose)
   if [[ ${PSP_DRIVER_SKIN:-0} == 1 ]]; then
-    art_options+=(--driver-skin "$dest/driver.psp")
+    driver_options=(--driver-skin "$dest/driver.psp")
     manifest+=(driver.psp)
   fi
   hud_options=()
-  if [[ -n ${PSP_KART_ROSTER:-} ]]; then
-    art_options+=(--kart-roster "$PSP_KART_ROSTER")
-    hud_options+=(--kart-roster "$PSP_KART_ROSTER")
+  if [[ -n $roster ]]; then
+    art_options+=(--kart-roster "$roster")
+    hud_options+=(--kart-roster "$roster")
   fi
   if [[ -n ${PSP_MARIO_KART_ARCHIVE:-} ]]; then
     art_options+=(--kart-variant 0 1 "$PSP_MARIO_KART_ARCHIVE")
   fi
-  if [[ -n ${PSP_KART_ROSTER:-} || -n ${PSP_MARIO_KART_ARCHIVE:-} ]]; then
+  if [[ -n $roster || -n ${PSP_MARIO_KART_ARCHIVE:-} ]]; then
     hud_options+=(--mario-icon)
   fi
-  if [[ ${PSP_FULL_ROAD:-1} == 1 ]]; then art_options+=(--full-road); fi
+  scenery_options=(--stock-pose)
+  if [[ ${PSP_FULL_ROAD:-1} == 1 ]]; then
+    art_options+=(--full-road)
+    scenery_options+=(--full-road)
+  fi
   mkdir -p "$dest/Race/Course"
   cp "$KINOKO_SOURCE/LICENSE" "$dest/KINOKO-LICENSE"
   "${PYTHON:-python3}" "$source_dir/pack-physics-archives.py" "$3" "$1" "$dest/Race"
@@ -63,14 +83,45 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
   "${PYTHON:-python3}" "$source_dir/pack-bench-route.py" "$1" "$dest/rival.route" 0 4 3 1
   manifest+=(KINOKO-LICENSE Race/Common.szs Race/Course/beginner_course.szs race.ui pause.ui rival.route)
 else
-  if [[ -n ${PSP_KART_ROSTER:-} ]]; then
+  if [[ -n ${PSP_KART_ROSTER:-} || ${PSP_KART_BANK:-0} == 1 ]]; then
     printf 'PSP_KART_ROSTER requires KINOKO_SOURCE and KINOKO_PSP_LIB.\n' >&2
     exit 2
   fi
   "${PYTHON:-python3}" "$source_dir/pack-collision.py" "$1" "$dest/collision.psp" "$3"
   manifest+=(collision.psp)
 fi
-"${PYTHON:-python3}" "$source_dir/pack-course.py" "$1" "$dest/decode-texture" "$dest/course.psp" --kart "$2" "${art_options[@]}"
+"${PYTHON:-python3}" "$source_dir/pack-course.py" "$1" "$dest/decode-texture" "$dest/course.psp" --kart "$2" \
+  "${art_options[@]}" "${driver_options[@]}"
+if [[ -n ${KINOKO_SOURCE:-} && ${PSP_GRAND_PRIX_CUP:-1} == 1 ]]; then
+  if [[ ${PSP_KART_BANK:-0} == 1 ]]; then
+    successor_options=(--banked-scenery "${scenery_options[@]}")
+  else
+    successor_options=(--kart "$2" "${art_options[@]}")
+  fi
+  for track in ${PSP_GP_SUCCESSORS:-farm}; do
+    original="$(dirname "$1")/${track}_course.szs"
+    track_dest="$dest/courses/$track"
+    mkdir -p "$track_dest"
+    case "$track" in
+      farm) route=(0 1 2 5 6) ;;
+      kinoko) route=(0 1 3 4 5) ;;
+      factory) route=(0 1 2 4 9 10 15 14) ;;
+      *) printf 'Unknown Grand Prix successor: %s\n' "$track" >&2; exit 2 ;;
+    esac
+    "${PYTHON:-python3}" "$source_dir/pack-physics-archives.py" "$3" "$original" "$dest/Race"
+    "${PYTHON:-python3}" "$source_dir/pack-race-hud.py" "$race_ui_dir/Race_E.szs" "$race_ui_dir/Race.szs" \
+      "$race_ui_dir/Font.szs" "$original" "$track_dest/race.ui" "${hud_options[@]}"
+    "${PYTHON:-python3}" "$source_dir/pack-bench-route.py" "$original" "$track_dest/rival.route" "${route[@]}"
+    successor_driver_options=()
+    if (( ${#driver_options[@]} )); then
+      successor_driver_options=(--driver-skin "$track_dest/driver.psp")
+      manifest+=("courses/$track/driver.psp")
+    fi
+    "${PYTHON:-python3}" "$source_dir/pack-course.py" "$original" "$dest/decode-texture" \
+      "$track_dest/course.psp" "${successor_options[@]}" "${successor_driver_options[@]}"
+    manifest+=("Race/Course/${track}_course.szs" "courses/$track/"{course.psp,race.ui,rival.route})
+  done
+fi
 objects=()
 for unit in "$source_dir/"{drive-main,preview}.cpp "$physics" "${extra_sources[@]}" "$source_dir/../native-menu/native-boot.cpp" \
             "$platform/"{psp_native_cup_state,psp_native_cup_page}.cpp; do

@@ -158,8 +158,11 @@ host dispatch shards after changes to native trace hooks, using the desktop
 registration sources. The PSP-specific overrides belong to the PSP build.
 
 Driver and kart bonuses, camera parameters, track collision and item-table
-weights come from the supplied Wii data. Unpackaged vehicle selections still
-use the default pair. Grand Prix takes its item odds from the current
+weights come from the supplied Wii data. For a package built with
+`PSP_KART_ROSTER`, the native menus offer packaged pairs that also match the
+licence, weight and class. The race uses the selected pair for physics, the
+model slot and the minimap portrait. Legacy single-model packages use the
+default pair. Grand Prix takes its item odds from the current
 position at pickup. Award and roulette preview draws advance the race's
 primary RNG. The local Grand Prix seed rotates the low PSP system-counter
 word by 24 bits, following the original seed rule. The roulette selects
@@ -197,9 +200,21 @@ textures, preserving all 1,024 horizontal texels. `PSP_FULL_ROAD=0` selects
 the 512-texel reference cooker for frame and image comparisons.
 
 Grand Prix ends when the local player crosses the finish line. If the rival
-crosses first, the local player keeps racing. Final placement uses recorded
-finish time and is held through the finish cue and the summary. Once the
-summary opens, Cross or Circle continues to Licence.
+crosses first, the local player keeps racing. Final placement uses the native
+race order and is held through the finish cue. Race results show the recorded
+finish times, earned points and totals. Cup standings list the same entrants
+in cup-points order. Both tables use the supplied Grand Prix layout, portraits,
+messages and row animations. A fresh Cross, Circle or Start edge can advance a
+settled table. Each table also has the source's timed progression.
+
+The end menu uses the supplied Grand Prix button variants. Select Next Race
+with Cross to load Moo Moo Meadows while keeping the kart selection and cup
+points. Select Quit and confirm Yes to return to Licence. The package includes
+the Mushroom Cup opener and Moo Moo Meadows. The native cooker stops at
+Mushroom Gorge's environment-specular crystal material pending its render binding.
+The runner enables Next Race only when the next package is present. Replay
+also requires a native playback binding. Set `PSP_GRAND_PRIX_CUP=0` when
+building an opener-only package into an empty output directory.
 
 The opt-in `qa-kinoko-ghost.rkg` plays Luigi Circuit ghost input with its
 recorded vehicle physics and Time Trial inventory rules for replay comparison. The preview still draws the fixed Standard Kart M
@@ -238,8 +253,9 @@ python3 projects/psp/native-course/pack-bench-route.py \
     /path/to/beginner_course.szs /path/to/qa-gp-route.bin 0 4 3 1
 ```
 
-Add the `qa-gp-finish-flow` marker to wait on the summary, continue, and
-render the first frame of Licence before the benchmark exits.
+Write `manual` to `qa-gp-finish-flow` to keep the benchmark on the Grand Prix
+post-race path. The opener uses the steering fixture, the post-race pages
+read real controller edges, and the second course uses live driving input.
 
 In PSPLINK, use Start and confirm Quit to end an active Grand Prix
 test early. Circle exits the ghost stress test. After the module exits
@@ -248,7 +264,65 @@ PSPLINK bootstrap screen for the next test.
 
 The launcher build uses the ordinary controls.
 
-This is the solo Luigi Circuit Grand Prix implementation. The remaining cup
-races and standings, item use, broader driver and vehicle selection,
-Mirror geometry, race effects, the opening flyover, AI, sound and hardware
-timing remain open.
+The Grand Prix flow supports Luigi Circuit and the transition to Moo Moo Meadows.
+Later Mushroom Cup courses, the cup award ceremony, Mirror geometry, the opening
+flyover, full CPU behaviour and sound remain open.
+
+#### Starter roster for 50cc
+
+The following optional roster adds a standard kart for every starter driver
+and keeps Luigi's Wild Wing. The cooker adds Luigi's Standard Kart M from
+the base archive argument. Set `race_dir` to the absolute path of the local
+`DATA/files/Race` directory and `roster_file` to the desired local manifest
+path. Pass `PSP_KART_ROSTER="$roster_file"` to `build-drive.sh`.
+
+```sh
+while read -r driver vehicle archive; do
+    printf '%s %s %s/Kart/%s.szs\n' "$driver" "$vehicle" "$race_dir" "$archive"
+done > "$roster_file" <<'ROSTER'
+0 1 mdf_kart-mr
+7 7 mb_kart-lg
+16 1 mdf_kart-pc
+10 1 mdf_kart-ys
+8 0 sdf_kart-ko
+3 2 ldf_kart-kp
+6 0 sdf_kart-bmr
+1 0 sdf_kart-bpc
+14 0 sdf_kart-nk
+11 2 ldf_kart-wr
+2 2 ldf_kart-wl
+9 2 ldf_kart-dk
+ROSTER
+```
+
+The full-road course package for these 13 pairs uses 8,445,655 bytes and 84
+texture entries. The 256 × 256 race HUD atlas stores the ten extra minimap
+portraits at 24 × 24 for their 14-pixel display size. The smaller seven-pair
+package fits its extra portraits at the original 32 × 32. The complete set of
+36 starter driver and unlocked kart combinations requires 186 course texture
+entries, above the current cooker limit of 128.
+
+#### Full named-character roster
+
+Set `PSP_KART_BANK=1` when running the same Kinoko `build-drive.sh` command.
+The cooker finds all 288 weight-compatible named-character pairs in the
+directory containing the supplied base kart archive. The existing licence
+unlocks and class rules control which combinations appear in the menus.
+Pass `PSP_KART_ROSTER` as well to cook a subset. A subset includes the
+base Luigi Standard Kart M and needs an explicit Mario Standard Kart M
+entry for the existing rival grid.
+
+Install the package listed in `package.sha256`. This build stores the
+scenery in `course.psp` and the baked pair models in `karts.psp`. At race
+load the PSP reads the selected model and the rival's model into the
+reusable aligned course buffer. The running renderer continues to use its
+existing `WCTRACK6` geometry, texture and batch layout and 128-texture
+limit. The bank changes storage and the race-load path. The same source
+stats, licence rules and grid continue to drive the race.
+
+Blue Falcon uses the three wheel meshes supplied with its models. Bikes
+use the supplied bike wheel limits and authored handle and swingarm
+mounting positions. This build covers the 24 named characters. Personal
+Mii racers need the native avatar-head binding and the associated
+selection work. Dynamic bike suspension and accessory animation remain
+part of the race presentation work.

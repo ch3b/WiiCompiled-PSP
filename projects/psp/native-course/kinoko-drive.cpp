@@ -57,14 +57,15 @@ int Axis(int value)
 }
 }
 
-bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int rivalDriver)
+bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int rivalDriver,
+                       unsigned courseId, const char* archive, const char* rivalRoute)
 {
     if (Kinoko::CharacterToWeight(static_cast<Kinoko::Character>(request.driver)) !=
         Kinoko::VehicleToWeight(static_cast<Kinoko::Vehicle>(request.vehicle))) {
         loadError_ = "incompatible-kart-variant";
         return false;
     }
-    if (!Exists("Race/Common.szs") || !Exists("Race/Course/beginner_course.szs")) {
+    if (!Exists("Race/Common.szs") || !Exists(archive)) {
         loadError_ = "physics-assets-missing";
         return false;
     }
@@ -96,6 +97,7 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
         const Kinoko::u8* ghost;
         int rivalDriver;
         uint32_t seed;
+        unsigned courseId;
     };
     Kinoko::u8 replay[sizeof(System::RawGhostFile)]{};
     size_t ghostSize = 0;
@@ -103,7 +105,7 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
         ghostSize = std::fread(replay, 1, sizeof(replay), file);
         std::fclose(file);
         // The visual QA test drives the fixed kart mesh on this track.
-        if (ghostSize < System::RKG_HEADER_SIZE || replay[7] >> 2 != 8 || replay[8] >> 2 >= 18) {
+        if (ghostSize < System::RKG_HEADER_SIZE || replay[7] >> 2 != courseId || replay[8] >> 2 >= 18) {
             loadError_ = "invalid-luigi-ghost";
             return false;
         }
@@ -111,9 +113,9 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
     grandPrix_ = ghostSize == 0;
     if (grandPrix_ && rivalDriver >= 0) {
 #if MKW_PSP_RACE_BENCH
-        constexpr const char* routes[]{"qa-gp-rival", "rival.route"};
+        const char* routes[]{courseId == 8 ? "qa-gp-rival" : rivalRoute, rivalRoute};
 #else
-        constexpr const char* routes[]{"rival.route", "qa-gp-rival"};
+        const char* routes[]{rivalRoute, courseId == 8 ? "qa-gp-rival" : rivalRoute};
 #endif
         for (const auto* path : routes) {
             if (!rivalRoute_.Load(path)) continue;
@@ -139,7 +141,7 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
         RaceLog("race-rng-seed seed=%08lx\n", static_cast<unsigned long>(seed));
     }
 #endif
-    Setup setup{request, ghostSize ? replay : nullptr, hasRival_ ? rivalDriver : -1, seed};
+    Setup setup{request, ghostSize ? replay : nullptr, hasRival_ ? rivalDriver : -1, seed, courseId};
     System::RaceConfig::RegisterInitCallback([](System::RaceConfig* config, void* data) {
         const auto& setup = *static_cast<const Setup*>(data);
         auto& race = config->raceScenario();
@@ -154,7 +156,7 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
         race.mode = System::RaceConfig::Scenario::GameMode::Grand_Prix;
         config->setGrandPrixSeed(setup.seed);
         race.engineSpeedFactor = EngineFactors[std::min(setup.selection.engine, 3u)];
-        race.course = Kinoko::Course::Luigi_Circuit;
+        race.course = static_cast<Kinoko::Course>(setup.courseId);
         race.players[0] = {static_cast<Kinoko::Character>(setup.selection.driver),
                            static_cast<Kinoko::Vehicle>(setup.selection.vehicle),
                            System::RaceConfig::Player::Type::Local, setup.selection.drift != 0};
@@ -278,20 +280,22 @@ void KinokoDrive::LogLaunchFrame(int preStepCountdown, bool throttle) const
 
 bool KinokoDrive::LoadWheelMotion()
 {
-    constexpr unsigned RecordSize = 336; // KartPartsDispParam::GetEntry (80592558).
-    size_t size = 0;
-    const auto* file = System::ResourceManager::Instance()->getFile(
-        "kartPartsDispParam.bin", &size, System::ArchiveId::Core);
-    if (!file || size < 4) return false;
-    EGG::RamStream stream(file, size);
-    stream.setEndian(std::endian::big);
-    const auto count = stream.read_u32();
-    if ((size - 4) % RecordSize != 0 || (size - 4) / RecordSize != count) return false;
     const auto& scenario = System::RaceConfig::Instance()->raceScenario();
     for (unsigned i = 0; i < (hasRival_ ? 2u : 1u); ++i) {
         const unsigned vehicle = unsigned(scenario.players[i].vehicle);
-        if (vehicle >= count) return false;
-        stream.jump(4 + vehicle * RecordSize + 4);
+        const bool bike = vehicle >= 18;
+        const unsigned recordBytes = bike ? 176 : 336; // PAL GetBike/KartPartsDispEntry.
+        size_t size = 0;
+        const auto* file = System::ResourceManager::Instance()->getFile(
+            bike ? "bikePartsDispParam.bin" : "kartPartsDispParam.bin", &size, System::ArchiveId::Core);
+        if (!file || size < 4) return false;
+        EGG::RamStream stream(file, size);
+        stream.setEndian(std::endian::big);
+        const auto count = stream.read_u32();
+        const auto index = vehicle - (bike ? 18 : 0);
+        if ((size - 4) % recordBytes != 0 || (size - 4) / recordBytes != count || index >= count)
+            return false;
+        stream.jump(4 + index * recordBytes + 4);
         auto& wheels = wheels_[i];
         wheels.maxSpeed = stream.read_f32();
         wheels.minSpeed = stream.read_f32();
@@ -366,6 +370,13 @@ void KinokoDrive::UpdateKartMotion(const Kart::KartObject& kart, unsigned player
     const float target = drifting || standstillSteer ? (left ? 5.0f : -5.0f) : 0.0f;
     const float step = drifting ? 3.0f : 2.0f;
     wheels.steerDegrees += std::clamp(target - wheels.steerDegrees, -step, step);
+}
+
+unsigned KinokoDrive::FrontWheelCount(unsigned player) const
+{
+    const auto* kart = Kart::KartObjectManager::Instance()->object(player);
+    using Body = Kart::KartParam::Stats::Body;
+    return kart->param()->stats().body == Body::Four_Wheel_Kart ? 2 : 1;
 }
 
 float KinokoDrive::FrontSteer(unsigned player) const

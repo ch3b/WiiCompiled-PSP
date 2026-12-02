@@ -19,7 +19,8 @@ if "int" not in vars(np):
 
 from abmatt.brres.brres import Brres
 
-driver_pose = runpy.run_path(str(Path(__file__).with_name("chr-pose.py")))["driver_pose"]
+pose_tools = runpy.run_path(str(Path(__file__).with_name("chr-pose.py")))
+driver_pose, rotation_matrix = pose_tools["driver_pose"], pose_tools["_rotation"]
 
 EXTRACT = runpy.run_path(str(Path(__file__).resolve().parents[1] /
                              "native-menu" / "pack-cup-page.py"))["extract"]
@@ -94,13 +95,20 @@ def uv_for(geometry, layer):
     texcoord = layer.coordinates - 5
     if layer.map_mode != 0 or texcoord not in range(len(geometry.texcoords)):
         raise ValueError(f"unsupported base coordinates for {geometry.name}")
-    if layer.rotation:
-        raise ValueError(f"unexpected texture rotation in {geometry.name}")
     stream = geometry.texcoords[texcoord]
     coords = stream.points[stream.face_indices].copy()
     # ABMatt exposes OBJ-style v. DDS/GX and the PSP sample from the top.
     coords[..., 1] = 1 - coords[..., 1]
-    return coords * layer.scale + layer.translation
+    if not layer.rotation:
+        return coords * layer.scale + layer.translation
+    if layer.parent.textureMatrixMode != 0 or tuple(layer.translation) != (0.0, 0.0):
+        raise ValueError(f"unsupported rotated texture matrix in {geometry.name}")
+    # NW4R Maya rotates about the unit center, then applies the scaled origin.
+    sine, cosine = np.sin(np.deg2rad(layer.rotation)), np.cos(np.deg2rad(layer.rotation))
+    sx, sy = layer.scale
+    return (coords - .5) @ np.array(((sx * cosine, -sy * sine), (sx * sine, sy * cosine))) + (
+        sx * .5, 1 - sy * .5,
+    )
 
 
 def sample_light(image, coords):
@@ -184,7 +192,7 @@ def road_triangles(tex, color, pos, keys):
 
 def model_batches(brres, sky, images, textures, batches, placement=None,
                   kart_part=None, driving=False, pose=None, wheel=0, driver_frame=0, full_road=False,
-                  item_box=False, kart_slot=0, driver_skin=False):
+                  item_box=False, kart_slot=0, part_transform=None, driver_skin=False):
     for model in brres.models:
         if kart_part and model.name != kart_part:
             continue
@@ -224,7 +232,10 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
             corner_bones = (driver_corner_bones(model, geom) if driver_skin else
                             [None] * len(geom.vertices.face_indices))
             positions = points[geom.vertices.face_indices]
-            if placement is not None:
+            if part_transform is not None:
+                position, rotation = part_transform
+                positions = positions @ rotation.T + position
+            elif placement is not None:
                 position, yaw, scale = placement
                 sine, cosine = np.sin(yaw), np.cos(yaw)
                 rotation = np.array(((cosine, 0, sine), (0, 1, 0), (-sine, 0, cosine)))
@@ -350,35 +361,114 @@ def roster_file(path):
             raise ValueError(f"{path}:{number}: expected DRIVER VEHICLE ARCHIVE") from exc
 
 
-def stock_kart_parts(brres, archive_path):
+def stock_kart_parts(brres, archive_path, vehicle_id):
     names = {model.name for model in brres.models}
-    if not {"body", "tire_fl", "tire_fr"} <= names:
-        raise ValueError(f"{archive_path}: unsupported PSP kart body or front wheel layout")
-    # Some archives reuse the front wheels on the rear axle.
-    parts = ("body", "tire_fl", "tire_fr",
-             "tire_rl" if "tire_rl" in names else "tire_fl",
-             "tire_rr" if "tire_rr" in names else "tire_fr")
+    if vehicle_id == 15:
+        # KartParam marks the Blue Falcon as a three-wheel kart. The PAL
+        # physics initialization skips wheel slot zero and compacts the rest.
+        parts = ("body", "tire_fr", "tire_rl", "tire_rr")
+    elif vehicle_id >= 18:
+        parts = ("body", "tire_f", "tire_r")
+    else:
+        # Wheel::LoadModel falls back to the same side's front tire for rear tires.
+        parts = ("body", "tire_fl", "tire_fr",
+                 "tire_rl" if "tire_rl" in names else "tire_fl",
+                 "tire_rr" if "tire_rr" in names else "tire_fr")
+    if not set(parts) <= names:
+        raise ValueError(f"{archive_path}: missing stock vehicle parts {sorted(set(parts) - names)}")
     return tuple((part, (0, 0, 0), (1, 1, 1)) for part in parts)
 
 
-def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, variants=(), driver_skin=None):
-    if variants and not (kart and stock_pose):
+def add_vehicle(archive_path, decoder, directory, textures, batches, slot, stock_pose,
+                vehicle_id, bike_display=None, cook_driver_rig=None):
+    vehicle = EXTRACT(archive_path)
+    parts_to_pack = (
+        ("kart_model.brres", (("body", (0, 40, 0), (1, 1, 1)),
+                            ("tire_fl", (67, 28, 64), (2.2, 1, 1)),
+                            ("tire_fr", (-67, 28, 64), (2.2, 1, 1)),
+                            ("tire_fl", (65, 28, -72), (2.8, 1, 1)),
+                            ("tire_fr", (-65, 28, -72), (2.8, 1, 1)))),
+        ("driver_model.brres", (("model_lod", (0, 50, -26), (0.68, 0.68, 0.68)),)),
+    )
+    if stock_pose:
+        parts_to_pack = (
+            ("kart_model.brres", None),
+            ("driver_model.brres", (("model", (0, 0, 0), (1, 1, 1)),)),
+        )
+    rig = None
+    for name, parts in parts_to_pack:
+        model_file = directory / name
+        raw = vehicle[name]
+        model_file.write_bytes(raw)
+        model = Brres(str(model_file))
+        if parts is None:
+            parts = stock_kart_parts(model, archive_path, vehicle_id)
+        images = {texture.name: decode(texture, decoder, directory)
+                  for texture in model.textures}
+        if bike_display is not None and name == "kart_model.brres":
+            record = 4 + (vehicle_id - 18) * 176
+            # PAL BodyBike::SetDispParams assigns the two authored transforms.
+            for part, offset in (("handle", 0x0c), ("swingarm", 0x24)):
+                if any(mesh.name == part for mesh in model.models):
+                    x, y, z, rx, ry, rz = struct.unpack_from(">6f", bike_display, record + offset)
+                    model_batches(model, False, images, textures, batches, kart_part=part,
+                                  driving=True, kart_slot=slot,
+                                  part_transform=((x, y, z), rotation_matrix((rx, ry, rz))))
+        clips = ((None, 0),)
+        cook_skin = cook_driver_rig is not None and name == "driver_model.brres"
+        if stock_pose and name == "driver_model.brres":
+            lod0 = next(mesh for mesh in model.models if mesh.name == "model")
+            if cook_skin:
+                rig = cook_driver_rig(bytes(raw), lod0, model.chr0)
+            else:
+                clips = (("drive", 15),) + tuple((clip, frame)
+                    for clip in ("drift_l", "drift_r") for frame in (5, 15, 29))
+        for frame_id, (clip, frame) in enumerate(clips, 1):
+            pose = None
+            if clip:
+                animation = next(anm for anm in model.chr0 if anm.name == clip)
+                pose = driver_pose(animation, lod0, raw, frame)
+            for index, (part, position, scale) in enumerate(parts):
+                wheel = index if stock_pose and name == "kart_model.brres" else 0
+                model_batches(model, False, images, textures, batches,
+                              (position, 0, scale), kart_part=part, driving=True, pose=pose,
+                              wheel=wheel, driver_frame=frame_id if clip or cook_skin else 0,
+                              kart_slot=slot, driver_skin=cook_skin)
+    return rig
+
+
+def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, variants=(), bank=None, common=None,
+         banked_scenery=False, driver_skin=None):
+    if banked_scenery and (kart or variants or bank or driver_skin):
+        raise ValueError("banked scenery uses an existing kart bank")
+    if (variants or bank) and not (kart and stock_pose):
         raise ValueError("kart variants require a stock-pose base kart")
-    roster = [(7, 1, kart), *variants] if kart else []
-    rigs = {}
+    cook_driver_rig = None
     if driver_skin:
-        if not roster or not stock_pose:
-            raise ValueError("native driver animation requires --kart and --stock-pose")
+        if not (kart and stock_pose) or bank:
+            raise ValueError("native driver animation currently requires a standalone stock-pose course")
         cook_driver_rig = runpy.run_path(str(Path(__file__).with_name("pack-driver-rig.py")))["cook"]
-    if len(roster) > 255 or len({(d, v) for d, v, _ in roster}) != len(roster):
-        raise ValueError("kart roster has duplicate pairs or more than 255 entries")
+    roster = [(7, 1, kart), *variants] if kart else []
+    limit = 24 * 12 if bank else 255
+    if len(roster) > limit or len({(d, v) for d, v, _ in roster}) != len(roster):
+        raise ValueError(f"kart roster has duplicate pairs or more than {limit} entries")
     for driver, vehicle, archive_path in roster:
-        if not 0 <= driver < 24 or not 0 <= vehicle < 18:
+        if not 0 <= driver < 24 or not 0 <= vehicle < (36 if bank else 18):
             raise ValueError(f"unsupported PSP driver/vehicle IDs: {driver}/{vehicle}")
         if not archive_path.is_file():
             raise ValueError(f"missing archive for {driver}/{vehicle}: {archive_path}")
+    if bank and not any((driver, vehicle) == (0, 1) for driver, vehicle, _ in roster):
+        raise ValueError("the kart bank requires Mario/Standard Kart M for the existing grid")
+    bike_display = None
+    if any(vehicle >= 18 for _, vehicle, _ in roster):
+        if not common:
+            raise ValueError("bike parcels require --common with the supplied Race/Common.szs")
+        bike_display = EXTRACT(common)["bikePartsDispParam.bin"]
+        if len(bike_display) != 4 + 18 * 176 or struct.unpack_from(">I", bike_display)[0] != 18:
+            raise ValueError("unexpected bikePartsDispParam.bin layout")
     archive = EXTRACT(course)
     kmp = archive["course.kmp"]
+    driving = bool(kart) or banked_scenery
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         textures, batches = {}, defaultdict(list)
@@ -393,7 +483,7 @@ def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, 
             images = {texture.name: decode(texture, decoder, directory)
                       for texture in model.textures}
             model_batches(model, name.startswith("vrcorn"), images, textures, batches,
-                          placement, driving=bool(kart), full_road=full_road)
+                          placement, driving=driving, full_road=full_road)
         if stock_pose and "itembox.brres" in archive:
             source = directory / "itembox.brres"
             source.write_bytes(archive[source.name])
@@ -410,54 +500,29 @@ def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, 
             }
             if all(len(triangles) == 12 for triangles in distant.values()):
                 batches.update(distant)
-        for slot, (_, _, archive_path) in enumerate(roster, 1 if variants else 0):
-            vehicle = EXTRACT(archive_path)
-            parts_to_pack = (
-                ("kart_model.brres", (("body", (0, 40, 0), (1, 1, 1)),
-                                    ("tire_fl", (67, 28, 64), (2.2, 1, 1)),
-                                    ("tire_fr", (-67, 28, 64), (2.2, 1, 1)),
-                                    ("tire_fl", (65, 28, -72), (2.8, 1, 1)),
-                                    ("tire_fr", (-65, 28, -72), (2.8, 1, 1)))),
-                ("driver_model.brres", (("model_lod", (0, 50, -26), (0.68, 0.68, 0.68)),)),
-            )
-            if stock_pose:
-                parts_to_pack = (
-                    ("kart_model.brres", None),
-                    ("driver_model.brres", (("model", (0, 0, 0), (1, 1, 1)),)),
-                )
-            for name, parts in parts_to_pack:
-                model_file = directory / name
-                raw = vehicle[name]
-                model_file.write_bytes(raw)
-                model = Brres(str(model_file))
-                if parts is None:
-                    parts = stock_kart_parts(model, archive_path)
-                images = {texture.name: decode(texture, decoder, directory)
-                          for texture in model.textures}
-                clips = ((None, 0),)
-                cook_skin = driver_skin is not None and name == "driver_model.brres"
-                if stock_pose and name == "driver_model.brres":
-                    lod0 = next(mesh for mesh in model.models if mesh.name == "model")
-                    if cook_skin:
-                        rigs[slot] = cook_driver_rig(bytes(raw), lod0, model.chr0)
-                    else:
-                        clips = (("drive", 15),) + tuple((clip, frame)
-                            for clip in ("drift_l", "drift_r") for frame in (5, 15, 29))
-                for frame_id, (clip, frame) in enumerate(clips, 1):
-                    pose = None
-                    if clip:
-                        animation = next(anm for anm in model.chr0 if anm.name == clip)
-                        pose = driver_pose(animation, lod0, raw, frame)
-                    for index, (part, position, scale) in enumerate(parts):
-                        wheel = index if stock_pose and name == "kart_model.brres" else 0
-                        model_batches(model, False, images, textures, batches,
-                                      (position, 0, scale), kart_part=part, driving=True, pose=pose,
-                                      wheel=wheel, driver_frame=frame_id if clip or cook_skin else 0,
-                                      kart_slot=slot, driver_skin=cook_skin)
+        if not bank:
+            rigs = {}
+            for slot, (_, vehicle, archive_path) in enumerate(roster, 1 if variants else 0):
+                rig = add_vehicle(archive_path, decoder, directory, textures, batches, slot, stock_pose,
+                                  vehicle, cook_driver_rig=cook_driver_rig)
+                if rig is not None:
+                    rigs[slot] = rig
+        result = encode_course(kmp, textures, batches, driving, roster if variants and not bank else (),
+                               driver_skin, rigs if not bank else None)
+        output.write_bytes(result)
+        _, size, texture_count, batch_count, triangle_count, _ = HEADER.unpack_from(result)
+        print(f"{triangle_count:,} original triangles, {batch_count} batches, "
+              f"{texture_count} textures, {size:,} bytes")
+        if bank:
+            pack_kart_bank(bank, roster, decoder, directory, bike_display)
 
-    _, start = kmp_section(kmp, b"KTPT")
-    origin = struct.unpack_from(">3f", kmp, start)
-    heading, = struct.unpack_from(">f", kmp, start + 16)
+
+def encode_course(kmp, textures, batches, driving, roster=(), driver_skin=None, rigs=None):
+    origin, heading = (0.0, 0.0, 0.0), 0.0
+    if kmp:
+        _, start = kmp_section(kmp, b"KTPT")
+        origin = struct.unpack_from(">3f", kmp, start)
+        heading, = struct.unpack_from(">f", kmp, start + 16)
 
     if len(textures) > MAX_TEXTURES or len(batches) > MAX_BATCHES:
         raise ValueError(f"course has {len(textures)} textures and {len(batches)} batches "
@@ -513,22 +578,46 @@ def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, 
                         *center, radius)
         triangle_count += len(triangles)
     variants_at = 0
-    if variants:
+    if roster:
         pairs = bytes(value for driver, vehicle, _ in roster for value in (driver, vehicle))
         slots = bytes(batch[0][4] for batch in ordered)
         variants_at = append(bytes([len(roster)]) + pairs + slots)
-    version = (b"WCTRACK7" if driver_skin else b"WCTRACK6" if variants else
-               b"WCTRACK5" if kart else b"WCTRACK2")
+    version = (b"WCTRACK7" if driver_skin else b"WCTRACK6" if roster else
+               b"WCTRACK5" if driving else b"WCTRACK2")
     HEADER.pack_into(buffer, 0, version, len(buffer), len(textures), len(batches),
                      triangle_count, variants_at)
     struct.pack_into("<4f", buffer, HEADER.size, *(value * SCALE for value in origin), heading)
     if len(buffer) > MAX_PACKAGE_BYTES:
         raise ValueError(f"course uses {len(buffer)} bytes (PSP limit: {MAX_PACKAGE_BYTES})")
-    output.write_bytes(buffer)
     if driver_skin:
         write_driver_skin(driver_skin, len(buffer), rigs, bones_by_batch)
-    print(f"{triangle_count:,} original triangles, {len(batches)} batches, "
-          f"{len(textures)} textures, {len(buffer):,} bytes")
+    return buffer
+
+
+def pack_kart_bank(output, roster, decoder, directory, bike_display):
+    entry_size = struct.calcsize("<BB2xII")
+    payload_at = 12 + entry_size * len(roster)
+    index = bytearray(struct.pack("<8sI", b"WCKART01", len(roster)))
+    maximum = 0
+    temporary = output.with_name(output.name + ".tmp")
+    try:
+        with temporary.open("wb") as file:
+            file.seek(payload_at)
+            for driver, vehicle, archive in roster:
+                textures, batches = {}, defaultdict(list)
+                add_vehicle(archive, decoder, directory, textures, batches, 0, True, vehicle,
+                            bike_display if vehicle >= 18 else None)
+                payload = encode_course(None, textures, batches, True)
+                index.extend(struct.pack("<BB2xII", driver, vehicle, file.tell(), len(payload)))
+                file.write(payload)
+                maximum = max(maximum, len(payload))
+            file.seek(0)
+            file.write(index)
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    print(f"{len(roster)} driver/vehicle pairs, largest parcel {maximum:,} bytes, "
+          f"{output.stat().st_size:,} bytes on disk")
 
 
 if __name__ == "__main__":
@@ -544,6 +633,12 @@ if __name__ == "__main__":
                         help="add a PAL driver and vehicle pair from a local stock archive")
     parser.add_argument("--kart-roster", type=Path,
                         help="read extra PAL DRIVER VEHICLE ARCHIVE rows; paths relative to the file")
+    parser.add_argument("--kart-bank", type=Path,
+                        help="store course scenery separately from selectable models")
+    parser.add_argument("--banked-scenery", action="store_true",
+                        help="cook race scenery for use with an existing kart bank")
+    parser.add_argument("--common", type=Path,
+                        help="supplied Race/Common.szs for authored bike display parameters")
     parser.add_argument("--driver-skin", type=Path, help="cook the authored driver rigs and per-vertex bone bindings")
     options = parser.parse_args()
     try:
@@ -552,6 +647,7 @@ if __name__ == "__main__":
         if options.kart_roster:
             variants.extend(roster_file(options.kart_roster))
         pack(options.course, options.decoder, options.output, options.kart, options.stock_pose,
-             options.full_road, variants, options.driver_skin)
+             options.full_road, variants, options.kart_bank, options.common, options.banked_scenery,
+             options.driver_skin)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
