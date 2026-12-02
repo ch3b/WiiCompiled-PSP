@@ -36,6 +36,7 @@
 #include "race-log.h"
 #if MKW_PSP_QA_DIRECT_COURSE
 #include "qa-direct-course.h"
+#include <Common.hh>
 #endif
 #if MKW_PSP_RACE_BENCH
 #include "race-bench-route.h"
@@ -876,16 +877,21 @@ constexpr GrandPrixCourse MushroomCup[]{
 
 #if MKW_PSP_QA_DIRECT_COURSE
 constexpr GrandPrixCourse DirectOnlyCourses[]{
-    {7, "courses/truck_course/course.psp", "courses/truck_course/race.ui",
-         "Race/Course/truck_course.szs", "courses/truck_course/rival.route"},
-    {16, "courses/old_peach_gc/course.psp", "courses/old_peach_gc/race.ui",
-          "Race/Course/old_peach_gc.szs", "courses/old_peach_gc/rival.route"},
-    {20, "courses/old_falls_ds/course.psp", "courses/old_falls_ds/race.ui",
-          "Race/Course/old_falls_ds.szs", "courses/old_falls_ds/rival.route"},
-    {27, "courses/old_sherbet_64/course.psp", "courses/old_sherbet_64/race.ui",
-          "Race/Course/old_sherbet_64.szs", "courses/old_sherbet_64/rival.route"},
-    {28, "courses/old_koopa_64/course.psp", "courses/old_koopa_64/race.ui",
-          "Race/Course/old_koopa_64.szs", "courses/old_koopa_64/rival.route"},
+    {unsigned(Kinoko::Course::Moonview_Highway),
+     "courses/truck_course/course.psp", "courses/truck_course/race.ui",
+     "Race/Course/truck_course.szs", "courses/truck_course/rival.route"},
+    {unsigned(Kinoko::Course::GCN_Peach_Beach),
+     "courses/old_peach_gc/course.psp", "courses/old_peach_gc/race.ui",
+     "Race/Course/old_peach_gc.szs", "courses/old_peach_gc/rival.route"},
+    {unsigned(Kinoko::Course::DS_Yoshi_Falls),
+     "courses/old_falls_ds/course.psp", "courses/old_falls_ds/race.ui",
+     "Race/Course/old_falls_ds.szs", "courses/old_falls_ds/rival.route"},
+    {unsigned(Kinoko::Course::N64_Sherbet_Land),
+     "courses/old_sherbet_64/course.psp", "courses/old_sherbet_64/race.ui",
+     "Race/Course/old_sherbet_64.szs", "courses/old_sherbet_64/rival.route"},
+    {unsigned(Kinoko::Course::N64_Bowsers_Castle),
+     "courses/old_koopa_64/course.psp", "courses/old_koopa_64/race.ui",
+     "Race/Course/old_koopa_64.szs", "courses/old_koopa_64/rival.route"},
 };
 #endif
 
