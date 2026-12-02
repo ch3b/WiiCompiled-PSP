@@ -219,7 +219,7 @@ def main():
         x += art.width + 2
     positions = b"".join(struct.pack("<2f", *screen_point(x, y)) for _, x, y in buttons)
     cook_results = runpy.run_path(str(Path(__file__).with_name("pack-race-results.py")))["cook"]
-    results = cook_results(common, localized, support, text_image, read_positions)
+    results = cook_results(common, localized, support, font, read_positions)
     args.output.write_bytes(b"WCPAUSE3" + struct.pack("<2f", *dimensions) + positions +
                             struct.pack("<6f", *question, *caption_scale, *question_scale) +
                             caption_color + regions + atlas + results)
