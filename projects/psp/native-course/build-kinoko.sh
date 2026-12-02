@@ -18,7 +18,7 @@ if [[ $(git -C "$kinoko" rev-parse HEAD) != "$revision" ]]; then
 fi
 for patch in kinoko-psp.patch kinoko-rival.patch kinoko-race-rng.patch \
   kinoko-item-input.patch kinoko-indexed-item-clears.patch kinoko-raw-stick.patch \
-  kinoko-finish-latch.patch; do
+  kinoko-finish-latch.patch kinoko-pow.patch; do
   if git -C "$kinoko" apply --check "$source_dir/$patch" >/dev/null 2>&1; then
     git -C "$kinoko" apply "$source_dir/$patch"
   else

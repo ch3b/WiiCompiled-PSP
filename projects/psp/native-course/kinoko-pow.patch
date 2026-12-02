@@ -1,0 +1,179 @@
+--- a/source/game/kart/KartAction.cc
++++ b/source/game/kart/KartAction.cc
+@@ -8,6 +8,7 @@
+
+ #include "game/item/ItemDirector.hh"
+ #include "game/item/KartItem.hh"
++#include "game/system/KPadController.hh"
+
+ #include <egg/math/Math.hh>
+
+@@ -38,6 +39,8 @@
+ /// @brief Resets the current action and clears all flags
+ /// @details Sets @ref m_currentAction to @ref Action::None and clears all bits in @ref m_flags.
+ void KartAction::init() {
++    m_powDamageTicks = m_powTrickTicks = 0;
++    m_powHit = false;
+     m_currentAction = Action::None;
+     m_flags.makeAllZero();
+ }
+@@ -47,6 +50,7 @@
+ /// @details If there is no current action or if it has no @ref m_onCalc function, then early
+ /// returns. If the action has ended, calls @ref calcEndAction().
+ void KartAction::calc() {
++    updatePow();
+     if (m_currentAction == Action::None || !m_onCalc) {
+         return;
+     }
+@@ -121,6 +125,58 @@
+     }
+
+     return true;
++}
++
++bool KartAction::takePowHit() {
++    const bool hit = m_powHit;
++    m_powHit = false;
++    return hit;
++}
++
++/// @addr{0x805810A8}
++void KartAction::updatePow() {
++    if (m_powTrickTicks) {
++        --m_powTrickTicks;
++    } else if (inputs()->currentState().trick == System::Trick::Up) {
++        if (m_currentAction == Action::Pow) {
++            reducePowDamage();
++        } else {
++            m_powTrickTicks = 10;
++        }
++    }
++
++    if (m_powDamageTicks) {
++        --m_powDamageTicks;
++        if (status().onBit(eStatus::TouchingGround) && applyPow(m_powTrickTicks != 0)) {
++            m_powHit = true;
++        }
++    }
++}
++
++/// @addr{0x80568064}
++bool KartAction::applyPow(bool softened) {
++    if (!start(Action::Pow)) {
++        return false;
++    }
++    startRotation(softened ? 1 : 3);
++    if (softened) {
++        m_flags.setBit(eFlags::PowReduced);
++    }
++    dynamics()->setExtVel(dynamics()->extVel() + EGG::Vector3f(0.0f, 20.0f, 0.0f));
++    Item::ItemDirector::Instance()->kartItem(param()->playerIdx()).clear();
++    return true;
++}
++
++/// @addr{0x80568558}
++void KartAction::reducePowDamage() {
++    if (m_currentAction != Action::Pow || m_frame < 3 || m_frame >= 8 ||
++            m_flags.onBit(eFlags::PowReduced) || m_rotAngle > 360.0f) {
++        return;
++    }
++    const f32 angle = m_rotAngle;
++    setRotation(1);
++    m_rotAngle = angle;
++    m_flags.setBit(eFlags::PowReduced);
+ }
+
+ /// @addr{0x80567D3C}
+@@ -503,6 +559,17 @@
+     m_rotation.setAxisRotation(DEG2RAD * (m_rotAngle * m_rotationSide), m_up);
+     physics()->composeExtraRot(m_rotation);
+     return finished;
++}
++
++/// @addr{0x805683B8}
++bool KartAction::calcPowDamage() {
++    // The supplied action switches to the alternate speed row at one full turn.
++    static constexpr ActionParams afterFirstTurn{0.96f, 0.96f, 3};
++    if (m_rotAngle == 360.0f) {
++        m_actionParams = &afterFirstTurn;
++        m_priority = afterFirstTurn.priority;
++    }
++    return calcSpin();
+ }
+
+ /// @addr{0x80568AA8}
+--- a/source/game/kart/KartAction.hh
++++ b/source/game/kart/KartAction.hh
+@@ -19,6 +19,7 @@
+     ExplosionLoseItem = 7,  ///< The kart launches high into the air, and loses its items
+     HighLaunchLoseItem = 8, ///< The kart launches high away from the collision, and loses its items
+     FireSpin = 9,           ///< The kart spins out due to a fireball collision
++    Pow = 11,               ///< Spin caused by the final POW Block shockwave
+     LongCrushLoseItem = 12, ///< The kart is crushed for 8 seconds and loses its items
+     ShortCrushLoseItem = 14, ///< The kart is crushed for 4 seconds and loses its items
+     SpinShrink = 15,         ///< The kart spins out and shrinks in size temporarily
+@@ -36,6 +37,7 @@
+     /// @brief Flags that represent the current state of the active action
+     enum class eFlags {
+         Landing = 0,    ///< The kart has reached the target rotation and is touching the ground
++        PowReduced = 1, ///< A timed trick shortens the POW spin.
+         FlipBounce = 2, ///< Set once the kart bounces off the floor in between flips
+         Rotating = 3,   ///< Set while the kart is rotating due to the current action
+         LandingFromFlip = 5, ///< Touching the ground after a large flip action
+@@ -51,6 +53,8 @@
+     void calc();
+     void calcVehicleSpeed();
+     bool start(Action action);
++    void armPowDamage() { m_powDamageTicks = 16; }
++    bool takePowHit();
+
+     /// @beginSetters
+
+@@ -155,6 +159,10 @@
+      *     END FUNCTIONS
+      * ================================ */
+
++    void updatePow();
++    bool applyPow(bool softened);
++    void reducePowDamage();
++    bool calcPowDamage();
+     void endSpin(bool newActionStarting);
+     void endLaunchAction(bool newActionStarting);
+
+@@ -186,6 +194,9 @@
+     const RotationParams *m_rotationParams; ///< Params for the current spinout or small launch
+     EGG::Vector3f m_up;                     ///< Smoothed up vector of the kart
+     u16 m_flipBounceFrames; ///< Frames elapsed in the post-bounce phase of a large flip action
++    u8 m_powDamageTicks = 0;
++    u8 m_powTrickTicks = 0;
++    bool m_powHit = false;
+     s16 m_priority; ///< Current action's priority. Only higher priority actions can interrupt it.
+
+     /* ================================ *
+@@ -209,7 +220,7 @@
+             {0.0f, 0.99f, 6},  ///< @ref Action::HighLaunchLoseItem
+             {0.98f, 0.98f, 3}, ///< @ref Action::FireSpin
+             {0.98f, 0.98f, 3}, ///< Unused in Kinoko
+-            {1.0f, 1.0f, 5},   ///< Unused in Kinoko
++            {1.0f, 1.0f, 5},   ///< @ref Action::Pow
+             {0.0f, 0.0f, 3},   ///< @ref Action::LongCrushLoseItem
+             {0.0f, 0.0f, 3},   ///< Unused in Kinoko
+             {0.0f, 0.0f, 3},   ///< @ref Action::ShortCrushLoseItem
+@@ -267,7 +278,7 @@
+             &KartAction::calcLargeFlipAction,     ///< @ref Action::HighLaunchLoseItem
+             &KartAction::calcSpin,                ///< @ref Action::FireSpin
+             nullptr,                              ///< Unused in Kinoko
+-            nullptr,                              ///< Unused in Kinoko
++            &KartAction::calcPowDamage, ///< @ref Action::Pow
+             &KartAction::calcPressAction,         ///< @ref Action::LongCrushLoseItem
+             nullptr,                              ///< Unused in Kinoko
+             &KartAction::calcPressAction,         ///< @ref Action::ShortCrushLoseItem
+@@ -290,7 +301,7 @@
+             nullptr,                      ///< @ref Action::HighLaunchLoseItem
+             &KartAction::endSpin,         ///< @ref Action::FireSpin
+             nullptr,                      ///< Unused in Kinoko
+-            nullptr,                      ///< Unused in Kinoko
++            &KartAction::endSpin, ///< @ref Action::Pow
+             nullptr,                      ///< @ref Action::LongCrushLoseItem
+             nullptr,                      ///< Unused in Kinoko
+             nullptr,                      ///< @ref Action::ShortCrushLoseItem
