@@ -31,6 +31,7 @@ SKY, CUTOUT, BLEND, DOUBLE_RGB = 1, 2, 4, 8
 KART = 16
 ROAD_TEXTURE = 1 << 8
 TEXTURE_SCROLL = 1 << 9
+TEXTURE_SPECULAR = 1 << 10
 ROAD_NAME = "mainROAD_all_mip"
 ROAD_BANDS = (0, 352, 704, 1024)
 ROAD_MARGIN = 64
@@ -45,6 +46,7 @@ BATCH = struct.Struct("<4I4f")
 MAX_PACKAGE_BYTES = 12 * 1024 * 1024
 MAX_TEXTURES = 128
 MAX_BATCHES = 4096
+MAX_PROJECTED_VERTICES = 2048
 
 
 def decode(texture, decoder, directory):
@@ -110,6 +112,29 @@ def uv_for(geometry, layer):
     return (coords - .5) @ np.array(((sx * cosine, -sy * sine), (sx * sine, sy * cosine))) + (
         sx * .5, 1 - sy * .5,
     )
+
+
+def specular_source(brres, geom, layer):
+    # Mode 4 with the current camera and a fixed SCN0 specular light.
+    if (not geom.normals or len(brres.scn0) != 1 or layer.coordinates != 1 or
+            layer.scn0_camera_ref != -1 or not layer.normalize or layer.projection != 1 or
+            layer.parent.textureMatrixMode != 0 or tuple(layer.scale) != (1, 1) or
+            layer.rotation or layer.parent.srt0 or not layer.enable_identity_matrix or
+            layer.uwrap == 2 or layer.vwrap == 2):
+        raise ValueError(f"unsupported specular projection in {geom.name}")
+    scene = brres.scn0[0]
+    light = next((light for light in scene.lights if light.real_id == layer.scn0_light_ref), None)
+    if (not light or scene.framecount != 1 or light.usage_flags & 3 != 1 or
+            not light.usage_flags & 8):
+        raise ValueError(f"missing fixed SCN0 specular light in {geom.name}")
+    direction = np.array(light.start_point) - light.end_point
+    length = np.linalg.norm(direction)
+    normals = geom.normals.points[geom.normals.face_indices].copy()
+    lengths = np.linalg.norm(normals, axis=2, keepdims=True)
+    if not np.isfinite(length) or length == 0 or np.any(~np.isfinite(lengths) | (lengths == 0)):
+        raise ValueError(f"invalid specular light or normals in {geom.name}")
+    shift_u, shift_v = layer.translation
+    return normals / lengths, struct.pack("<5f", *(direction / length), -shift_u, shift_v)
 
 
 def srt_samples(curve, frame_count):
@@ -240,8 +265,16 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
             # The PSP pass uses the authored arrow gradient from the boost material.
             is_boost = material.name == "ef_dushBoard"
             layer = material.layers[2 if is_boost else 0]
-            uv = uv_for(geom, layer)
             texture_key = (layer.name, layer.uwrap, layer.vwrap, brres.name, kart_slot)
+            specular = layer.map_mode == 4
+            if specular:
+                if sky or kart_part or item_box or placement is not None:
+                    raise ValueError("specular projection requires course geometry in world space")
+                normals, projection = specular_source(brres, geom, layer)
+                uv = np.zeros((*normals.shape[:2], 2))
+                texture_key = (*texture_key, material.name, projection)
+            else:
+                uv = uv_for(geom, layer)
             scroll = boost_scroll(material, 2) if is_boost else None
             if scroll:
                 scale, animation = scroll
@@ -269,6 +302,9 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
                 if scroll:
                     width, height, flags, pixels = packed
                     packed = width, height, flags | TEXTURE_SCROLL, pixels + animation
+                if specular:
+                    width, height, flags, pixels = packed
+                    packed = width, height, flags | TEXTURE_SPECULAR, pixels + projection
                 textures[texture_key] = packed
             if layer.uwrap == 2:
                 uv[..., 0] *= 0.5
@@ -308,15 +344,18 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
                 colors[..., :3] = shadow + (colors[..., :3] - shadow) * light[..., :3]
 
             cell_size = DRIVE_CELL_SIZE if driving else CELL_SIZE
-            for pos, tex, col in zip(positions, uv, colors.astype(np.uint8)):
+            for i, (pos, tex, col) in enumerate(zip(positions, uv, colors.astype(np.uint8))):
                 cell = (0, 0) if sky or kart_part or item_box else tuple(np.floor(pos.mean(axis=0)[[0, 2]] / cell_size))
                 if road_keys:
                     for tile, triangle in road_triangles(tex, col, pos, road_keys):
                         batches[tile, flags, *cell, kart_slot].append(triangle)
                 else:
-                    batches[texture_key, flags, *cell, kart_slot].append([
+                    triangle = [
                         (float(t[0]), float(t[1]), bytes(c), *p) for p, t, c in zip(pos, tex, col)
-                    ])
+                    ]
+                    if specular:
+                        triangle = [(*vertex, *normal) for vertex, normal in zip(triangle, normals[i])]
+                    batches[texture_key, flags, *cell, kart_slot].append(triangle)
 
 
 def kmp_section(kmp, tag):
@@ -549,15 +588,20 @@ def encode_course(kmp, textures, batches, driving, roster=()):
         return 1, flags, texture_indices[key]
 
     ordered = sorted(batches.items(), key=draw_order)
-    triangle_count = 0
+    triangle_count = projected_vertices = 0
     for index, ((key, flags, _, _, _), triangles) in enumerate(ordered):
         vertices, indices = {}, []
         for triangle in triangles:
             for vertex in triangle:
                 indices.append(vertices.setdefault(vertex, len(vertices)))
-        verts = b"".join(struct.pack("<2f4s3f", *vertex) for vertex in vertices)
+        verts = b"".join(struct.pack("<2f4s3f", *vertex[:6]) for vertex in vertices)
+        if textures[key][2] & TEXTURE_SPECULAR:
+            projected_vertices += len(vertices)
+            if projected_vertices > MAX_PROJECTED_VERTICES:
+                raise ValueError(f"course exceeds {MAX_PROJECTED_VERTICES} projected vertices")
+            verts += b"".join(struct.pack("<3f", *vertex[6:]) for vertex in vertices)
         ib = struct.pack(f"<{len(indices)}H", *indices)
-        pos = np.array([v[3:] for v in vertices])
+        pos = np.array([v[3:6] for v in vertices])
         low, high = pos.min(axis=0), pos.max(axis=0)
         center = (low + high) * 0.5
         radius = float(np.linalg.norm(high - low)) * 0.5
