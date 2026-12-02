@@ -55,7 +55,7 @@ public:
     }
 
     bool Draw(const void* texels, unsigned width = kCupUiWidth, unsigned height = kCupUiHeight,
-              bool linear = false)
+              bool linear = false, unsigned textureFormat = GU_PSM_4444)
     {
         if (!size_) return true;
         auto* start = static_cast<Vertex*>(sceGuGetMemory(size_ * 2 * sizeof(Vertex)));
@@ -68,7 +68,7 @@ public:
         }
         if (texels) {
             sceGuEnable(GU_TEXTURE_2D);
-            sceGuTexMode(GU_PSM_4444, 0, 0, GU_FALSE);
+            sceGuTexMode(textureFormat, 0, 0, GU_FALSE);
             sceGuTexImage(0, width, height, width, texels);
             sceGuTexWrap(GU_CLAMP, GU_CLAMP);
             const auto filter = width == kCupUiWidth && !linear ? GU_NEAREST : GU_LINEAR;
@@ -314,6 +314,20 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
     const auto* view = extras.licenceView.data();
     const auto* background = view + kLicenceViewHeader;
     const auto* art = background + kLicenceTextureBytes;
+    const auto* portraits = extras.licenceView.size() == kLicencePortraitViewBytes ? view + kLicenceViewBytes : nullptr;
+    std::array<int, 4> portraitIndex{-1, -1, -1, -1};
+    if (portraits) {
+        for (unsigned slot = 0; slot < portraitIndex.size(); ++slot) {
+            const auto& id = extras.licences[slot].miiId;
+            if (id == decltype(LicenceCard::miiId){}) continue;
+            for (unsigned tile = 0; tile < portraitIndex.size(); ++tile) {
+                if (!std::memcmp(portraits + 8 + tile * id.size(), id.data(), id.size())) {
+                    portraitIndex[slot] = int(tile);
+                    break;
+                }
+            }
+        }
+    }
     LicenceLayout layout;
     std::memcpy(&layout, view + 8, sizeof(layout));
     const bool authoredRails = view[7] == '2';
@@ -344,8 +358,9 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
         if (card.occupied) {
             if (!authoredRails) continue;
             const auto& portrait = layout.portrait;
-            batch.Sprite(x + portrait.x * sx, y - portrait.y * sy, portrait.width * sx,
-                         portrait.height * sy, 448, 128, 64, 64);
+            if (portraitIndex[slot] < 0)
+                batch.Sprite(x + portrait.x * sx, y - portrait.y * sy, portrait.width * sx,
+                             portrait.height * sy, 448, 128, 64, 64);
             for (unsigned engine = 0; engine < (card.mirror ? 4u : 3u); ++engine) {
                 const auto& row = layout.classRows[engine];
                 const float width = row.width * sx / imageX;
@@ -416,6 +431,17 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
         }
     }
     if (!batch.Draw(art, kLicenceViewWidth, kLicenceViewHeight, true)) return false;
+    if (portraits) {
+        const auto& pane = layout.portrait;
+        for (unsigned slot = 0; slot < layout.slots.size(); ++slot) {
+            if (portraitIndex[slot] < 0 || !extras.licences[slot].occupied) continue;
+            const auto [x, y, sx, sy] = cardPosition(slot);
+            batch.Sprite(x + pane.x * sx, y - pane.y * sy, pane.width * sx, pane.height * sy,
+                         0, portraitIndex[slot] * kLicencePortraitTile, kLicencePortraitExtent, kLicencePortraitExtent);
+        }
+        if (!batch.Draw(portraits + kLicencePortraitHeader, kLicencePortraitTile, 4 * kLicencePortraitTile,
+                        true, GU_PSM_8888)) return false;
+    }
     if (authoredRails) batch.Sprite(backButtonX, backButtonY, 16, 14, 112, 91, 32, 32);
 
     for (unsigned slot = 0; slot < layout.slots.size(); ++slot) {
@@ -489,17 +515,25 @@ DriftPanel Panel(unsigned option, float highlight)
     return {319 - halfWidth, 53 + option * 83.0f, 2 * halfWidth, 70 + 4 * highlight};
 }
 
-bool DrawDriftStills(Batch& batch, const uint8_t* pixels, const CupPage& page, uint32_t now)
+bool DrawDriftExamples(Batch& batch, const uint8_t* stills, std::span<const uint8_t> movie,
+                       const CupPage& page, uint32_t now)
 {
+    const bool playing = !movie.empty();
     for (unsigned option = 0; option < 2; ++option) {
         const float highlight = page.Highlight(option, now);
         const auto [left, top, width, height] = Panel(option, highlight);
         const auto shade = static_cast<uint32_t>(105 + 81 * highlight);
         const auto color = 0xff000000u | shade * 0x010101u;
-        batch.Sprite(left + 3, top + 3, width - 6, height - 6,
-                     64 * option + 0.5f, 0.5f, 63.0f, 31.0f, color);
+        if (playing)
+            batch.Sprite(left + 3, top + 3, width - 6, height - 6, 0.5f,
+                         (1 - option) * (kMenuMovieHeight / 2) + 0.5f,
+                         kMenuMovieWidth - 1, kMenuMovieHeight / 2 - 1, color);
+        else
+            batch.Sprite(left + 3, top + 3, width - 6, height - 6,
+                         64 * option + 0.5f, 0.5f, 63.0f, 31.0f, color);
     }
-    return batch.Draw(pixels, kDriftStillWidth, kDriftStillHeight);
+    if (playing) return batch.Draw(movie.data(), kMenuMovieWidth, kMenuMovieHeight, true, GU_PSM_5650);
+    return batch.Draw(stills, kDriftStillWidth, kDriftStillHeight);
 }
 
 void DrawDrift(Batch& batch, std::span<const uint8_t> ui, const CupPage& page, uint32_t now)
@@ -521,8 +555,11 @@ void DrawDrift(Batch& batch, std::span<const uint8_t> ui, const CupPage& page, u
 
 bool ValidateLicenceView(std::span<const uint8_t> view)
 {
-    if (view.size() != kLicenceViewBytes || (reinterpret_cast<uintptr_t>(view.data()) & 15) ||
+    if ((view.size() != kLicenceViewBytes && view.size() != kLicencePortraitViewBytes) ||
+        (reinterpret_cast<uintptr_t>(view.data()) & 15) ||
         std::memcmp(view.data(), "WCLCV00", 7) || (view[7] != '1' && view[7] != '2')) return false;
+    if (view.size() == kLicencePortraitViewBytes &&
+        (view[7] != '2' || std::memcmp(view.data() + kLicenceViewBytes, "WCLPR001", 8))) return false;
     std::array<float, sizeof(LicenceLayout) / sizeof(float)> values;
     std::memcpy(values.data(), view.data() + 8, sizeof(values));
     for (const auto value : values)
@@ -626,7 +663,7 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
         return batch.Draw(pixels);
     }
     if (screen == MenuScreen::Drift) {
-        if (!DrawDriftStills(batch, ui.data() + kDriftStillOffset, page, now)) return false;
+        if (!DrawDriftExamples(batch, ui.data() + kDriftStillOffset, extras.movieFrame, page, now)) return false;
         DrawChrome(batch, ui, 42);
         DrawDrift(batch, ui, page, now);
         return batch.Draw(pixels);

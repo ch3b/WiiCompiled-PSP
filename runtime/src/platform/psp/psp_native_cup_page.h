@@ -30,6 +30,7 @@ struct KartView {
 };
 struct LicenceCard {
     std::array<char, 11> name{};
+    std::array<uint8_t, 8> miiId{};
     std::array<uint8_t, 4> completed{};
     uint8_t cupUnlocks = 0x33;
     bool mirror = false;
@@ -46,6 +47,7 @@ struct MenuExtras {
     LicenceCard licence;
     std::array<LicenceCard, 4> licences{};
     std::span<const uint8_t> licenceView{};
+    std::span<const uint8_t> movieFrame{};
     unsigned miiCount = 0, miiTab = 0;
     unsigned miiPortraits = 0;
 };
@@ -53,6 +55,9 @@ inline constexpr unsigned kLicenceViewHeader = 512;
 inline constexpr unsigned kLicenceViewWidth = 512, kLicenceViewHeight = 256;
 inline constexpr unsigned kLicenceTextureBytes = kLicenceViewWidth * kLicenceViewHeight * 2;
 inline constexpr unsigned kLicenceViewBytes = kLicenceViewHeader + 2 * kLicenceTextureBytes;
+inline constexpr unsigned kLicencePortraitHeader = 64, kLicencePortraitTile = 128, kLicencePortraitExtent = 96;
+inline constexpr unsigned kLicencePortraitViewBytes = kLicenceViewBytes + kLicencePortraitHeader +
+                                                     4 * kLicencePortraitTile * kLicencePortraitTile * 4;
 bool ValidateLicenceView(std::span<const uint8_t> view);
 inline constexpr unsigned kClassSwitchAvailable = 1u << 8;
 
@@ -82,6 +87,8 @@ inline constexpr unsigned kCupLabelCount = 79, kCupLabelStride = 64;
 inline constexpr unsigned kCupUiTextureOffset = 16 + 96 + kCupLabelCount * kCupLabelStride;
 inline constexpr unsigned kDriftStillOffset = kCupUiTextureOffset + kCupUiWidth * kCupUiHeight * 2;
 inline constexpr unsigned kDriftStillWidth = 128, kDriftStillHeight = 32;
+inline constexpr unsigned kMenuMovieWidth = 256, kMenuMovieHeight = 128, kMenuMovieHeader = 64;
+inline constexpr unsigned kMenuMovieFrameBytes = kMenuMovieWidth * kMenuMovieHeight * sizeof(uint16_t);
 inline constexpr unsigned kCupUiBytes = kDriftStillOffset + kDriftStillWidth * kDriftStillHeight * 2;
 
 // Verify once when loading. Keep the validated, aligned texture data alive

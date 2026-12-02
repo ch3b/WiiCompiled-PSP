@@ -18,6 +18,8 @@
 #include <bit>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <new>
 
 #if MKW_PSP_NATIVE_DRIVE
 bool PspRunLuigiDrive(const PspRaceRequest& request);
@@ -37,6 +39,7 @@ constexpr unsigned kSurfaceBytes = kStride * kHeight * sizeof(uint32_t);
 #if MKW_PSP_NATIVE_DRIVE
 constexpr unsigned kAssetOffset = 2 * kSurfaceBytes;
 constexpr unsigned kLicenceViewOffset = (kAssetOffset + kCupUiBytes + 63) & ~63u;
+static_assert(kLicenceViewOffset + kLicencePortraitViewBytes <= 2 * 1024 * 1024);
 #else
 constexpr unsigned kAssetOffset = 3 * kSurfaceBytes + kStride * kHeight * sizeof(uint16_t);
 #endif
@@ -103,6 +106,72 @@ bool ReadAsset(uint8_t* destination, const char* path, size_t length)
     return exact;
 }
 
+class MenuMovie {
+public:
+    ~MenuMovie() { Close(); }
+
+    bool Open(const char* path)
+    {
+        Close();
+        file_ = sceIoOpen(path, PSP_O_RDONLY, 0);
+        if (file_ < 0) return false;
+        std::array<uint32_t, kMenuMovieHeader / sizeof(uint32_t)> header;
+        const auto size = sceIoLseek32(file_, 0, PSP_SEEK_END);
+        if (sceIoLseek32(file_, 0, PSP_SEEK_SET) != 0 ||
+            sceIoRead(file_, header.data(), sizeof(header)) != sizeof(header) ||
+            std::memcmp(header.data(), "WCMOV001", 8) ||
+            header[2] != kMenuMovieWidth || header[3] != kMenuMovieHeight ||
+            !header[4] || header[4] > 60000 || !header[5] || header[5] > 3600 ||
+            size != int(kMenuMovieHeader + header[5] * kMenuMovieFrameBytes)) {
+            Close();
+            return false;
+        }
+        buffer_.reset(new (std::nothrow) Buffer);
+        if (!buffer_) {
+            Close();
+            return false;
+        }
+        rate_ = header[4];
+        count_ = header[5];
+        frame_ = count_;
+        next_ = 0;
+        return true;
+    }
+
+    void Close()
+    {
+        if (file_ >= 0) sceIoClose(file_);
+        file_ = -1;
+        buffer_.reset();
+    }
+
+    std::span<const uint8_t> Frame(uint32_t elapsed)
+    {
+        if (!buffer_) return {};
+        const unsigned frame = (uint64_t(elapsed) * rate_ / 1000000000u) % count_;
+        if (frame != frame_) {
+            const auto offset = int(kMenuMovieHeader + frame * kMenuMovieFrameBytes);
+            if ((frame != next_ && sceIoLseek32(file_, offset, PSP_SEEK_SET) != offset) ||
+                sceIoRead(file_, buffer_->pixels.data(), kMenuMovieFrameBytes) != kMenuMovieFrameBytes) {
+                Close();
+                return {};
+            }
+            sceKernelDcacheWritebackRange(buffer_->pixels.data(), kMenuMovieFrameBytes);
+            frame_ = frame;
+            next_ = frame + 1;
+        }
+        return buffer_->pixels;
+    }
+
+    unsigned Index() const { return frame_; }
+
+private:
+    struct alignas(64) Buffer { std::array<uint8_t, kMenuMovieFrameBytes> pixels; };
+    std::unique_ptr<Buffer> buffer_;
+    SceUID file_ = -1;
+    unsigned rate_ = 0, count_ = 0, frame_ = 0, next_ = 0;
+};
+
 bool LoadUi(uint8_t* destination, MenuScreen screen)
 {
     const auto pack = AssetPack(screen);
@@ -128,6 +197,8 @@ Licence ReadLicence(const uint8_t* data)
 
     auto& card = licence.card;
     card.occupied = true;
+    // RKSYS::LicenseMgr::ReadRFLCreateID.
+    std::copy_n(data + 48, card.miiId.size(), card.miiId.begin());
     for (unsigned i = 0; i < card.name.size() - 1; ++i) {
         const unsigned ch = Read16(data + 28 + i * 2);
         if (!ch) break;
@@ -268,6 +339,8 @@ public:
         screen_ = screen;
         extras_.cupResults = Profile().cups[request_.engine];
         page_.Reset(initial, available);
+        if (screen == MenuScreen::Drift) Log("drift-movie", movie_.Open("drift.movie"));
+        else movie_.Close();
         enteredAt_ = sceKernelGetSystemTimeLow();
         frame_ = 0;
         Log("page", unsigned(screen));
@@ -276,11 +349,12 @@ public:
 
     bool Draw(uint32_t now)
     {
+        const auto elapsed = now - enteredAt_;
+        extras_.movieFrame = movie_.Frame(elapsed);
         sceGuStart(GU_DIRECT, commands);
         sceGuClearColor(0xff000000u);
         sceGuClear(GU_COLOR_BUFFER_BIT);
         const std::span<const uint8_t> ui(pixels_, kCupUiBytes);
-        const auto elapsed = now - enteredAt_;
         constexpr unsigned duration = 140000;
         const auto shade = elapsed < duration ? (duration - elapsed) * 96 / duration : 0;
         const bool drawn = DrawNativeMenu(ui, screen_, page_, kClassNames[request_.engine],
@@ -290,7 +364,10 @@ public:
         sceDisplayWaitVblankStart();
         sceGuSwapBuffers();
         if (frame_++ == 0) firstFrameAt_ = sceKernelGetSystemTimeLow();
-        if (frame_ == 91) Log("page-90-frame-us", sceKernelGetSystemTimeLow() - firstFrameAt_);
+        if (frame_ == 91) {
+            Log("page-90-frame-us", sceKernelGetSystemTimeLow() - firstFrameAt_);
+            if (!extras_.movieFrame.empty()) Log("drift-movie-frame", movie_.Index());
+        }
         return true;
     }
 
@@ -674,6 +751,7 @@ private:
     const std::array<Licence, 4>& licences_;
     CourseRoster roster_;
     MenuExtras extras_;
+    MenuMovie movie_;
     CupPage page_;
     PspRaceRequest request_;
     MenuScreen screen_{}, pack_{};
@@ -694,11 +772,14 @@ bool RunNativeMenu(bool firstFrameOnly = false)
     const auto licences = ReadLicences();
     std::span<const uint8_t> licenceView;
 #if MKW_PSP_NATIVE_DRIVE
-    if (sceGeEdramGetSize() >= kLicenceViewOffset + kLicenceViewBytes) {
+    SceIoStat stat{};
+    if (sceIoGetstat("licence.view", &stat) >= 0 &&
+        (stat.st_size == kLicenceViewBytes || stat.st_size == kLicencePortraitViewBytes) &&
+        sceGeEdramGetSize() >= kLicenceViewOffset + stat.st_size) {
+        const auto bytes = size_t(stat.st_size);
         auto* view = reinterpret_cast<uint8_t*>(base + kLicenceViewOffset);
-        if (ReadAsset(view, "licence.view", kLicenceViewBytes) &&
-            ValidateLicenceView({view, kLicenceViewBytes}))
-            licenceView = {view, kLicenceViewBytes};
+        if (ReadAsset(view, "licence.view", bytes) && ValidateLicenceView({view, bytes}))
+            licenceView = {view, bytes};
     }
 #endif
     Frontend menu(reinterpret_cast<uint8_t*>(base + kAssetOffset), licenceView, licences);

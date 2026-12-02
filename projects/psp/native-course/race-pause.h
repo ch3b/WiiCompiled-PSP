@@ -24,13 +24,16 @@ public:
         auto* file = fopen("pause.ui", "rb");
         if (!file) return false;
         char magic[8];
-        constexpr unsigned bytes = Size * Size * sizeof(uint16_t);
-        pixels_ = static_cast<uint16_t*>(memalign(64, bytes));
-        const bool headerRead = pixels_ && fread(magic, sizeof(magic), 1, file) == 1;
-        endMenu_ = headerRead && std::memcmp(magic, "WCPAUSE4", sizeof(magic)) == 0;
+        const bool headerRead = fread(magic, sizeof(magic), 1, file) == 1;
+        animatedChecker_ = headerRead && std::memcmp(magic, "WCPAUSE6", sizeof(magic)) == 0;
+        nativeText_ = animatedChecker_ || (headerRead && std::memcmp(magic, "WCPAUSE5", sizeof(magic)) == 0);
+        endMenu_ = nativeText_ || (headerRead && std::memcmp(magic, "WCPAUSE4", sizeof(magic)) == 0);
         authored_ = endMenu_ || (headerRead && std::memcmp(magic, "WCPAUSE3", sizeof(magic)) == 0);
-        const unsigned regionCount = endMenu_ ? 10 : authored_ ? 7 : 9;
-        const bool ok = headerRead && (authored_ || std::memcmp(magic, "WCPAUSE1", sizeof(magic)) == 0) &&
+        textureWidth_ = nativeText_ ? 512 : 256;
+        const unsigned bytes = textureWidth_ * Height * sizeof(uint16_t);
+        pixels_ = static_cast<uint16_t*>(memalign(64, bytes));
+        const unsigned regionCount = animatedChecker_ ? 18 : nativeText_ ? 17 : endMenu_ ? 10 : authored_ ? 7 : 9;
+        const bool ok = pixels_ && headerRead && (authored_ || std::memcmp(magic, "WCPAUSE1", sizeof(magic)) == 0) &&
             fread(&width_, sizeof(width_), 1, file) == 1 && fread(&height_, sizeof(height_), 1, file) == 1 &&
             fread(points_, sizeof(points_), 1, file) == 1 &&
             (!authored_ || (fread(quitPoints_, sizeof(quitPoints_), 1, file) == 1 &&
@@ -39,14 +42,15 @@ public:
                             fread(&questionScale_, sizeof(questionScale_), 1, file) == 1 &&
                             fread(&captionColor_, sizeof(captionColor_), 1, file) == 1)) &&
             (!endMenu_ || fread(endPoints_, sizeof(endPoints_), 1, file) == 1) &&
-            fread(regions_, sizeof(Region), regionCount, file) == regionCount && fread(pixels_, bytes, 1, file) == 1;
+            fread(regions_, sizeof(Region), regionCount, file) == regionCount && fread(pixels_, bytes, 1, file) == 1 &&
+            (!animatedChecker_ || ReadChecker(file));
         if (ok && authored_) leaderboardOffset_ = ftell(file);
         fclose(file);
         if (!ok || !std::isfinite(width_) || !std::isfinite(height_) ||
             width_ <= 0 || width_ > 480 || height_ <= 0 || height_ > 272) return false;
         for (unsigned i = 0; i < regionCount; ++i) {
             const auto& region = regions_[i];
-            if (!region.w || !region.h || region.x + region.w > Size || region.y + region.h > Size)
+            if (!region.w || !region.h || region.x + region.w > textureWidth_ || region.y + region.h > Height)
                 return false;
         }
         for (const auto& point : points_) {
@@ -103,6 +107,7 @@ public:
         if (!active_) {
             if (start && (stage == 1 || stage == 2)) {
                 active_ = true;
+                drawnButtons_ = 0;
                 Log("pause-open", raceMs);
             }
             return true;
@@ -145,25 +150,52 @@ public:
     }
 
     void Draw(bool results = false, bool dim = true, bool end = false,
-              bool final = false, bool canAdvance = true, bool tableOnly = false) const
+              bool final = false, bool canAdvance = true, bool tableOnly = false)
     {
         struct Vertex { float u, v; uint32_t color; float x, y, z; };
         auto* vertices = static_cast<Vertex*>(sceGuGetMemory(16 * sizeof(Vertex)));
+        auto* backgrounds = animatedChecker_ ? static_cast<Vertex*>(sceGuGetMemory(8 * sizeof(Vertex))) : vertices;
+        auto* checkers = animatedChecker_ ? static_cast<Vertex*>(sceGuGetMemory(6 * sizeof(Vertex))) : nullptr;
         unsigned used = 0;
+        unsigned behind = 0, checks = 0, visibleButtons = 0;
+        auto pair = [](Vertex* list, unsigned& index, float u0, float v0, float u1, float v1,
+                       float x, float y, float w, float h, uint32_t color) {
+            list[index++] = {u0, v0, color, x, y, 0};
+            list[index++] = {u1, v1, color, x + w, y + h, 0};
+        };
         auto sprite = [&](Region r, float x, float y, float w, float h, uint32_t color) {
-            vertices[used++] = {float(r.x), float(r.y), color, x, y, 0};
-            vertices[used++] = {float(r.x + r.w), float(r.y + r.h), color, x + w, y + h, 0};
+            pair(vertices, used, r.x, r.y, r.x + r.w, r.y + r.h, x, y, w, h, color);
         };
         auto bar = [&](Point p, bool focused, unsigned label, bool enabled = true) {
             const float scale = focused ? 1.0f : .9f;
             const float w = width_ * scale, h = height_ * scale;
-            sprite(regions_[focused], p.x - w / 2, p.y - h / 2, w, h, enabled ? 0xffffffff : 0x80ffffff);
+            const uint32_t color = enabled ? 0xffffffff : 0x80ffffff;
+            if (animatedChecker_) {
+                const auto& r = regions_[0];
+                pair(backgrounds, behind, r.x, r.y, r.x + r.w, r.y + r.h, p.x - w / 2, p.y - h / 2, w, h, color);
+                auto& frame = checkerFrames_[label];
+                const unsigned bit = 1u << label;
+                if (!focused || !(drawnButtons_ & bit)) frame = checker_.rest;
+                visibleButtons |= bit;
+                const float translate = checkerU_[frame];
+                pair(checkers, checks, checker_.u0 + translate, checker_.v0, checker_.u1 + translate, checker_.v1,
+                     p.x + checker_.left * scale, p.y + checker_.top * scale,
+                     checker_.w * scale, checker_.h * scale, color);
+                if (focused) frame = (frame + 1) % checker_.frames;
+                sprite(regions_[focused ? 17 : 1], p.x - w / 2, p.y - h / 2, w, h, color);
+            } else {
+                sprite(regions_[focused], p.x - w / 2, p.y - h / 2, w, h, color);
+            }
+            if (nativeText_ && focused) label += label <= 3 ? 8 : 7;
             const auto& r = regions_[label];
             const float textWidth = r.w * captionScale_.x * scale, textHeight = r.h * captionScale_.y * scale;
             sprite(r, p.x - textWidth / 2, p.y - textHeight / 2, textWidth, textHeight,
                    enabled ? captionColor_ : captionColor_ & 0x80ffffff);
         };
-        if (dim) sprite({0, 0, 0, 0}, 0, 0, 480, 272, 0x8a000000);
+        if (dim) {
+            if (animatedChecker_) pair(backgrounds, behind, 0, 0, 0, 0, 0, 0, 480, 272, 0x8a000000);
+            else sprite({0, 0, 0, 0}, 0, 0, 480, 272, 0x8a000000);
+        }
         if (tableOnly) {
             // The leaderboard uses the same GU overlay state without a button.
         } else if (results) {
@@ -205,31 +237,74 @@ public:
         sceGuEnable(GU_BLEND);
         sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
         sceGuTexMode(GU_PSM_4444, 0, 0, GU_FALSE);
-        sceGuTexImage(0, Size, Size, Size, pixels_);
         sceGuTexWrap(GU_CLAMP, GU_CLAMP);
-        sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+        const auto filter = nativeText_ ? GU_LINEAR : GU_NEAREST;
+        sceGuTexFilter(filter, filter);
         sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
-        if (used) sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
-                       used, nullptr, vertices);
+        const auto mode = GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D;
+        if (behind) {
+            sceGuTexImage(0, textureWidth_, Height, textureWidth_, pixels_);
+            sceGuDrawArray(GU_SPRITES, mode, behind, nullptr, backgrounds);
+        }
+        if (checks) {
+            sceGuTexImage(0, CheckerSize, CheckerSize, CheckerSize, checkerPixels_);
+            sceGuTexWrap(GU_REPEAT, GU_REPEAT);
+            sceGuDrawArray(GU_SPRITES, mode, checks, nullptr, checkers);
+            sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+        }
+        if (used) {
+            sceGuTexImage(0, textureWidth_, Height, textureWidth_, pixels_);
+            sceGuDrawArray(GU_SPRITES, mode, used, nullptr, vertices);
+        }
+        drawnButtons_ = visibleButtons;
     }
 
 private:
+    bool ReadChecker(std::FILE* file)
+    {
+        if (fread(&checker_, sizeof(checker_), 1, file) != 1 ||
+            !checker_.frames || checker_.frames > MaxCheckerFrames || checker_.rest >= checker_.frames ||
+            fread(checkerU_, sizeof(float), checker_.frames, file) != checker_.frames ||
+            fread(checkerPixels_, sizeof(checkerPixels_), 1, file) != 1)
+            return false;
+        for (float value : {checker_.left, checker_.top, checker_.w, checker_.h,
+                            checker_.u0, checker_.v0, checker_.u1, checker_.v1})
+            if (!std::isfinite(value)) return false;
+        if (checker_.w <= 0 || checker_.w > 480 || checker_.h <= 0 || checker_.h > 272 ||
+            checker_.u1 <= checker_.u0 || checker_.v1 <= checker_.v0)
+            return false;
+        for (unsigned i = 0; i < checker_.frames; ++i)
+            if (!std::isfinite(checkerU_[i])) return false;
+        sceKernelDcacheWritebackRange(checkerPixels_, sizeof(checkerPixels_));
+        return true;
+    }
+
     static void Log(const char* event, unsigned raceMs)
     {
         RaceLog("%s race_ms=%u\n", event, raceMs);
     }
 
-    static constexpr unsigned Size = 256;
+    static constexpr unsigned Height = 256;
+    static constexpr unsigned CheckerSize = 32, MaxCheckerFrames = 256;
+    unsigned textureWidth_ = 256;
     struct Point { float x, y; };
     struct Region { uint16_t x, y, w, h; };
     float width_ = 0, height_ = 0;
     Point points_[2]{};
     Point quitPoints_[2]{}, question_{}, endPoints_[5]{};
     Point captionScale_{1.2f, 1.2f}, questionScale_{};
-    Region regions_[10]{};
+    Region regions_[18]{};
+    struct Checker {
+        float left, top, w, h, u0, v0, u1, v1;
+        uint32_t frames, rest;
+    } checker_{};
+    float checkerU_[MaxCheckerFrames]{};
+    alignas(64) uint16_t checkerPixels_[CheckerSize * CheckerSize]{};
+    unsigned checkerFrames_[10]{};
+    unsigned drawnButtons_ = 0;
     uint32_t captionColor_ = 0xff202020;
     uint16_t* pixels_ = nullptr;
     long leaderboardOffset_ = 0;
-    bool authored_ = false, endMenu_ = false, endQuit_ = false;
+    bool authored_ = false, endMenu_ = false, endQuit_ = false, nativeText_ = false, animatedChecker_ = false;
     bool active_ = false, quit_ = false, confirm_ = false, yes_ = false;
 };

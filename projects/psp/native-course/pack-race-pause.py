@@ -1,19 +1,27 @@
 """Cook the Grand Prix pause layout and messages into a PSP atlas."""
 
 import argparse
-from array import array
 import math
 from pathlib import Path
 import runpy
 import struct
 
-from PIL import Image
-
-SIZE = 256
+WIDTH, HEIGHT = 512, 256
 BUTTON_WIDTH, BUTTON_HEIGHT = 250, 40
+CHECKER_SIZE = 32
+# PushButton::Update freezes the free button's fuchi group at this PAL value.
+CHECKER_REST_FRAME = 30
 PAUSE_CHOICES = ("ButtonContinue", "ButtonQuit")
 QUIT_CHOICES = ("ButtonConfirmContinue", "ButtonConfirmQuit")
-BUTTON_PANES = (b"color_base", b"shadow", b"fuchi_black", b"fuchi_pattern", b"color_down")
+BUTTON_PANES = (b"color_base", b"shadow", b"fuchi_black", b"fuchi_pattern",
+                b"shadow_top_l", b"shadow_top_r", b"shadow_bottom_l", b"shadow_bottom_r",
+                b"color_down", b"hi_light_left", b"hi_light_right")
+
+# PushButton::Update sets these material registers each frame using the
+# ControlManipulator palette at PAL 0x80895cc0. Slots 0 and 1 match.
+HUD_BORDER_LOW = (255, 255, 0, 255)
+HUD_BORDER_HIGH = (210, 170, 0, 255)
+HUD_BASE = (210, 170, 0, 70)
 
 
 def read_positions(ctrl):
@@ -66,17 +74,20 @@ def selection_opacity(animation, support):
     raise ValueError("missing stationary pause-button opacity")
 
 
-def button_images(common, support):
-    """Flatten the authored panel's supported stationary material layers for GE sprites."""
+def button_images(common, support, source, result_support):
+    """Cook the layers on either side of the moving W004 checker."""
     prefix = "button/"
     layout = common[prefix + "blyt/common_w004_menu.brlyt"]
     chunks = list(support["sections"](layout, *struct.unpack_from(">HH", layout, 12)))
-    blocks = dict(chunks)
-    materials, textures = blocks[b"mat1"], blocks[b"txl1"]
     caption = named_pane(chunks, b"text")
-    caption_color = bytes(caption[84:88])
-    if caption_color != bytes(caption[88:92]):
-        raise ValueError("expected a solid pause caption color")
+    caption_tint = source["text_material"](layout, caption)
+    active_caption = list(caption_tint)
+    _, caption_keys = result_support["tracks"](
+        common[prefix + "anim/common_w004_menu_text_light_02_stop.brlan"], support)
+    for i in range(8):
+        keys = caption_keys.get((b"text", b"RLMC", 0, 4 + i))
+        if keys:
+            active_caption[i] = keys[0][1]
     layers = []
     for kind, pane in chunks:
         if kind != b"pic1":
@@ -84,63 +95,61 @@ def button_images(common, support):
         name = bytes(pane[4:20]).split(b"\0", 1)[0]
         if name not in BUTTON_PANES:
             continue
-        x, y, _, rx, ry, rz, sx, sy, w, h = struct.unpack_from(">10f", pane, 28)
-        if rx or ry or rz or sx != 1 or sy != 1 or pane[1] not in (4, 7) or pane[86] != 1:
-            raise ValueError(f"unsupported pause pane transform: {name!r}")
-        if pane[1] == 7:  # Bottom-center origin.
-            y += h / 2
-        material = struct.unpack_from(">H", pane, 84)[0]
-        at = struct.unpack_from(">I", materials, 4 + 4 * material)[0] - 8
-        if materials[at + 63] & 15 != 1:
-            raise ValueError(f"expected a single pause texture: {name!r}")
-        low = struct.unpack_from(">4h", materials, at + 20)
-        high = struct.unpack_from(">4h", materials, at + 28)
-        image, wrap_x, wrap_y = struct.unpack_from(">HBB", materials, at + 64)
-        if wrap_x != 1 or wrap_y != 1:
-            raise ValueError(f"expected a repeated pause texture: {name!r}")
-        at = struct.unpack_from(">I", textures, 4 + 8 * image)[0] + 4
-        filename = bytes(textures[at:]).split(b"\0", 1)[0].decode("ascii")
-        tex = support["texture"](common[prefix + "timg/" + filename])
-        uv = struct.unpack_from(">8f", pane, 88)
-        if uv[0] != uv[4] or uv[2] != uv[6] or uv[1] != uv[3] or uv[5] != uv[7]:
-            raise ValueError(f"expected axis-aligned pause UVs: {name!r}")
-        layers.append((name, x, y, w, h, pane[2] / 255, tex, low, high, uv))
-        if name == b"fuchi_black":
-            width, height = w, h
-    if tuple(layer[0] for layer in layers) != BUTTON_PANES:
+        _, (x, y, sx, sy, _, _) = source["pane"](layout, name)
+        layer = source["picture"](layout, common, prefix + "timg/", name, (x, y, sx, sy))
+        bounds, uv, tev, colors, tex, wrap, opacity = layer
+        if name == b"fuchi_pattern":
+            tev = HUD_BORDER_LOW + HUD_BORDER_HIGH
+        elif name == b"color_base":
+            tev = HUD_BASE * 2
+        layers.append((name, (bounds, uv, tev, colors, tex, wrap, opacity)))
+    if tuple(name for name, _ in layers) != BUTTON_PANES:
         raise ValueError("unexpected pause button pane order")
+    bounds = [layer[0] for _, layer in layers]
+    width = 2 * max(max(abs(x), abs(x + w)) for x, _, w, _ in bounds)
+    height = 2 * max(max(abs(y), abs(y - h)) for _, y, _, h in bounds)
+
+    checker_index = BUTTON_PANES.index(b"fuchi_pattern")
+    checker = layers[checker_index][1]
+    rectangle = -width / 2, height / 2, width, height
+    back = source["raster"]([layer for _, layer in layers[:checker_index]], rectangle,
+                            BUTTON_WIDTH, BUTTON_HEIGHT)
 
     def raster(focused):
         state = "select" if focused else "free"
         down = selection_opacity(common[prefix + f"anim/common_w004_menu_{state}.brlan"], support)
-        result = []
-        for row in range(BUTTON_HEIGHT):
-            py = height * (.5 - (row + .5) / BUTTON_HEIGHT)
-            for col in range(BUTTON_WIDTH):
-                px = width * ((col + .5) / BUTTON_WIDTH - .5)
-                rgb, alpha = (0, 0, 0), 0
-                for name, x, y, w, h, opacity, (tw, th, read), low, high, uv in layers:
-                    u, v = (px - x) / w + .5, (y - py) / h + .5
-                    if not (0 <= u <= 1 and 0 <= v <= 1):
-                        continue
-                    texel = read(math.floor((uv[0] + u * (uv[2] - uv[0])) * tw) % tw,
-                                 math.floor((uv[1] + v * (uv[5] - uv[1])) * th) % th)
-                    # The named border and shade layers use the material's TEV color range.
-                    channel = tuple((low[c] + (high[c] - low[c]) * ((texel >> (4 * c)) & 15) / 15)
-                                    for c in range(4))
-                    a = (down if name == b"color_down" else opacity) * channel[3] / 255
-                    rgb = tuple(rgb[c] * (1 - a) + channel[c] * a for c in range(3))
-                    alpha = alpha * (1 - a) + a
-                colors = sum(round(15 * rgb[c] / (255 * alpha)) << (4 * c)
-                             for c in range(3)) if alpha else 0
-                result.append(colors | round(15 * alpha) << 12)
-        return result
+        pictures = [layer[:-1] + (down,) if name == b"color_down" else layer
+                    for name, layer in layers[checker_index + 1:]]
+        return source["raster"](pictures, rectangle, BUTTON_WIDTH, BUTTON_HEIGHT)
 
     dimensions = width * 480 / 608, height * 272 / 456
-    return dimensions, caption_color, font_scale(caption), (raster(False), raster(True))
+    return dimensions, font_scale(caption), caption_tint, active_caption, (back, raster(False), raster(True)), checker
 
 
-def question_layout(common, support):
+def checker_motion(common, support, source, result_support, checker):
+    animation = common["button/anim/common_w004_menu_fuchi_check_loop.brlan"]
+    frames, curves = result_support["tracks"](animation, support)
+    keys = curves[(b"fuchi_pattern", b"RLTS", 0, 0)]
+    sample = runpy.run_path(str(Path(__file__).with_name("pack-race-banners.py")))["sample"]
+    (x, y, w, h), uv, tev, colors, (width, height, texture), wrap, opacity = checker
+    if (width, height, *wrap) != (CHECKER_SIZE, CHECKER_SIZE, 1, 1) or colors != (255,) * 16:
+        raise ValueError("unexpected Grand Prix button checker material")
+    if uv != (uv[0], uv[1], uv[6], uv[1], uv[0], uv[7], uv[6], uv[7]):
+        raise ValueError("expected a rectangular checker UV projection")
+    data = bytearray(struct.pack("<8fII", x * 480 / 608, -y * 272 / 456,
+                                  w * 480 / 608, h * 272 / 456,
+                                  uv[0] * width, uv[1] * height, uv[6] * width, uv[7] * height,
+                                  frames, CHECKER_REST_FRAME))
+    # The layout's NW4R texture-matrix path adds TexSRT translation to U.
+    data.extend(struct.pack(f"<{frames}f", *(sample(keys, frame) * width for frame in range(frames))))
+    swatch = ((0, 0, width, height), (0, 0, 1, 0, 0, 1, 1, 1), tev,
+              colors, (width, height, texture), wrap, opacity)
+    pixels = source["raster"]([swatch], swatch[0], width, height)
+    data.extend(struct.pack(f"<{len(pixels)}H", *pixels))
+    return data
+
+
+def question_layout(common, support, source):
     _, x, y = read_positions(common["game_image/ctrl/RaceMessageWindow.brctr"])["MessageWindow"]
     layout = common["game_image/blyt/race_message_half.brlyt"]
     chunks = list(support["sections"](layout, *struct.unpack_from(">HH", layout, 12)))
@@ -149,7 +158,7 @@ def question_layout(common, support):
         tx, ty = struct.unpack_from(">2f", pane, 28)
         x += tx
         y += ty
-    return screen_point(x, y), font_scale(text)
+    return screen_point(x, y), font_scale(text), source["text_material"](layout, text)
 
 
 def main():
@@ -161,6 +170,7 @@ def main():
     args = parser.parse_args()
     support = runpy.run_path(str(Path(__file__).resolve().parents[1] /
                                   "native-menu" / "pack-cup-page.py"))
+    source = runpy.run_path(str(Path(__file__).resolve().parents[1] / "native-menu" / "wii-ui-source.py"))
     extract = support["extract"]
     common, localized = extract(args.common), extract(args.localized)
     pause = read_positions(common["button/ctrl/PauseMenuGrandPrix.brctr"])
@@ -170,7 +180,7 @@ def main():
     buttons = [pause[name] for name in PAUSE_CHOICES] + [quit[name] for name in QUIT_CHOICES]
     if buttons[0][2] <= buttons[1][2] or buttons[2][2] >= buttons[3][2]:
         raise ValueError("unexpected Grand Prix pause or quit order")
-    question, question_scale = question_layout(common, support)
+    question, question_scale, question_tint = question_layout(common, support, source)
     messages = dict(support["messages"](localized["message/Race.bmg"]))
     end_names = ("ButtonNext", "ButtonReplay", "ButtonQuit")
     regular = read_positions(common["button/ctrl/AfterMenuGrandPrix3.brctr"])
@@ -180,57 +190,58 @@ def main():
         raise ValueError("unexpected Grand Prix end menu variants")
     end_positions = b"".join(struct.pack("<2f", *screen_point(x, y)) for _, x, y in end_buttons)
     font = extract(args.font)["kart_kanji_font.brfnt"]
-    font_pixels = array("H", [0]) * (512 * 128)
-    widths = support["add_font"](font, font_pixels)
+    result_support = runpy.run_path(str(Path(__file__).with_name("pack-race-results.py")))
+    dimensions, caption_scale, caption_tint, active_caption, panels, checker = button_images(
+        common, support, source, result_support)
+    # W004 names the compact Rodin resource, which lacks the lowercase
+    # English caption glyphs. The supplied complete English fallback is used.
+    text_raster = result_support["text_raster"]
+    caption = text_raster(font, tuple(16 * factor for factor in caption_scale))
+    message_text = text_raster(font, tuple(16 * factor for factor in question_scale))
 
-    def text_image(text):
-        image = Image.new("L", (sum(widths[ord(c) - 32] for c in text) + 4, 16))
-        pen = 1
-        for c in text:
-            i = ord(c) - 32
-            u, v = (i % 32) * 16, (i // 32) * 16
-            for y in range(16):
-                for x in range(min(16, image.width - pen)):
-                    alpha = (font_pixels[(v + y) * 512 + u + x] >> 12) * 17
-                    if alpha > image.getpixel((pen + x, y)):
-                        image.putpixel((pen + x, y), alpha)
-            pen += widths[i]
-        return image
-
-    atlas = bytearray(SIZE * SIZE * 2)
+    atlas = bytearray(WIDTH * HEIGHT * 2)
     struct.pack_into("<H", atlas, 0, 0xffff)
     regions = bytearray()
-    dimensions, caption_color, caption_scale, panels = button_images(common, support)
 
     def stamp(x, y, w, h, read):
-        if x + w > SIZE or y + h > SIZE:
+        if x + w > WIDTH or y + h > HEIGHT:
             raise ValueError("pause art does not fit the atlas")
         regions.extend(struct.pack("<4H", x, y, w, h))
         for v in range(h):
             for u in range(w):
-                struct.pack_into("<H", atlas, 2 * ((y + v) * SIZE + x + u), read(u, v))
+                struct.pack_into("<H", atlas, 2 * ((y + v) * WIDTH + x + u), read(u, v))
 
-    for state, panel in enumerate(panels):
-        stamp(2, 2 + state * (BUTTON_HEIGHT + 2), BUTTON_WIDTH, BUTTON_HEIGHT,
+    for state, panel in enumerate(panels[:2]):
+        stamp(2 + state * (BUTTON_WIDTH + 2), 2, BUTTON_WIDTH, BUTTON_HEIGHT,
               lambda u, v: panel[v * BUTTON_WIDTH + u])
 
     labels = [messages[buttons[0][0]], messages[buttons[1][0]], messages[1101],
               messages[buttons[2][0]], messages[buttons[3][0]],
               messages[1009], messages[1012], messages[1010]]
-    x, y = 1, BUTTON_HEIGHT * 2 + 6
-    for message in labels:
-        art = text_image(message)
-        if x + art.width >= SIZE:
-            x, y = 1, y + art.height + 2
-        stamp(x, y, art.width, art.height,
-              lambda u, v: (art.getpixel((u, v)) >> 4) << 12 | 0xfff)
-        x += art.width + 2
+    art = [message_text(message, question_tint) if i == 2 else caption(message, caption_tint)
+           for i, message in enumerate(labels)]
+    art += [caption(message, active_caption) for i, message in enumerate(labels) if i != 2]
+    x, y, row_height = 1, BUTTON_HEIGHT + 6, 0
+    placed = [None] * len(art)
+    for index in sorted(range(len(art)), key=lambda i: art[i][1], reverse=True):
+        w, h, read = art[index]
+        if x + w >= WIDTH:
+            x, y, row_height = 1, y + row_height + 2, 0
+        placed[index] = x, y, w, h, read
+        x += w + 2
+        row_height = max(row_height, h)
+    for label in placed:
+        stamp(*label)
+    front = panels[2]
+    stamp(2, y + row_height + 2, BUTTON_WIDTH, BUTTON_HEIGHT,
+          lambda u, v: front[v * BUTTON_WIDTH + u])
     positions = b"".join(struct.pack("<2f", *screen_point(x, y)) for _, x, y in buttons)
-    cook_results = runpy.run_path(str(Path(__file__).with_name("pack-race-results.py")))["cook"]
+    cook_results = result_support["cook"]
     results = cook_results(common, localized, support, font, read_positions)
-    args.output.write_bytes(b"WCPAUSE4" + struct.pack("<2f", *dimensions) + positions +
-                            struct.pack("<6f", *question, *caption_scale, *question_scale) +
-                            caption_color + end_positions + regions + atlas + results)
+    args.output.write_bytes(b"WCPAUSE6" + struct.pack("<2f", *dimensions) + positions +
+                            struct.pack("<6f", *question, 1, 1, 1, 1) +
+                            bytes([255] * 4) + end_positions + regions + atlas +
+                            checker_motion(common, support, source, result_support, checker) + results)
 
 
 if __name__ == "__main__":

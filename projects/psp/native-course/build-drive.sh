@@ -4,6 +4,7 @@ if [[ $# != 5 ]]; then
   printf 'Usage: %s beginner_course.szs mdf_kart-lg.szs Common.szs menu-pack-directory output-directory\n' "$0" >&2
   printf 'Optional: PSP_KART_ROSTER=/path/to/roster.txt for extra driver/vehicle archives with Kinoko.\n' >&2
   printf 'Use PSP_KART_BANK=1 to build the full stock roster, or use both options for a subset.\n' >&2
+  printf 'Use PSP_QA_DIRECT_COURSE=1 with Kinoko for private direct course QA.\n' >&2
   exit 2
 fi
 source_dir=$(cd "$(dirname "$0")" && pwd)
@@ -24,15 +25,21 @@ cxx=(psp-g++ -std=c++20 -O2 -Wall -Wextra -DMKW_PSP_NATIVE_BOOT=1 -DMKW_PSP_NATI
 if [[ ${PSP_RACE_BENCH:-0} == 1 ]]; then
   cxx+=(-DMKW_PSP_RACE_BENCH=1)
 fi
+if [[ ${PSP_QA_DIRECT_COURSE:-0} == 1 ]]; then
+  : "${KINOKO_SOURCE:?Set KINOKO_SOURCE for direct course QA}"
+  cxx+=(-DMKW_PSP_QA_DIRECT_COURSE=1)
+fi
 physics="$source_dir/driving.cpp"
 extra_libs=
 extra_sources=()
 art_options=()
 manifest=(EBOOT.PBP course.psp {cup,driver,kart,licence,mii,start}.ui)
-if [[ -f "$4/licence.view" ]]; then
-  cp "$4/licence.view" "$dest/licence.view"
-  manifest+=(licence.view)
-fi
+for optional in licence.view drift.movie; do
+  if [[ -f "$4/$optional" ]]; then
+    cp "$4/$optional" "$dest/$optional"
+    manifest+=("$optional")
+  fi
+done
 if [[ -n ${KINOKO_SOURCE:-} ]]; then
   : "${KINOKO_PSP_LIB:?Set KINOKO_PSP_LIB to the PSP physics library}"
   cxx+=(-std=c++23 -fshort-wchar -DREVOLUTION -DMKW_PSP_KINOKO=1
