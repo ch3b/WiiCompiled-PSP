@@ -10,6 +10,12 @@ namespace ItemPickup {
 
 enum class EmitterKind { Root, Chips, Shards };
 
+inline float NextRandom(uint32_t& seed)
+{
+    seed = seed * 214013u + 2531011u;
+    return float(seed >> 16) / 65536.f;
+}
+
 class EmitterRecord {
 public:
     bool Bind(std::span<const uint8_t> record)
@@ -47,6 +53,11 @@ public:
     std::span<const uint8_t> ParticleParameters() const { return particle_; }
     unsigned ParticleCurveCount() const { return unsigned(lengths_.size() / 4); }
     unsigned InitialParticleCurveCount() const { return initialCount_; }
+    uint32_t FormFlags() const { return emitter_.empty() ? 0 : Read32(emitter_.data() + 4); }
+    float FormParameter(unsigned i) const
+    {
+        return emitter_.empty() || i >= 6 ? 0.f : std::bit_cast<float>(Read32(emitter_.data() + 28 + i * 4));
+    }
     unsigned Duration() const { return emitter_.empty() ? 0 : Read16(emitter_.data() + 8); }
     unsigned StartDelay() const { return emitter_.empty() ? 0 : Read16(emitter_.data() + 20); }
     float BaseEmissionCount() const
@@ -63,8 +74,7 @@ public:
 
         // EmitterForm::CalcLife (80037B00). The emitter's RNG is also
         // consumed by the form and movement routines between lifetime draws.
-        seed = seed * 214013u + 2531011u;
-        const float random = float(seed >> 16) / 65536.f;
+        const float random = NextRandom(seed);
         const float randomness = float(spread) / 100.f;
         const float scaled = float(base) * random;
         const float reduction = randomness * scaled;
@@ -126,26 +136,31 @@ private:
 
 class EmitterBank {
 public:
+    static constexpr unsigned SineTableBytes = 256 * 4 * sizeof(float);
+
     bool Bind(std::span<const uint8_t> bank)
     {
         records_ = {};
+        sineTable_ = {};
         constexpr size_t directoryBytes = 8 + RecordCount * 8;
-        if (bank.size() < directoryBytes || std::memcmp(bank.data(), "WCPICK01", 8) != 0)
+        if (bank.size() < directoryBytes + SineTableBytes || std::memcmp(bank.data(), "WCPICK02", 8) != 0)
             return false;
 
+        const auto emitterBytes = bank.size() - SineTableBytes;
         std::array<std::span<const uint8_t>, RecordCount> records;
         size_t nextOffset = directoryBytes;
         for (unsigned index = 0; index < records.size(); ++index) {
             const auto* entry = bank.data() + 8 + index * 8;
             const auto offset = ReadOffset(entry);
             const auto size = ReadOffset(entry + 4);
-            if (offset != nextOffset || size < 8 || size > bank.size() - nextOffset)
+            if (offset != nextOffset || size < 8 || size > emitterBytes - nextOffset)
                 return false;
             records[index] = bank.subspan(nextOffset, size);
             nextOffset += size;
         }
-        if (nextOffset != bank.size()) return false;
+        if (nextOffset != emitterBytes) return false;
         records_ = records;
+        sineTable_ = bank.last(SineTableBytes);
         return true;
     }
 
@@ -153,6 +168,8 @@ public:
     {
         return records_[static_cast<unsigned>(kind) + (splitScreen ? 3 : 0)];
     }
+
+    std::span<const uint8_t> SineTable() const { return sineTable_; }
 
 private:
     static constexpr unsigned RecordCount = 6;
@@ -163,6 +180,7 @@ private:
     }
 
     std::array<std::span<const uint8_t>, RecordCount> records_{};
+    std::span<const uint8_t> sineTable_;
 };
 
 }
