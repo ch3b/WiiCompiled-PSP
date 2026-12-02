@@ -232,8 +232,8 @@ struct RaceHud {
         };
         const unsigned minutes = std::min(milliseconds / 60000, 9u);
         const unsigned seconds = milliseconds / 1000 % 60, millis = milliseconds % 1000;
-        const float timeX = results ? 217.0f : 337.0f;
-        const float timeY = results ? 109.0f : 12.0f;
+        const float timeX = results ? 176.0f : 337.0f;
+        const float timeY = results ? 125.0f : 12.0f;
         sprite(13, timeX, timeY + 3, 11);
         sprite(minutes, timeX + 36, timeY, 17);
         sprite(10, timeX + 49, timeY + 2, 11);
@@ -287,7 +287,7 @@ struct RaceHud {
         };
         const unsigned placeIcon = rivalWidgets && place == 2 ? BaseWidgets : 0;
         if (results) {
-            sprite(banners[BannerCount + placeIcon], 129, 90, 71, 51);
+            sprite(banners[BannerCount + placeIcon], 204.5f, 56, 71, 51);
         } else {
             sprite(banners[BannerCount + placeIcon], 15, 210, 71, 51);
             sprite(banners[BannerCount + 1], 12, 11, 43, 36);
@@ -1062,13 +1062,11 @@ static bool RunPreview()
         fclose(marker);
         benchUseItems = true;
     }
-    bool benchFinishFlow = false, benchAutoContinue = false;
+    bool benchFinishFlow = false;
     uint32_t resultsOpenedAt = 0;
     if (auto* marker = fopen("qa-gp-finish-flow", "rb")) {
-        // "manual" keeps the normal Results controls with the timed route.
-        benchFinishFlow = benchGrandPrixRoute;
-        benchAutoContinue = benchFinishFlow && fgetc(marker) != 'm';
         fclose(marker);
+        benchFinishFlow = benchGrandPrixRoute;
     }
 #endif
     int benchWheelSteering = 0;
@@ -1170,7 +1168,7 @@ static bool RunPreview()
             }
             bool leaveResults = resultsWereVisible && (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE));
 #if MKW_PSP_RACE_BENCH
-            leaveResults |= benchAutoContinue && sceKernelGetSystemTimeLow() - resultsOpenedAt >= 1500000;
+            leaveResults |= benchFinishFlow && sceKernelGetSystemTimeLow() - resultsOpenedAt >= 1500000;
 #endif
             if (leaveResults) {
                 RaceLog("results-continue race_ms=%u place=%u buttons=%04x\n",
@@ -1192,7 +1190,6 @@ static bool RunPreview()
             simulationAt = now;
         } else if (wasPaused || pause.Active()) {
             if (trialFrames) trialStart += now - simulationAt;
-            accumulated %= StepDenominator;
             simulationAt = now;
             if (!pause.Active()) acceptThrottle = false;
         }
@@ -1261,7 +1258,7 @@ static bool RunPreview()
         }
         const auto& kart = driving.State();
 #if MKW_PSP_KINOKO
-        if (!pause.Active() && !results) rearView = !kart.finishMs && (input.Buttons & PSP_CTRL_LTRIGGER);
+        if (!pause.Active() && !results) rearView = input.Buttons & PSP_CTRL_LTRIGGER;
         const auto view = driving.View(rearView);
         const float fov = view.fov;
         Camera camera{view.eye, view.target};
