@@ -1,0 +1,89 @@
+--- a/source/game/kart/KartAction.hh
++++ b/source/game/kart/KartAction.hh
+@@ -20,6 +20,7 @@
+     HighLaunchLoseItem = 8, ///< The kart launches high away from the collision, and loses its items
+     FireSpin = 9,           ///< The kart spins out due to a fireball collision
+     LongCrushLoseItem = 12, ///< The kart is crushed for 8 seconds and loses its items
++    KartContactCrush = 13, ///< Colliding with a protected kart starts a 20-frame crush action.
+     ShortCrushLoseItem = 14, ///< The kart is crushed for 4 seconds and loses its items
+     SpinShrink = 15,         ///< The kart spins out and shrinks in size temporarily
+     CrushRespawn = 16,       ///< The kart is crushed and respawns
+@@ -138,6 +139,8 @@
+     void startLargeFlipAction();
+     void startFireSpin();
+     void startLongPressAction();
++    void startKartContactCrush();
++    void endKartContactCrush(bool newActionStarting);
+     void startShortPressAction();
+     void startSpinShrinkAction();
+ 
+@@ -211,7 +214,7 @@
+             {0.98f, 0.98f, 3}, ///< Unused in Kinoko
+             {1.0f, 1.0f, 5},   ///< Unused in Kinoko
+             {0.0f, 0.0f, 3},   ///< @ref Action::LongCrushLoseItem
+-            {0.0f, 0.0f, 3},   ///< Unused in Kinoko
++            {0.0f, 0.0f, 3},   ///< @ref Action::KartContactCrush
+             {0.0f, 0.0f, 3},   ///< @ref Action::ShortCrushLoseItem
+             {0.98f, 0.98f, 3}, ///< @ref Action::SpinShrink
+             {0.0f, 0.0f, 3},   ///< @ref Action::CrushRespawn
+@@ -246,7 +249,7 @@
+             nullptr,                               ///< Unused in Kinoko
+             nullptr,                               ///< Unused in Kinoko
+             &KartAction::startLongPressAction,     ///< @ref Action::LongCrushLoseItem
+-            nullptr,                               ///< Unused in Kinoko
++            &KartAction::startKartContactCrush,   ///< @ref Action::KartContactCrush
+             &KartAction::startShortPressAction,    ///< @ref Action::ShortCrushLoseItem
+             &KartAction::startSpinShrinkAction,    ///< @ref Action::SpinShrink
+             nullptr,                               ///< @ref Action::CrushRespawn
+@@ -269,7 +272,7 @@
+             nullptr,                              ///< Unused in Kinoko
+             nullptr,                              ///< Unused in Kinoko
+             &KartAction::calcPressAction,         ///< @ref Action::LongCrushLoseItem
+-            nullptr,                              ///< Unused in Kinoko
++            &KartAction::calcPressAction,         ///< @ref Action::KartContactCrush
+             &KartAction::calcPressAction,         ///< @ref Action::ShortCrushLoseItem
+             &KartAction::calcSpin,                ///< @ref Action::SpinShrink
+             nullptr,                              ///< @ref Action::CrushRespawn
+@@ -292,7 +295,7 @@
+             nullptr,                      ///< Unused in Kinoko
+             nullptr,                      ///< Unused in Kinoko
+             nullptr,                      ///< @ref Action::LongCrushLoseItem
+-            nullptr,                      ///< Unused in Kinoko
++            &KartAction::endKartContactCrush, ///< @ref Action::KartContactCrush
+             nullptr,                      ///< @ref Action::ShortCrushLoseItem
+             &KartAction::endSpin,         ///< @ref Action::SpinShrink
+             nullptr,                      ///< @ref Action::CrushRespawn
+--- a/source/game/kart/KartAction.cc
++++ b/source/game/kart/KartAction.cc
+@@ -461,6 +461,21 @@
+     activateCrush(CRUSH_DURATION);
+ }
+ 
++/// @addr{0x80569818}
++void KartAction::startKartContactCrush() {
++    constexpr u32 ACTION_DURATION = 20;
++    constexpr u16 CRUSH_DURATION = 480;
++
++    m_crushActionDuration = ACTION_DURATION;
++    move()->activateCrush(m_crushActionDuration + CRUSH_DURATION);
++    status().setBit(eStatus::CrushAction);
++}
++
++/// @addr{0x80569AD0}
++void KartAction::endKartContactCrush(bool) {
++    status().resetBit(eStatus::CrushAction);
++}
++
+ /// @addr{0x80569978}
+ /// @brief Starts a short crush action
+ /// @details The crush animation lasts 30 frames (stored to @ref m_crushActionDuration) and the kart
+--- a/source/game/kart/Status.hh
++++ b/source/game/kart/Status.hh
+@@ -75,6 +75,7 @@
+     InRespawn = 77,
+     AfterRespawn = 78,
+     Crushed = 80,
++    CrushAction = 81, ///< Set while the source crush response is in its initial action.
+     JumpPadFixedSpeed = 84,
+     MovingWaterDecaySpeed = 85,
+     JumpPadDisableYsusForce = 86,

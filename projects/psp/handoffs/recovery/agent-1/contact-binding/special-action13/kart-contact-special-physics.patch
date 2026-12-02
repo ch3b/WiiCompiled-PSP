@@ -1,0 +1,134 @@
+--- a/source/game/kart/KartAction.hh
++++ b/source/game/kart/KartAction.hh
+@@ -20,6 +20,7 @@
+     HighLaunchLoseItem = 8, ///< The kart launches high away from the collision, and loses its items
+     FireSpin = 9,           ///< The kart spins out due to a fireball collision
+     LongCrushLoseItem = 12, ///< The kart is crushed for 8 seconds and loses its items
++    KartContactCrush = 13, ///< Colliding with a protected kart starts a 20-frame crush action.
+     ShortCrushLoseItem = 14, ///< The kart is crushed for 4 seconds and loses its items
+     SpinShrink = 15,         ///< The kart spins out and shrinks in size temporarily
+     CrushRespawn = 16,       ///< The kart is crushed and respawns
+@@ -135,9 +136,12 @@
+     void startActionAwayFlipOnce();
+     void startActionAwayFlipTwice();
+     void startActionSideways();
++    void startKartContactLaunch();
+     void startLargeFlipAction();
+     void startFireSpin();
+     void startLongPressAction();
++    void startKartContactCrush();
++    void endKartContactCrush(bool newActionStarting);
+     void startShortPressAction();
+     void startSpinShrinkAction();
+ 
+@@ -211,7 +215,7 @@
+             {0.98f, 0.98f, 3}, ///< Unused in Kinoko
+             {1.0f, 1.0f, 5},   ///< Unused in Kinoko
+             {0.0f, 0.0f, 3},   ///< @ref Action::LongCrushLoseItem
+-            {0.0f, 0.0f, 3},   ///< Unused in Kinoko
++            {0.0f, 0.0f, 3},   ///< @ref Action::KartContactCrush
+             {0.0f, 0.0f, 3},   ///< @ref Action::ShortCrushLoseItem
+             {0.98f, 0.98f, 3}, ///< @ref Action::SpinShrink
+             {0.0f, 0.0f, 3},   ///< @ref Action::CrushRespawn
+@@ -239,14 +243,14 @@
+             &KartAction::startActionAwayFlipOnce,  ///< @ref Action::AwayFlipOnce
+             &KartAction::startActionAwayFlipTwice, ///< @ref Action::AwayFlipTwice
+             &KartAction::startActionSideways,      ///< @ref Action::Sideways
+-            nullptr,                               ///< @ref Action::LaunchSpinLoseItem
++            &KartAction::startKartContactLaunch, ///< @ref Action::LaunchSpinLoseItem
+             &KartAction::startLargeFlipAction,     ///< @ref Action::ExplosionLoseItem
+             &KartAction::startLargeFlipAction,     ///< @ref Action::HighLaunchLoseItem
+             &KartAction::startFireSpin,            ///< @ref Action::FireSpin
+             nullptr,                               ///< Unused in Kinoko
+             nullptr,                               ///< Unused in Kinoko
+             &KartAction::startLongPressAction,     ///< @ref Action::LongCrushLoseItem
+-            nullptr,                               ///< Unused in Kinoko
++            &KartAction::startKartContactCrush,   ///< @ref Action::KartContactCrush
+             &KartAction::startShortPressAction,    ///< @ref Action::ShortCrushLoseItem
+             &KartAction::startSpinShrinkAction,    ///< @ref Action::SpinShrink
+             nullptr,                               ///< @ref Action::CrushRespawn
+@@ -262,14 +266,14 @@
+             &KartAction::calcLaunchAction,        ///< @ref Action::AwayFlipOnce
+             &KartAction::calcActionAwayFlipTwice, ///< @ref Action::AwayFlipTwice
+             &KartAction::calcLaunchAction,        ///< @ref Action::Sideways
+-            nullptr,                              ///< @ref Action::LaunchSpinLoseItem
++            &KartAction::calcActionAwayFlipTwice, ///< @ref Action::LaunchSpinLoseItem
+             &KartAction::calcLargeFlipAction,     ///< @ref Action::ExplosionLoseItem
+             &KartAction::calcLargeFlipAction,     ///< @ref Action::HighLaunchLoseItem
+             &KartAction::calcSpin,                ///< @ref Action::FireSpin
+             nullptr,                              ///< Unused in Kinoko
+             nullptr,                              ///< Unused in Kinoko
+             &KartAction::calcPressAction,         ///< @ref Action::LongCrushLoseItem
+-            nullptr,                              ///< Unused in Kinoko
++            &KartAction::calcPressAction,         ///< @ref Action::KartContactCrush
+             &KartAction::calcPressAction,         ///< @ref Action::ShortCrushLoseItem
+             &KartAction::calcSpin,                ///< @ref Action::SpinShrink
+             nullptr,                              ///< @ref Action::CrushRespawn
+@@ -285,14 +289,14 @@
+             &KartAction::endLaunchAction, ///< @ref Action::AwayFlipOnce
+             &KartAction::endLaunchAction, ///< @ref Action::AwayFlipTwice
+             &KartAction::endLaunchAction, ///< @ref Action::Sideways
+-            nullptr,                      ///< @ref Action::LaunchSpinLoseItem
++            &KartAction::endLaunchAction, ///< @ref Action::LaunchSpinLoseItem
+             nullptr,                      ///< @ref Action::ExplosionLoseItem
+             nullptr,                      ///< @ref Action::HighLaunchLoseItem
+             &KartAction::endSpin,         ///< @ref Action::FireSpin
+             nullptr,                      ///< Unused in Kinoko
+             nullptr,                      ///< Unused in Kinoko
+             nullptr,                      ///< @ref Action::LongCrushLoseItem
+-            nullptr,                      ///< Unused in Kinoko
++            &KartAction::endKartContactCrush, ///< @ref Action::KartContactCrush
+             nullptr,                      ///< @ref Action::ShortCrushLoseItem
+             &KartAction::endSpin,         ///< @ref Action::SpinShrink
+             nullptr,                      ///< @ref Action::CrushRespawn
+--- a/source/game/kart/KartAction.cc
++++ b/source/game/kart/KartAction.cc
+@@ -419,6 +419,16 @@
+     startLaunch(EXT_VEL_SCALAR, EXT_VEL_KART, EXT_VEL_BIKE, NUM_ROTATIONS, 2);
+ }
+ 
++/// @addr{0x80569024}
++void KartAction::startKartContactLaunch() {
++    constexpr f32 EXT_VEL_SCALAR = 25.0f;
++    constexpr f32 EXT_VEL_KART = 30.0f;
++    constexpr f32 EXT_VEL_BIKE = 30.0f;
++    constexpr f32 NUM_ROTATIONS = 2.0f;
++
++    startLaunch(EXT_VEL_SCALAR, EXT_VEL_KART, EXT_VEL_BIKE, NUM_ROTATIONS, 2);
++}
++
+ /// @addr{0x805690A0}
+ /// @brief Starts a large launch action
+ /// @details The kart launches high into the air with an initial velocity of `60.0f` and flips
+@@ -459,6 +469,21 @@
+ 
+     m_crushActionDuration = ACTION_DURATION;
+     activateCrush(CRUSH_DURATION);
++}
++
++/// @addr{0x80569818}
++void KartAction::startKartContactCrush() {
++    constexpr u32 ACTION_DURATION = 20;
++    constexpr u16 CRUSH_DURATION = 480;
++
++    m_crushActionDuration = ACTION_DURATION;
++    move()->activateCrush(m_crushActionDuration + CRUSH_DURATION);
++    status().setBit(eStatus::CrushAction);
++}
++
++/// @addr{0x80569AD0}
++void KartAction::endKartContactCrush(bool) {
++    status().resetBit(eStatus::CrushAction);
+ }
+ 
+ /// @addr{0x80569978}
+--- a/source/game/kart/Status.hh
++++ b/source/game/kart/Status.hh
+@@ -75,6 +75,7 @@
+     InRespawn = 77,
+     AfterRespawn = 78,
+     Crushed = 80,
++    CrushAction = 81, ///< Set while the source crush response is in its initial action.
+     JumpPadFixedSpeed = 84,
+     MovingWaterDecaySpeed = 85,
+     JumpPadDisableYsusForce = 86,

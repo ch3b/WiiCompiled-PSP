@@ -1,0 +1,20 @@
+diff --git a/build-psp/ai-lane/full-field-consumer/ordered-farm-8ce03c1d.Bzs2lt/source/projects/psp/native-course/preview.cpp b/build-psp/ai-lane/full-field-consumer/ordered-farm-cold-8ce03c1d.lGn8l7/source/projects/psp/native-course/preview.cpp
+index 2ba04a7f..837be450 100644
+--- a/build-psp/ai-lane/full-field-consumer/ordered-farm-8ce03c1d.Bzs2lt/source/projects/psp/native-course/preview.cpp
++++ b/build-psp/ai-lane/full-field-consumer/ordered-farm-cold-8ce03c1d.lGn8l7/source/projects/psp/native-course/preview.cpp
+@@ -2307,6 +2307,15 @@ bool PspDirectCourseQa::Run(const Selection& selection)
+ bool PspRunLuigiDrive(const PspRaceRequest& request)
+ {
+     GrandPrixSession cup;
++#if MKW_PSP_RACE_BENCH && MKW_PSP_QA_DIRECT_COURSE
++    if (FileAvailable("qa-ordered-field") && FileAvailable("qa-ordered-cold-farm")) {
++        static_assert(MushroomCup[1].id == 1);
++        cup.round = 1;
++        cup.singleRace = true;
++        auto action = RaceAction::ReturnToLicence;
++        return RunDrive(request, MushroomCup[cup.round], cup, action);
++    }
++#endif
+     for (; cup.round < std::size(MushroomCup); ++cup.round) {
+         auto action = RaceAction::ReturnToLicence;
+         if (!RunDrive(request, MushroomCup[cup.round], cup, action)) return false;
