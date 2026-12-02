@@ -5,6 +5,7 @@
 #include <game/item/ItemDirector.hh>
 #include <game/item/KartItem.hh>
 #include <game/kart/CollisionGroup.hh>
+#include <game/kart/KartAction.hh>
 #include <game/kart/KartMove.hh>
 #include <game/kart/KartObject.hh>
 #include <game/kart/KartObjectManager.hh>
@@ -41,6 +42,7 @@ constexpr unsigned Mushroom = 0x04;
 constexpr unsigned TripleMushroom = 0x05;
 constexpr unsigned Lightning = 0x08;
 constexpr unsigned GoldenMushroom = 0x0a;
+constexpr unsigned PowBlock = 0x0d;
 constexpr unsigned LightningLockTicks = 1800;
 // Kart::Movement::ApplyShock adds 72 to the halfword table at 80891A20.
 constexpr std::array<unsigned, 12> LightningShrinkTicks{
@@ -78,7 +80,7 @@ constexpr OpeningItemTimer OpeningItemTimers[]{
     {0x07, 1800}, // Blue Shell
     {Lightning, LightningLockTicks},
     {0x0c, 900},  // Blooper
-    {0x0d, 1200}, // POW Block
+    {PowBlock, PowSequence::AwardLockTicks},
 };
 constexpr bool OpeningTimerActive(unsigned frame, unsigned ticks)
 {
@@ -224,6 +226,7 @@ void GrandPrixItems::Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsig
     // The Wii race processes box collisions for the field before updating roulettes.
     CollectBoxes(kart, player_, raceMs, playerPosition, 0);
     if (rival) CollectBoxes(*rival, rival_, raceMs, position == 1 ? 2 : 1, 1);
+    UpdatePow(kart, rival, raceMs);
     UpdateSlot(kart, player_, raceMs, 0, position);
     if (rival) UpdateSlot(*rival, rival_, raceMs, 1, position == 1 ? 2 : 1);
 }
@@ -275,6 +278,28 @@ void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
     }
 }
 
+void GrandPrixItems::UpdatePow(Kinoko::Kart::KartObject& kart, Kinoko::Kart::KartObject* rival,
+                               unsigned raceMs)
+{
+    const std::array<Kinoko::Kart::KartObject*, 2> racers{&kart, rival};
+    const auto cues = pow_.Advance();
+    for (unsigned index = 0; index < racers.size(); ++index) {
+        auto* racer = racers[index];
+        if (!racer) continue;
+        if (racer->action()->takePowHit()) {
+            (index == 0 ? player_ : rival_) = {};
+            Log("item-pow-hit", index, raceMs);
+        }
+        if (cues.shockwave == 3 && pow_.Targets(index)) {
+            racer->action()->armPowDamage();
+        }
+    }
+#if MKW_PSP_RACE_BENCH
+    if (cues.modelPulse) Log("item-pow-pulse", cues.modelPulse, raceMs);
+    if (cues.shockwave) Log("item-pow-wave", cues.shockwave, raceMs);
+#endif
+}
+
 void GrandPrixItems::UseLightning(unsigned racer, unsigned place, unsigned raceMs)
 {
     // ObjThunder::ApplyToPlayers addresses every opponent by stable racer
@@ -311,6 +336,15 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
         UseLightning(index, place, raceMs);
         slot = {};
     }
+    const bool powUsed = accepted && slot.held == PowBlock;
+    if (powUsed) {
+        const unsigned otherPlace = place == 1 ? 2 : 1;
+        const std::array<unsigned, 2> places{index == 0 ? place : otherPlace,
+                                             index == 1 ? place : otherPlace};
+        pow_.Use(index, std::span(places).first(hasRival_ ? 2 : 1), frame_);
+        Log("item-pow-use", index, raceMs);
+        slot = {};
+    }
 #if MKW_PSP_RACE_BENCH
     const unsigned beforeGolden = slot.goldenTicks;
     bool goldenUsed = false;
@@ -336,7 +370,7 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
         const bool boosting = kart.status().onBit(Kinoko::Kart::eStatus::MushroomBoost);
         if (accepted || charges != qaCharges_ || boosting != qaWasBoosting_ ||
             (beforeGolden && !slot.goldenTicks)) {
-            const bool used = lightningUsed || goldenUsed || (accepted && charges < qaCharges_);
+            const bool used = lightningUsed || powUsed || goldenUsed || (accepted && charges < qaCharges_);
             RaceLog("item-state frame=%u race_ms=%u held=%u accepted=%u use=%u charges=%u->%u "
                     "boost=%u->%u golden=%u->%u speed=%.3f\n", frame_, raceMs, slot.held,
                     unsigned(accepted), unsigned(used), qaCharges_, charges,
@@ -403,7 +437,8 @@ unsigned GrandPrixItems::RollAward(unsigned position, unsigned tableIndex) const
     auto total = table.totals[position - 1];
     for (const auto& timer : OpeningItemTimers) {
         if (OpeningTimerActive(frame_, timer.ticks) ||
-            (timer.item == Lightning && frame_ <= lightningLockUntil_)) {
+            (timer.item == Lightning && frame_ <= lightningLockUntil_) ||
+            (timer.item == PowBlock && pow_.AwardLocked(frame_))) {
             total -= weights[timer.item];
             weights[timer.item] = 0;
         }
