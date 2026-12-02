@@ -10,9 +10,10 @@ to the Graphics Engine. It uses the original sky model and texture.
 
 The preview is a separate test build. Race integration will need to share the
 original camera and depth buffer with the existing kart and effect rendering.
-The preview approximates the lightmap at vertices and draws a static layer
-for the boost boards. It omits animated props, reflective overlays, the race
-HUD, karts and the race simulation.
+The preview approximates the lightmap at vertices and plays the boost boards’
+authored arrow gradient from the course model’s SRT0 animation. The PSP
+uses one texture layer for this material. The preview omits animated props,
+reflective overlays, the race HUD, karts and the race simulation.
 
 ## Build and run
 
@@ -326,3 +327,21 @@ mounting positions. This build covers the 24 named characters. Personal
 Mii racers need the native avatar-head binding and the associated
 selection work. Dynamic bike suspension and accessory animation remain
 part of the race presentation work.
+
+#### Private direct course QA
+
+Build the native Kinoko package with `PSP_QA_DIRECT_COURSE=1`. To start one
+race at 50cc with Manual drift, put `qa-direct-course.txt` beside
+`EBOOT.PBP` in that private package. Write three decimal IDs, in order:
+course, named driver and vehicle. For example, `1 0 7` selects Moo Moo
+Meadows and the Mario/Mach Bike pair. The pair must be present in the
+package and have matching weight classes.
+
+The runner uses the same assets as the installed Mushroom Cup courses.
+Course IDs are `8` (Luigi Circuit), `1` (Moo Moo Meadows), `2` (Mushroom
+Gorge) and `4` (Toad’s Factory). Build the desired successor asset with
+`PSP_GP_SUCCESSORS` using its archive stem (`farm`, `kinoko` or
+`factory`). Each direct launch ends after the selected race. Request
+and package errors are written to `luigi-physics.log`. Remove the request
+file to start at the usual menu. The release build omits the request
+reader and selector.

@@ -3,6 +3,10 @@
 #if MKW_PSP_KINOKO
 #include <cstdio>
 #endif
+#if MKW_PSP_QA_DIRECT_COURSE
+#include <cerrno>
+#include "qa-direct-course.h"
+#endif
 
 PSP_MODULE_INFO(WiiCompiledDrive, PSP_MODULE_USER, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
@@ -24,6 +28,32 @@ int WaitForExit(SceSize, void*)
     sceKernelSleepThreadCB();
     return 0;
 }
+
+#if MKW_PSP_QA_DIRECT_COURSE
+int Boot()
+{
+    auto* file = std::fopen("qa-direct-course.txt", "rb");
+    if (!file) {
+        if (errno == ENOENT) return PspMenuBoot();
+        std::puts("qa-direct-course request-open-failed");
+        return 1;
+    }
+    char text[64];
+    const auto size = std::fread(text, 1, sizeof(text), file);
+    const bool complete = size < sizeof(text) && std::feof(file) && !std::ferror(file);
+    std::fclose(file);
+    PspDirectCourseQa::Selection selection;
+    if (!complete || !PspDirectCourseQa::Parse({text, size}, selection)) {
+        std::puts("qa-direct-course invalid-request");
+        return 1;
+    }
+    std::printf("qa-direct-course id=%u driver=%u vehicle=%u\n",
+                selection.course, selection.race.driver, selection.race.vehicle);
+    if (PspDirectCourseQa::Run(selection)) return 0;
+    std::puts("qa-direct-course load-failed");
+    return 1;
+}
+#endif
 }
 
 int main()
@@ -37,7 +67,11 @@ int main()
         std::setvbuf(stdout, nullptr, _IOLBF, 0);
     }
 #endif
+#if MKW_PSP_QA_DIRECT_COURSE
+    const int result = Boot();
+#else
     const int result = PspMenuBoot();
+#endif
     sceKernelExitGame();
     return result;
 }
