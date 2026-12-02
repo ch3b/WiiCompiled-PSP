@@ -203,25 +203,40 @@ public:
     bool Load(MenuScreen screen)
     {
         const auto path = screen == MenuScreen::Main ? "main-menu.view" : "single-player.view";
-        const unsigned size = ModeViewBytes(screen);
+        return Load(path, ModeViewBytes(screen),
+                    [screen](auto view) { return ValidateModeView(view, screen); });
+    }
+
+    bool LoadClass(unsigned rows)
+    {
+        const auto path = rows == 4 ? "class-4.view" : "class-3.view";
+        return Load(path, ClassViewBytes(rows),
+                    [rows](auto view) { return ValidateClassView(view, rows); });
+    }
+
+    std::span<const uint8_t> Data() const { return view_; }
+
+private:
+    template<class Validator>
+    bool Load(const char* path, unsigned size, Validator validate)
+    {
         SceIoStat stat{};
         if (sceIoGetstat(path, &stat) < 0 || stat.st_size != size) return false;
         auto data = std::unique_ptr<Block[]>(new (std::nothrow) Block[size / sizeof(Block)]);
         if (!data) return false;
         auto* pixels = reinterpret_cast<uint8_t*>(data.get());
-        if (!ReadAsset(pixels, path, size) || !ValidateModeView({pixels, size}, screen)) return false;
+        const std::span<const uint8_t> view(pixels, size);
+        if (!ReadAsset(pixels, path, size) || !validate(view)) return false;
         sceKernelDcacheWritebackRange(pixels, size);
         data_ = std::move(data);
         view_ = {pixels, size};
         return true;
     }
 
-    std::span<const uint8_t> Data() const { return view_; }
-
-private:
     struct alignas(64) Block { uint8_t bytes[64]; };
     static_assert(ModeViewBytes(MenuScreen::Main) % sizeof(Block) == 0);
     static_assert(ModeViewBytes(MenuScreen::SinglePlayer) % sizeof(Block) == 0);
+    static_assert(ClassViewBytes(3) % sizeof(Block) == 0 && ClassViewBytes(4) % sizeof(Block) == 0);
     std::unique_ptr<Block[]> data_;
     std::span<const uint8_t> view_;
 };
@@ -406,6 +421,10 @@ public:
         } else if (IsModePage(screen)) {
             extras_.modeView = (screen == MenuScreen::Main ? mainView_ : singleView_).Data();
             Log("mode-movie", movie_.Open(ModeMoviePath(screen)));
+        } else if (screen == MenuScreen::Class && !classView_.Data().empty()) {
+            const bool movie = movie_.Open("class-selection.movie");
+            Log("class-movie", movie);
+            if (movie) extras_.modeView = classView_.Data();
         } else {
             movie_.Close();
         }
@@ -435,7 +454,8 @@ public:
         if (frame_ == 91) {
             Log("page-90-frame-us", sceKernelGetSystemTimeLow() - firstFrameAt_);
             if (!extras_.movieFrame.empty())
-                Log(IsModePage(screen_) ? "mode-movie-frame" : "drift-movie-frame", movie_.Index());
+                Log(IsModePage(screen_) ? "mode-movie-frame" :
+                        screen_ == MenuScreen::Class ? "class-movie-frame" : "drift-movie-frame", movie_.Index());
         }
         return true;
     }
@@ -542,7 +562,7 @@ private:
 
     unsigned RaceClasses() const
     {
-        unsigned classes = Profile().Unlocked(20) ? 15 : 7;
+        unsigned classes = Profile().card.mirror ? 15 : 7;
         if (roster_.restricted) {
             for (unsigned engine = 0; engine < 4; ++engine)
                 if (!RaceDrivers(engine)) classes &= ~(1u << engine);
@@ -581,6 +601,12 @@ private:
         if (!classes) {
             Log("no-packaged-race-classes", 0);
             return true;
+        }
+        const unsigned rows = Profile().card.mirror ? 4 : 3;
+        if (!extras_.licenceView.empty() && extras_.licenceView[7] == '2' && classRows_ != rows) {
+            classRows_ = rows;
+            classView_ = {};
+            classView_.LoadClass(rows);
         }
         return Enter(MenuScreen::Class, request_.engine, classes);
     }
@@ -755,13 +781,18 @@ private:
             if ((buttons & PSP_CTRL_START) && (ClassOptions() & kClassSwitchAvailable)) {
                 request_.mixedVehicles = !request_.mixedVehicles;
                 if (roster_.restricted) page_.Reset(current, RaceClasses());
+                Log("class-vehicles", ClassOptions() & 3);
             }
-            if (roster_.restricted) {
-                MoveGrid(1, 4, 0, int(down || right) - int(up || left), now);
-                break;
+            if (left == right && up != down) {
+                const unsigned step = up ? 3 : 1;
+                for (unsigned target = (page_.Focus() + step) % 4; target != page_.Focus();
+                     target = (target + step) % 4) {
+                    if (page_.Unlocked() & (1u << target)) {
+                        page_.MoveTo(target, now);
+                        break;
+                    }
+                }
             }
-            if ((up || left) && current) page_.MoveTo(current - 1, now);
-            if (down || right) page_.MoveTo(current + 1, now);
             break;
         case MenuScreen::Driver: {
             const unsigned columns = extras_.driver.columns;
@@ -869,7 +900,8 @@ private:
     CourseRoster roster_;
     MenuExtras extras_;
     MenuMovie movie_;
-    ModeView mainView_, singleView_;
+    ModeView mainView_, singleView_, classView_;
+    unsigned classRows_ = 0;
     bool modeChecked_ = false;
     CupPage page_;
     PspRaceRequest request_;

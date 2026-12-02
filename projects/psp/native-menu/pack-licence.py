@@ -26,17 +26,17 @@ def atlas_picture(art, layer, x, y, width, height):
         art[at:at + width] = pixels[row * width:(row + 1) * width]
 
 
-def back_glyph(font, art, fw, fh):
-    """Convert the colored Wii Remote B glyph used by the supplied Back message."""
+def controller_glyph(font, code):
+    """Return the colored source glyph in trimmed, linear PSP ABGR4444."""
     resource = dict(chunks(font))
     cw, ch, _, _, sheet_bytes, sheets, fmt, cols, rows, sheet_w, _, sheet = struct.unpack_from(
         ">4BI6HI", resource[b"TGLP"])
     cmap = resource[b"CMAP"]
     count = struct.unpack_from(">H", cmap, 12)[0]
-    glyph = dict(struct.iter_unpack(">HH", cmap[14:14 + 4 * count]))[0xf058]
+    glyph = dict(struct.iter_unpack(">HH", cmap[14:14 + 4 * count]))[code]
     sheet_index, cell = divmod(glyph, cols * rows)
     if fmt != 5 or sheet_index >= sheets:
-        raise ValueError("invalid source Back controller glyph")
+        raise ValueError("invalid source controller glyph")
     x = (cw + 1) * (cell % cols) + 1
     y = (ch + 1) * (cell // cols) + 1
     pixels = []
@@ -49,11 +49,17 @@ def back_glyph(font, art, fw, fh):
     left, top = (min(axis) for axis in zip(*used))
     right, bottom = (max(axis) + 1 for axis in zip(*used))
     width, height = right - left, bottom - top
+    cropped = [pixels[y * cw + x] for y in range(top, bottom) for x in range(left, right)]
+    return width, height, cw, ch, cropped
+
+
+def back_glyph(font, art, fw, fh):
+    width, height, cw, ch, pixels = controller_glyph(font, 0xf058)
     for j in range(16):
         for i in range(16):
-            u = left + int((i + .5) * width / 16)
-            v = top + int((j + .5) * height / 16)
-            art[(192 + j) * WIDTH + 208 + i] = pixels[v * cw + u]
+            u = int((i + .5) * width / 16)
+            v = int((j + .5) * height / 16)
+            art[(192 + j) * WIDTH + 208 + i] = pixels[v * width + u]
     return fw * width / cw, fh * height / ch
 
 

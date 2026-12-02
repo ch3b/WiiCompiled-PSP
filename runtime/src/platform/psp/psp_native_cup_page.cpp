@@ -693,6 +693,20 @@ bool DrawMode(Batch& batch, std::span<const uint8_t> ui, const MenuExtras& extra
     return batch.Draw(ui.data() + kCupUiTextureOffset);
 }
 
+bool ValidateModeState(const uint8_t* state, unsigned count)
+{
+    if (ModeWord(state) != count) return false;
+    for (unsigned i = 0; i < count; ++i) {
+        ModePane pane;
+        std::memcpy(&pane, state + kModePaneOffset + i * sizeof(pane), sizeof(pane));
+        if (!(pane.x >= 0 && pane.y >= 0 && pane.width > 0 && pane.height > 0 &&
+              pane.x + pane.width <= 480 && pane.y + pane.height <= 272 &&
+              pane.u0 >= 0 && pane.v0 >= 0 && pane.u1 > pane.u0 && pane.v1 > pane.v0 &&
+              pane.u1 <= 1 && pane.v1 <= 1)) return false;
+    }
+    return true;
+}
+
 } // namespace
 
 bool PrepareLicenceNames(std::FILE& resource,
@@ -755,18 +769,19 @@ bool ValidateModeView(std::span<const uint8_t> view, MenuScreen screen)
         std::memcpy(center.data(), view.data() + 16 + focus * sizeof(center), sizeof(center));
         if (!(std::fabs(center[0]) <= 512 && std::fabs(center[1]) <= 272 &&
               center[2] > 0 && center[2] <= 480 && center[3] > 0 && center[3] <= 272)) return false;
-        const auto* state = ModeState(view, focus);
-        unsigned panes = ModeWord(state);
-        if (panes != (screen == MenuScreen::Main ? 7u : 16u)) return false;
-        for (unsigned i = 0; i < panes; ++i) {
-            ModePane pane;
-            std::memcpy(&pane, state + kModePaneOffset + i * sizeof(pane), sizeof(pane));
-            if (!(pane.x >= 0 && pane.y >= 0 && pane.width > 0 && pane.height > 0 &&
-                  pane.x + pane.width <= 480 && pane.y + pane.height <= 272 &&
-                  pane.u0 >= 0 && pane.v0 >= 0 && pane.u1 > pane.u0 && pane.v1 > pane.v0 &&
-                  pane.u1 <= 1 && pane.v1 <= 1)) return false;
-        }
+        if (!ValidateModeState(ModeState(view, focus), screen == MenuScreen::Main ? 7u : 16u))
+            return false;
     }
+    return true;
+}
+
+bool ValidateClassView(std::span<const uint8_t> view, unsigned rows)
+{
+    if ((rows != 3 && rows != 4) || view.size() != ClassViewBytes(rows) ||
+        (reinterpret_cast<uintptr_t>(view.data()) & 15) ||
+        std::memcmp(view.data(), "WCCLAS01", 8) || ModeWord(view.data() + 8) != rows) return false;
+    for (unsigned index = 0; index < rows * kClassViewVariants; ++index)
+        if (!ValidateModeState(ModeState(view, index), rows)) return false;
     return true;
 }
 
@@ -899,6 +914,11 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
     Batch batch;
     if (screen == MenuScreen::Main || screen == MenuScreen::SinglePlayer)
         return DrawMode(batch, ui, extras, page.Focus());
+    if (screen == MenuScreen::Class && !extras.modeView.empty()) {
+        const unsigned rows = ModeWord(extras.modeView.data() + 8);
+        const unsigned variant = (classOptions & kClassSwitchAvailable) ? 1 + (classOptions & 3) : 0;
+        return DrawMode(batch, ui, extras, variant * rows + page.Focus());
+    }
     if (screen == MenuScreen::Loading) {
         DrawChrome(batch, ui, 0);
         Text(batch, ui, "Loading race...", 240, 119, 1.42f, kWhite, true);

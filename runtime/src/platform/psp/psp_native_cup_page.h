@@ -120,12 +120,18 @@ inline constexpr unsigned kDriftStillWidth = 128, kDriftStillHeight = 32;
 inline constexpr unsigned kModeViewHeader = 192, kModeStateHeader = 640;
 inline constexpr unsigned kModeStateBytes = kModeStateHeader + kLicenceTextureBytes;
 inline constexpr unsigned kModeMaxControls = 8;
+inline constexpr unsigned kClassViewVariants = 5;
 constexpr unsigned ModeControlCount(MenuScreen screen) { return screen == MenuScreen::Main ? 8 : 4; }
 constexpr unsigned ModeViewBytes(MenuScreen screen)
 {
     return kModeViewHeader + kLicenceTextureBytes + ModeControlCount(screen) * kModeStateBytes;
 }
 bool ValidateModeView(std::span<const uint8_t> view, MenuScreen screen);
+constexpr unsigned ClassViewBytes(unsigned rows)
+{
+    return kModeViewHeader + kLicenceTextureBytes + kClassViewVariants * rows * kModeStateBytes;
+}
+bool ValidateClassView(std::span<const uint8_t> view, unsigned rows);
 unsigned MoveModeFocus(std::span<const uint8_t> view, unsigned focus, int horizontal, int vertical);
 
 inline constexpr unsigned kMenuMovieWidth = 256, kMenuMovieHeight = 128, kMenuMovieHeader = 64;
