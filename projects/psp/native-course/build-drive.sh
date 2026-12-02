@@ -5,7 +5,7 @@ if [[ $# != 5 ]]; then
   printf 'Optional: PSP_KART_ROSTER=/path/to/roster.txt for extra driver/vehicle archives with Kinoko.\n' >&2
   printf 'Use PSP_KART_BANK=1 to build the full stock roster, or use both options for a subset.\n' >&2
   printf 'Use PSP_QA_DIRECT_COURSE=1 with Kinoko for private direct course QA.\n' >&2
-  printf 'Set PSP_QA_EXTRA_COURSES to truck_course, old_koopa_64 or both for direct-only course packs.\n' >&2
+  printf 'PSP_QA_EXTRA_COURSES accepts truck_course, old_peach_gc, old_falls_ds, old_sherbet_64 and old_koopa_64.\n' >&2
   exit 2
 fi
 source_dir=$(cd "$(dirname "$0")" && pwd)
@@ -132,6 +132,9 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
   for track in ${PSP_QA_EXTRA_COURSES:-}; do
     case "$track" in
       truck_course) pack_track truck_course truck_course 0 8 7 1 2 4 6 10 ;;
+      old_peach_gc) pack_track old_peach_gc old_peach_gc 0 10 9 2 ;;
+      old_falls_ds) pack_track old_falls_ds old_falls_ds 0 1 2 3 7 6 ;;
+      old_sherbet_64) pack_track old_sherbet_64 old_sherbet_64 0 16 17 1 12 3 6 7 5 4 13 14 ;;
       old_koopa_64) pack_track old_koopa_64 old_koopa_64 0 2 1 ;;
       *) printf 'Unknown direct-only course: %s\n' "$track" >&2; exit 2 ;;
     esac
