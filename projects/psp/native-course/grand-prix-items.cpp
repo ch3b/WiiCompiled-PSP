@@ -5,6 +5,7 @@
 #include <game/item/ItemDirector.hh>
 #include <game/item/KartItem.hh>
 #include <game/kart/CollisionGroup.hh>
+#include <game/kart/KartMove.hh>
 #include <game/kart/KartObject.hh>
 #include <game/kart/KartObjectManager.hh>
 #include <game/system/CourseMap.hh>
@@ -38,7 +39,13 @@ constexpr float BoxGrowthPeakScale = 1.2f;
 constexpr float NativeBoxHoverHeight = 1.6f;
 constexpr unsigned Mushroom = 0x04;
 constexpr unsigned TripleMushroom = 0x05;
+constexpr unsigned Lightning = 0x08;
 constexpr unsigned GoldenMushroom = 0x0a;
+constexpr unsigned LightningLockTicks = 1800;
+// Kart::Movement::ApplyShock adds 72 to the halfword table at 80891A20.
+constexpr std::array<unsigned, 12> LightningShrinkTicks{
+    690, 645, 600, 555, 510, 450, 390, 330, 270, 210, 150, 90,
+};
 // PAL Golden Mushroom activation sets a 450-tick inventory timer on first use
 // and records a reuse threshold 12 ticks below the current timer.
 constexpr unsigned GoldenDuration = 450;
@@ -69,7 +76,7 @@ struct OpeningItemTimer {
 };
 constexpr OpeningItemTimer OpeningItemTimers[]{
     {0x07, 1800}, // Blue Shell
-    {0x08, 1800}, // Lightning
+    {Lightning, LightningLockTicks},
     {0x0c, 900},  // Blooper
     {0x0d, 1200}, // POW Block
 };
@@ -217,8 +224,8 @@ void GrandPrixItems::Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsig
     // The Wii race processes box collisions for the field before updating roulettes.
     CollectBoxes(kart, player_, raceMs, playerPosition, 0);
     if (rival) CollectBoxes(*rival, rival_, raceMs, position == 1 ? 2 : 1, 1);
-    UpdateSlot(kart, player_, raceMs, 0);
-    if (rival) UpdateSlot(*rival, rival_, raceMs, 1);
+    UpdateSlot(kart, player_, raceMs, 0, position);
+    if (rival) UpdateSlot(*rival, rival_, raceMs, 1, position == 1 ? 2 : 1);
 }
 
 void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
@@ -268,14 +275,41 @@ void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
     }
 }
 
+void GrandPrixItems::UseLightning(unsigned racer, unsigned place, unsigned raceMs)
+{
+    // ObjThunder::ApplyToPlayers addresses every opponent by stable racer
+    // index. This runner currently has at most one opponent.
+    if (hasRival_) {
+        const auto opponent = 1 - racer;
+        auto* kart = Kinoko::Kart::KartObjectManager::Instance()->object(opponent);
+        using Kinoko::Kart::eStatus;
+        // The named native equivalents of the interaction and movement gates
+        // in 80798728 and 80580778. Other Wii item states are not modeled here.
+        if (kart->status().offBit(eStatus::TriggerRespawn, eStatus::InCannon, eStatus::CannonStart,
+                                  eStatus::InRespawn, eStatus::AfterRespawn)) {
+            const unsigned targetPlace = place == 1 ? 2 : 1;
+            const unsigned duration = 72 + LightningShrinkTicks[LightningShrinkTicks.size() - 3 + targetPlace];
+            kart->move()->applyShrink(duration);
+            (opponent == 0 ? player_ : rival_) = {};
+            Log("item-lightning-hit", opponent, raceMs);
+        }
+    }
+    lightningLockUntil_ = frame_ + LightningLockTicks;
+    Log("item-lightning-use", racer, raceMs);
+}
+
 void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
-                                unsigned raceMs, unsigned index)
+                                unsigned raceMs, unsigned index, unsigned place)
 {
     auto& kartItem = Kinoko::Item::ItemDirector::Instance()->kartItem(index);
     auto& inventory = kartItem.inventory();
     const bool respawning = kart.status().onBit(Kinoko::Kart::eStatus::BeforeRespawn,
                                                 Kinoko::Kart::eStatus::InRespawn);
     const bool accepted = kartItem.itemPressAccepted() && !respawning;
+    if (accepted && slot.held == Lightning) {
+        UseLightning(index, place, raceMs);
+        slot = {};
+    }
 #if MKW_PSP_RACE_BENCH
     const unsigned beforeGolden = slot.goldenTicks;
     bool goldenUsed = false;
@@ -367,7 +401,8 @@ unsigned GrandPrixItems::RollAward(unsigned position, unsigned tableIndex) const
     auto weights = table.weights[position - 1];
     auto total = table.totals[position - 1];
     for (const auto& timer : OpeningItemTimers) {
-        if (OpeningTimerActive(frame_, timer.ticks)) {
+        if (OpeningTimerActive(frame_, timer.ticks) ||
+            (timer.item == Lightning && frame_ <= lightningLockUntil_)) {
             total -= weights[timer.item];
             weights[timer.item] = 0;
         }
