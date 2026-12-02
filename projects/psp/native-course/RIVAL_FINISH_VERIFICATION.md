@@ -22,6 +22,26 @@ The original local reference separates kart-to-kart contact (`Kart::Collision::C
 
 Kinoko has room for 12 scenario entries, and its kart and item managers already iterate the configured count. The PSP controller holder, progress manager, drive wrapper, and rendering and HUD bindings in the snapshot each have one rival slot. The renderer reserves 816 KiB of its PSP EDRAM for the color and depth surfaces and loads overflow textures from main memory. The physics arena is 8 MiB. These are existing budgets. Heap high-water use, texture traffic, and per-frame geometry with a 12-racer field are unmeasured. No 12-racer or collision implementation is included in this verification.
 
+## Twelve-racer integration gates
+
+The offline route audit ran the existing cooker against Luigi Circuit. All four closed paths accepted by the course links also meet the PSP loader's segment-length and point-count limits. Their packed assets total 1,216 bytes. The 38-point path is byte-for-byte identical to the verified two-kart package.
+
+| Course groups | Points | Packed bytes |
+| --- | ---: | ---: |
+| 0 → 4 → 2 → 1 | 36 | 292 |
+| 0 → 4 → 3 → 1 | 38 | 308 |
+| 0 → 5 → 2 → 1 | 37 | 300 |
+| 0 → 5 → 3 → 1 | 39 | 316 |
+
+Reproduce each row with `python3 pack-bench-route.py /path/to/beginner_course.szs /path/to/output.bin 0 4 2 1` using the local course cooker environment and substituting the group numbers. Check the first little-endian word for the point count and the rest for finite X/Z coordinates. Validate every segment including the closing segment. This is asset validation. Only the 38-point route has a complete native replay in this workstream.
+
+1. **Field size and finish.** Keep the verified two-kart package as the control. Drive the existing controller and progress APIs from stable slots, with the player in slot 0. Once the interface is agreed, check 1, 2, 4, 8 and 12 karts. Require one distinct starting position and one controller update per racer per simulation tick. Exercise a rival finishing before the player, the player finishing while other racers remain active, and a finish tie. Compare finish order and latched local Results against the native race log.
+2. **Rival movement.** The four assets provide candidate lines. They do not establish distinct pacing or corner behavior. A live test should record each rival's path, segment, throttle, steering, speed and respawn transitions through the same 50cc race. Require observable differences in routes and corner-entry speeds and confirm that each path advances the checkpoint sequence. Preserve the prior two-kart replay inputs as the regression control.
+3. **Racer contact.** Establish where the native per-vehicle hulls and kart dynamics can be reused. On a 12-kart field there are at most 66 unordered pairs per tick before distance and height rejection. Verify a side rub and a rear tap at racing speed, and a near miss with no contact event. Record positions and velocities before and after and check that persistent overlap does not emit a new presentation cue on every tick.
+4. **Memory and frame time.** Measure physics arena headroom, loaded texture bytes in EDRAM and main memory, visible draw batches, command-list high-water usage, and frame time on the start grid and first bend with the pack visible. The 8 MiB physics arena, 816 KiB frame/depth reservation, 128-texture package limit and 4,096-batch package limit are existing constraints. Verify a complete standalone 333 MHz race near the two-kart baseline of 59.905 host FPS before promoting the 12-kart build. Short grid and corner runs can diagnose individual limits.
+
+CPU owns input, race progression, finish ordering and contact detection. The proposed shared handoff is a stable racer index, read-only model and race state for presentation, and a bounded stream of contact events for Race FX. Roster supplies and verifies 12 distinct packaged character/vehicle bindings. Grand Prix UI owns all-place HUD and Results support. Items owns per-racer inventory and use eligibility. Keep the existing two-kart Items patch independently verifiable. Integration must agree on the shared interfaces in `kinoko-drive.h`, `kinoko-drive.cpp` and `preview.cpp` before any changes land.
+
 ## Reproduce
 
 Build `build-kinoko.sh` against a private Kinoko checkout, then run `build-drive.sh` with `PSP_RACE_BENCH=1`, the local Mario archive in `PSP_MARIO_KART_ARCHIVE`, and the normal Luigi, course, Common and menu pack inputs described in the [native course README](README.md). The cooked `EBOOT.PBP` SHA-256 in this run is `bc4a8ea4ef51743ab58af5264def39d0ba27186a6ae012873827a2b83cd9b6d1`. The `rival.route` SHA-256 is `c5901fc99b3a9e6f9083b05f1e64399fbe04a1a8bbe7023e59fcfe0b8c4a370f`.
