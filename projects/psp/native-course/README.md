@@ -158,8 +158,11 @@ host dispatch shards after changes to native trace hooks, using the desktop
 registration sources. The PSP-specific overrides belong to the PSP build.
 
 Driver and kart bonuses, camera parameters, track collision and item-table
-weights come from the supplied Wii data. Unpackaged vehicle selections still
-use the default pair. Grand Prix takes its item odds from the current
+weights come from the supplied Wii data. For a package built with
+`PSP_KART_ROSTER`, the native menus offer packaged pairs that also match the
+licence, weight and class. The race uses the selected pair for physics, the
+model slot and the minimap portrait. Legacy single-model packages use the
+default pair. Grand Prix takes its item odds from the current
 position at pickup. Award and roulette preview draws advance the race's
 primary RNG. The local Grand Prix seed rotates the low PSP system-counter
 word by 24 bits, following the original seed rule. The roulette selects
@@ -255,3 +258,62 @@ This is the solo Luigi Circuit Grand Prix implementation. The remaining cup
 races and standings, item use, broader driver and vehicle selection,
 Mirror geometry, race effects, the opening flyover, AI, sound and hardware
 timing remain open.
+
+#### Starter roster for 50cc
+
+The following optional roster adds a standard kart for every starter driver
+and keeps Luigi's Wild Wing. The cooker adds Luigi's Standard Kart M from
+the base archive argument. Set `race_dir` to the absolute path of the local
+`DATA/files/Race` directory and `roster_file` to the desired local manifest
+path. Pass `PSP_KART_ROSTER="$roster_file"` to `build-drive.sh`.
+
+```sh
+while read -r driver vehicle archive; do
+    printf '%s %s %s/Kart/%s.szs\n' "$driver" "$vehicle" "$race_dir" "$archive"
+done > "$roster_file" <<'ROSTER'
+0 1 mdf_kart-mr
+7 7 mb_kart-lg
+16 1 mdf_kart-pc
+10 1 mdf_kart-ys
+8 0 sdf_kart-ko
+3 2 ldf_kart-kp
+6 0 sdf_kart-bmr
+1 0 sdf_kart-bpc
+14 0 sdf_kart-nk
+11 2 ldf_kart-wr
+2 2 ldf_kart-wl
+9 2 ldf_kart-dk
+ROSTER
+```
+
+The full-road course package for these 13 pairs uses 8,445,655 bytes and 84
+texture entries. The 256 × 256 race HUD atlas stores the ten extra minimap
+portraits at 24 × 24 for their 14-pixel display size. The smaller seven-pair
+package fits its extra portraits at the original 32 × 32. The complete set of
+36 starter driver and unlocked kart combinations requires 186 course texture
+entries, above the current cooker limit of 128.
+
+#### Full named-character roster
+
+Set `PSP_KART_BANK=1` when running the same Kinoko `build-drive.sh` command.
+The cooker finds all 288 weight-compatible named-character pairs in the
+directory containing the supplied base kart archive. The existing licence
+unlocks and class rules control which combinations appear in the menus.
+Pass `PSP_KART_ROSTER` as well to cook a subset. A subset includes the
+base Luigi Standard Kart M and needs an explicit Mario Standard Kart M
+entry for the existing rival grid.
+
+Install the package listed in `package.sha256`. This build stores the
+scenery in `course.psp` and the baked pair models in `karts.psp`. At race
+load the PSP reads the selected model and the rival's model into the
+reusable aligned course buffer. The running renderer continues to use its
+existing `WCTRACK6` geometry, texture and batch layout and 128-texture
+limit. The bank changes storage and the race-load path. The same source
+stats, licence rules and grid continue to drive the race.
+
+Blue Falcon uses the three wheel meshes supplied with its models. Bikes
+use the supplied bike wheel limits and authored handle and swingarm
+mounting positions. This build covers the 24 named characters. Personal
+Mii racers need the native avatar-head binding and the associated
+selection work. Dynamic bike suspension and accessory animation remain
+part of the race presentation work.

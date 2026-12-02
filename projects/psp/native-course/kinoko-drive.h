@@ -47,6 +47,7 @@ public:
     RaceBanner Banner() const { return banner_; }
     unsigned Lap() const { return lap_; }
     float FrontSteer(unsigned player) const;
+    unsigned FrontWheelCount(unsigned player) const;
     bool HasRival() const { return hasRival_; }
     const DriveState& RivalState() const { return rivalState_; }
     unsigned Place() const { return place_; }

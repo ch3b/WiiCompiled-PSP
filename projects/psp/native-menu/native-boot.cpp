@@ -1,3 +1,7 @@
+#if MKW_PSP_KART_BANK
+#include "../native-course/kart-bank.h"
+#endif
+
 #include "native-boot.h"
 #include "psp_button_edges.h"
 #include "psp_native_cup_page.h"
@@ -136,11 +140,17 @@ Licence ReadLicence()
 
 struct CourseRoster {
     bool restricted = false;
-    std::array<uint32_t, 24> vehicles{};
+    std::array<uint64_t, 24> vehicles{};
 
     void Load()
     {
-#if MKW_PSP_NATIVE_DRIVE && MKW_PSP_KINOKO
+#if MKW_PSP_KART_BANK
+        restricted = true;
+        PspKartBank::Bank bank;
+        if (bank.Load())
+            for (const auto& entry : bank.Entries())
+                vehicles[entry.driver] |= uint64_t{1} << entry.vehicle;
+#elif MKW_PSP_NATIVE_DRIVE && MKW_PSP_KINOKO
         auto* file = std::fopen("course.psp", "rb");
         if (!file) return;
         Read(file);
@@ -150,8 +160,8 @@ struct CourseRoster {
 
     bool Has(unsigned driver, unsigned vehicle) const
     {
-        return !restricted || (driver < vehicles.size() && vehicle < 18 &&
-                               (vehicles[driver] & (1u << vehicle)));
+        return !restricted || (driver < vehicles.size() && vehicle < 36 &&
+                               (vehicles[driver] & (uint64_t{1} << vehicle)));
     }
 
 private:
@@ -177,7 +187,7 @@ private:
         const int count = std::fgetc(file);
         if (count <= 0 || 1 + 2 * unsigned(count) + batches > bytes - roster)
             return;
-        std::array<uint32_t, 24> pending{};
+        decltype(vehicles) pending{};
         for (int i = 0; i < count; ++i) {
             const int driver = std::fgetc(file), vehicle = std::fgetc(file);
             if (driver < 0 || driver >= int(pending.size()) || vehicle < 0 || vehicle >= 18)

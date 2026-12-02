@@ -5,6 +5,15 @@
 #include <pspgum.h>
 #include <pspkernel.h>
 
+#include "course-format.h"
+
+#ifndef MKW_PSP_KART_BANK
+#define MKW_PSP_KART_BANK 0
+#endif
+#if MKW_PSP_KART_BANK
+#include "course-bank.h"
+#endif
+
 #include <algorithm>
 #include <cstdarg>
 #include <cmath>
@@ -332,22 +341,9 @@ struct RaceHud {
 };
 #endif
 
-struct Header {
-    char version[8];
-    uint32_t bytes, textureCount, batchCount, triangles, reserved;
-    float start[3], heading;
-};
-
-struct Texture {
-    uint32_t offset;
-    uint16_t width, height, flags;
-    uint8_t repeatU, repeatV;
-};
-
-struct Batch {
-    uint32_t vertices, indices, count, material;
-    float center[3], radius;
-};
+using Header = CourseHeader;
+using Texture = CourseTexture;
+using Batch = CourseBatch;
 
 struct KartVariants {
     const uint8_t* pairs = nullptr;
@@ -371,8 +367,6 @@ private:
     std::unique_ptr<uint8_t, decltype(&std::free)> data{nullptr, &std::free};
     size_t capacity = 0;
 };
-
-static_assert(sizeof(Header) == 44 && sizeof(Texture) == 12 && sizeof(Batch) == 32);
 
 struct Camera {
     ScePspFVector3 eye, target;
@@ -643,7 +637,8 @@ bool Valid(const uint8_t* payload, size_t size, KartVariants& variants)
         if (!count || !Fits(size, offset, 1 + 2 * count + header.batchCount)) return false;
         variants = {payload + offset + 1, payload + offset + 1 + 2 * count, count};
         for (unsigned i = 0; i < count; ++i) {
-            if (variants.pairs[2*i] >= 24 || variants.pairs[2*i + 1] >= 18) return false;
+            constexpr unsigned VehicleCount = MKW_PSP_KART_BANK ? 36 : 18;
+            if (variants.pairs[2*i] >= 24 || variants.pairs[2*i + 1] >= VehicleCount) return false;
         }
     }
     const auto* textures = reinterpret_cast<const Texture*>(payload + sizeof(Header));
@@ -771,6 +766,23 @@ static bool RunPreview()
 #endif
     LogDrive("loading", 0, 0, 0, 0, driving.State());
 #endif
+#if MKW_PSP_KINOKO
+    // Keep the aligned course buffer across menu visits, as the physics
+    // arena does. Reallocating it can fail once the PSP heap fragments.
+    static CourseBuffer course;
+#else
+    CourseBuffer course;
+#endif
+    KartVariants variants;
+#if MKW_PSP_KART_BANK
+    const auto loaded = PspCourseBank::Load(course, request.driver, request.vehicle);
+    auto* payload = loaded.payload;
+    const auto size = loaded.size;
+    if (!payload || !Valid(payload, size, variants)) {
+        RaceLog("banked-course-load-failed driver=%u vehicle=%u\n", request.driver, request.vehicle);
+        return false;
+    }
+#else
     auto* file = fopen("course.psp", "rb");
     if (!file) return false;
     if (fseek(file, 0, SEEK_END) != 0) {
@@ -782,13 +794,6 @@ static bool RunPreview()
         fclose(file);
         return false;
     }
-#if MKW_PSP_KINOKO
-    // Keep the aligned course buffer across menu visits, as the physics
-    // arena does. Reallocating it can fail once the PSP heap fragments.
-    static CourseBuffer course;
-#else
-    CourseBuffer course;
-#endif
     auto* payload = course.Reserve(size);
     if (!payload) {
         fclose(file);
@@ -799,8 +804,8 @@ static bool RunPreview()
     }
     const auto bytes = fread(payload, 1, size, file);
     fclose(file);
-    KartVariants variants;
     if (bytes != size_t(size) || !Valid(payload, size, variants)) return false;
+#endif
     sceKernelDcacheWritebackRange(payload, size);
     const auto& header = *reinterpret_cast<const Header*>(payload);
     const auto* textures = reinterpret_cast<const Texture*>(payload + sizeof(Header));
@@ -845,6 +850,11 @@ static bool RunPreview()
 #endif
         return false;
     }
+#if MKW_PSP_KINOKO
+    const unsigned frontWheelCount[] = {
+        driving.FrontWheelCount(0), rivalSlot ? driving.FrontWheelCount(1) : 0,
+    };
+#endif
     const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr());
     const uint8_t* textureData[128]{};
 #if MKW_PSP_KINOKO
@@ -1450,7 +1460,7 @@ static bool RunPreview()
                     auto model = part ? driving.Wheel(part - 1, player) : driving.Model(player);
                     sceGumLoadMatrix(&model);
                     if (part) {
-                        if (part <= 2) {
+                        if (part <= frontWheelCount[player]) {
                             const auto angle = driving.FrontSteer(player);
                             if (angle != 0.f) sceGumRotateY(angle);
                         }
