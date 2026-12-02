@@ -16,6 +16,12 @@ struct GrandPrixItemBox {
     unsigned respawn = 0;
 };
 
+struct GrandPrixItemBoxBreak {
+    ScePspFVector3 position{};
+    unsigned tick = 0;
+    unsigned racer = 0;
+};
+
 class GrandPrixItems {
 public:
     static constexpr unsigned MaxBoxes = 64;
@@ -25,6 +31,9 @@ public:
     bool Load();
     void Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsigned position = 1);
     std::span<const GrandPrixItemBox> Boxes() const { return {boxes_.data(), boxCount_}; }
+    // Indexed like Boxes(); tick zero means the box has not broken in this race.
+    std::span<const GrandPrixItemBoxBreak> BoxBreaks() const { return {boxBreaks_.data(), boxCount_}; }
+    unsigned Tick() const { return frame_; }
     unsigned HudItem(unsigned mushrooms) const;
     float Spin() const;
 #if MKW_PSP_RACE_BENCH
@@ -60,6 +69,7 @@ private:
     unsigned RollPreview(unsigned previous, unsigned racer) const;
     static void Log(const char* event, unsigned id, unsigned raceMs);
     std::array<GrandPrixItemBox, MaxBoxes> boxes_{};
+    std::array<GrandPrixItemBoxBreak, MaxBoxes> boxBreaks_{};
     std::array<BoxCollision, MaxBoxes> boxCollisions_{};
     std::array<ItemTable, 2> tables_{};
     Slot player_{}, rival_{};

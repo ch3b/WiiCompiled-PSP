@@ -238,6 +238,7 @@ void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
     if (status.onBit(Kinoko::Kart::eStatus::BeforeRespawn)) return;
 
     auto& collision = *kart.collisionGroup();
+    unsigned effectBox = boxCount_;
     for (unsigned i = 0; i < boxCount_; ++i) {
         auto& box = boxes_[i];
         auto& bounds = boxCollisions_[i];
@@ -247,6 +248,7 @@ void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
         // PAL ObjItembox hides and restarts its timer even when the slot rejects an award.
         box.respawn = BoxRespawnFrames;
         bounds.growthTick = 0;
+        effectBox = i;
         if (slot.held != Empty || slot.rolling) {
 #if MKW_PSP_RACE_BENCH
             if (qaItemTrace_)
@@ -264,6 +266,17 @@ void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
         slot.preview = RollPreview(Empty, index);
 #if MKW_PSP_RACE_BENCH
         if (!index) Log("item-preview", slot.preview, raceMs);
+#endif
+    }
+    if (effectBox < boxCount_) {
+        // Wii collision overwrites one pending effect position per racer. The last
+        // contact supplies the object translation for the effect update.
+        const auto& center = boxCollisions_[effectBox].center;
+        boxBreaks_[effectBox] = {{center.x * WiiToPsp, center.y * WiiToPsp, center.z * WiiToPsp},
+                                 frame_, index};
+#if MKW_PSP_RACE_BENCH
+        if (qaItemTrace_)
+            RaceLog("item-box-break box=%u tick=%u racer=%u\n", effectBox, frame_, index);
 #endif
     }
 }
