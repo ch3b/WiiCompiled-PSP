@@ -39,7 +39,7 @@ constexpr unsigned kSurfaceBytes = kStride * kHeight * sizeof(uint32_t);
 #if MKW_PSP_NATIVE_DRIVE
 constexpr unsigned kAssetOffset = 2 * kSurfaceBytes;
 constexpr unsigned kLicenceViewOffset = (kAssetOffset + kCupUiBytes + 63) & ~63u;
-static_assert(kLicenceViewOffset + kLicencePortraitViewBytes <= 2 * 1024 * 1024);
+static_assert(kLicenceViewOffset + kLicencePortraitViewBytes + kLicenceMedalBytes <= 2 * 1024 * 1024);
 #else
 constexpr unsigned kAssetOffset = 3 * kSurfaceBytes + kStride * kHeight * sizeof(uint16_t);
 #endif
@@ -254,17 +254,22 @@ Licence ReadLicence(const uint8_t* data)
         card.cupUnlocks |= licence.CupUnlocks(engine);
     licence.engine = (Read16(data + 0x88) >> 14) & 3;
     licence.drift = (Read16(data + 0xf2) >> 14) == 0 ? 0 : 1;
-    for (unsigned engine = 0; engine < card.completed.size(); ++engine)
+    for (unsigned engine = 0; engine < card.completed.size(); ++engine) {
+        const unsigned available = licence.CupUnlocks(engine);
         for (unsigned cup = 0; cup < 8; ++cup) {
             const auto* record = data + 8 + engine * 768 + cup * 96;
             if (!(record[0x212] & 0x80)) continue;
             card.completed[engine] |= 1u << cup;
+            const uint8_t trophy = (record[0x20f] >> 6) & 3;
             licence.cups[engine][cup] = {
-                uint8_t((record[0x20f] >> 6) & 3),
+                trophy,
                 uint8_t(record[0x211] & 15),
                 true,
             };
+            if (trophy < 3 && (available & (1u << cup)))
+                card.medals[engine][cup] = trophy + 1;
         }
+    }
     return licence;
 }
 
@@ -858,7 +863,8 @@ bool RunNativeMenu(bool firstFrameOnly = false)
 #if MKW_PSP_NATIVE_DRIVE
     SceIoStat stat{};
     if (sceIoGetstat("licence.view", &stat) >= 0 &&
-        (stat.st_size == kLicenceViewBytes || stat.st_size == kLicencePortraitViewBytes) &&
+        stat.st_size > 0 && stat.st_size <= kLicencePortraitViewBytes + kLicenceMedalBytes &&
+        IsLicenceViewSize(unsigned(stat.st_size)) &&
         sceGeEdramGetSize() >= kLicenceViewOffset + stat.st_size) {
         const auto bytes = size_t(stat.st_size);
         auto* view = reinterpret_cast<uint8_t*>(base + kLicenceViewOffset);

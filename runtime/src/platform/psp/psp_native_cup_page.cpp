@@ -37,6 +37,13 @@ struct LicenceLayout {
     LicencePaneLayout portrait;
 };
 static_assert(sizeof(LicenceLayout) + 8 <= kLicenceViewHeader);
+struct LicenceMedalLayout {
+    float width, height;
+    std::array<float, 8> columns;
+    std::array<float, 4> rows;
+};
+static_assert(sizeof(LicenceMedalLayout) + 8 == kLicenceMedalBytes);
+
 struct ModePane {
     float x, y, width, height, u0, v0, u1, v1;
     std::array<uint8_t, 4> opacity;
@@ -348,7 +355,11 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
     const auto* view = extras.licenceView.data();
     const auto* background = view + kLicenceViewHeader;
     const auto* art = background + kLicenceTextureBytes;
-    const auto* portraits = extras.licenceView.size() == kLicencePortraitViewBytes ? view + kLicenceViewBytes : nullptr;
+    const bool showMedals = LicenceHasMedalData(extras.licenceView.size());
+    const auto coreBytes = extras.licenceView.size() - (showMedals ? kLicenceMedalBytes : 0);
+    const auto* portraits = coreBytes == kLicencePortraitViewBytes ? view + kLicenceViewBytes : nullptr;
+    LicenceMedalLayout medals;
+    if (showMedals) std::memcpy(&medals, view + coreBytes + 8, sizeof(medals));
     std::array<int, 4> portraitIndex{-1, -1, -1, -1};
     if (portraits) {
         for (unsigned slot = 0; slot < portraitIndex.size(); ++slot) {
@@ -401,7 +412,13 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
                 const float height = row.height * sy / imageY;
                 batch.Sprite(x + row.x * sx - width / 2, y - row.y * sy - height / 2, width, height,
                              0, 192 + engine * 16, row.width, row.height);
-
+                if (!showMedals) continue;
+                for (unsigned cup = 0; cup < medals.columns.size(); ++cup) {
+                    const auto medal = card.medals[engine][cup];
+                    if (medal == 0) continue;
+                    batch.Sprite(x + medals.columns[cup] * sx, y - medals.rows[engine] * sy,
+                                 medals.width * sx, medals.height * sy, 144 + 16 * (medal - 1), 192, 10, 10);
+                }
             }
             for (unsigned cup = 0; cup < layout.cupIcons.size(); ++cup) {
                 const auto [cx, cy] = layout.cupIcons[cup];
@@ -712,11 +729,25 @@ unsigned MoveModeFocus(std::span<const uint8_t> view, unsigned focus, int horizo
 
 bool ValidateLicenceView(std::span<const uint8_t> view)
 {
-    if ((view.size() != kLicenceViewBytes && view.size() != kLicencePortraitViewBytes) ||
+    if (!IsLicenceViewSize(view.size()) ||
         (reinterpret_cast<uintptr_t>(view.data()) & 15) ||
         std::memcmp(view.data(), "WCLCV00", 7) || (view[7] != '1' && view[7] != '2')) return false;
-    if (view.size() == kLicencePortraitViewBytes &&
+    const bool showMedals = LicenceHasMedalData(view.size());
+    const auto coreBytes = view.size() - (showMedals ? kLicenceMedalBytes : 0);
+    if (coreBytes == kLicencePortraitViewBytes &&
         (view[7] != '2' || std::memcmp(view.data() + kLicenceViewBytes, "WCLPR001", 8))) return false;
+    if (showMedals) {
+        const auto* data = view.data() + coreBytes;
+        if (view[7] != '2' || std::memcmp(data, "WCLMED01", 8)) return false;
+        LicenceMedalLayout medals;
+        std::memcpy(&medals, data + 8, sizeof(medals));
+        if (!(medals.width > 0 && medals.width <= 32 && medals.height > 0 && medals.height <= 32))
+            return false;
+        for (const auto x : medals.columns)
+            if (!(std::abs(x) < 256)) return false;
+        for (const auto y : medals.rows)
+            if (!(std::abs(y) < 256)) return false;
+    }
     std::array<float, sizeof(LicenceLayout) / sizeof(float)> values;
     std::memcpy(values.data(), view.data() + 8, sizeof(values));
     for (const auto value : values)
