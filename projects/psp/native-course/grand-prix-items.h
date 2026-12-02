@@ -34,6 +34,7 @@ public:
 private:
     static constexpr unsigned PositionCount = 12;
     static constexpr unsigned ItemCount = 19;
+    static constexpr unsigned BoxGrowthTicks = 18;
     struct Slot {
         float phase = 0, speed = 0;
         unsigned age = 0, preview = Empty, award = Empty, held = Empty;
@@ -46,9 +47,12 @@ private:
     };
     struct BoxCollision {
         ScePspFVector3 center{};
+        ScePspFVector3 baseScale{};
         float radius = 0;
+        unsigned growthTick = BoxGrowthTicks;
     };
 
+    void AdvanceBoxes();
     void CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot, unsigned raceMs, unsigned position,
                       unsigned index);
     void UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot, unsigned raceMs, unsigned index);

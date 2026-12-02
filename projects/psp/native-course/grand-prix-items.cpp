@@ -31,6 +31,11 @@ constexpr float RouletteSpeedFloor = 0.002f;
 // Normal Luigi Circuit boxes use PAL ObjItembox's 150-tick inactive setting.
 // Update compares the old age to that setting before enabling collisions.
 constexpr unsigned BoxRespawnFrames = 150 + 1;
+constexpr unsigned BoxCollisionGrowthTick = 10;
+constexpr unsigned BoxGrowthPeakTick = 12;
+constexpr float BoxGrowthPeakScale = 1.2f;
+// preview.cpp adds this hover height multiplied by the supplied model scale.
+constexpr float NativeBoxHoverHeight = 1.6f;
 constexpr unsigned Mushroom = 0x04;
 constexpr unsigned TripleMushroom = 0x05;
 constexpr unsigned GoldenMushroom = 0x0a;
@@ -111,7 +116,7 @@ bool GrandPrixItems::Load()
         const auto& scale = object->scale();
         boxes_[boxCount_] = {{src.x * WiiToPsp, src.y * WiiToPsp, src.z * WiiToPsp},
                             {scale.x, scale.y, scale.z}, object->rot().y * DegreesToRadians, 0};
-        boxCollisions_[boxCount_++] = {{src.x, src.y, src.z},
+        boxCollisions_[boxCount_++] = {{src.x, src.y, src.z}, {scale.x, scale.y, scale.z},
                                       boxRadius * std::max({scale.x, scale.y, scale.z})};
     }
 
@@ -155,12 +160,41 @@ bool GrandPrixItems::Load()
     return true;
 }
 
+void GrandPrixItems::AdvanceBoxes()
+{
+    for (unsigned i = 0; i < boxCount_; ++i) {
+        auto& box = boxes_[i];
+        auto& bounds = boxCollisions_[i];
+        if (bounds.growthTick == BoxGrowthTicks) continue;
+
+        float factor = 0;
+        if (box.respawn) {
+            if (--box.respawn) continue;
+        } else {
+            // PAL ObjItembox::Update (80828860), normalized to the cooked mesh's rest scale.
+            const unsigned age = ++bounds.growthTick;
+            if (age <= BoxGrowthPeakTick) {
+                const float remaining = float(BoxGrowthPeakTick - age);
+                constexpr float span = BoxGrowthPeakTick - 1;
+                factor = BoxGrowthPeakScale + (-BoxGrowthPeakScale * remaining * remaining) / (span * span);
+            } else {
+                const float elapsed = float(age - BoxGrowthPeakTick);
+                constexpr float span = BoxGrowthTicks - BoxGrowthPeakTick;
+                factor = BoxGrowthPeakScale - ((BoxGrowthPeakScale - 1) * elapsed * elapsed) / (span * span);
+            }
+        }
+        box.scale = {bounds.baseScale.x * factor, bounds.baseScale.y * factor,
+                     bounds.baseScale.z * factor};
+        // The source grows around a fixed center. Cancel the renderer's scale-dependent hover shift.
+        const float baseExtent = std::max({bounds.baseScale.x, bounds.baseScale.y, bounds.baseScale.z});
+        box.position.y = bounds.center.y * WiiToPsp + NativeBoxHoverHeight * baseExtent * (1 - factor);
+    }
+}
+
 void GrandPrixItems::Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsigned position)
 {
     ++frame_;
-    for (auto& box : std::span(boxes_.data(), boxCount_))
-        if (box.respawn) --box.respawn;
-
+    AdvanceBoxes();
     auto* rival = hasRival_ && !System::RaceManager::Instance()->player(1).raceTimer().valid
         ? Kinoko::Kart::KartObjectManager::Instance()->object(1) : nullptr;
 #if MKW_PSP_RACE_BENCH
@@ -184,11 +218,13 @@ void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
     auto& collision = *kart.collisionGroup();
     for (unsigned i = 0; i < boxCount_; ++i) {
         auto& box = boxes_[i];
-        const auto& bounds = boxCollisions_[i];
-        if (box.respawn || !HitsBox(collision, bounds.center, bounds.radius)) continue;
+        auto& bounds = boxCollisions_[i];
+        if (box.respawn || bounds.growthTick < BoxCollisionGrowthTick ||
+            !HitsBox(collision, bounds.center, bounds.radius)) continue;
 
         // PAL ObjItembox hides and restarts its timer even when the slot rejects an award.
         box.respawn = BoxRespawnFrames;
+        bounds.growthTick = 0;
         if (slot.held != Empty || slot.rolling) {
 #if MKW_PSP_RACE_BENCH
             if (qaItemTrace_)
