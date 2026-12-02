@@ -33,7 +33,7 @@ physics="$source_dir/driving.cpp"
 extra_libs=
 extra_sources=()
 art_options=()
-driver_options=()
+opener_options=(--kart "$2")
 manifest=(EBOOT.PBP course.psp {cup,driver,kart,licence,mii,start}.ui)
 if [[ -f "$4/licence.view" ]]; then
   cp "$4/licence.view" "$dest/licence.view"
@@ -58,7 +58,7 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
   extra_libs="$KINOKO_PSP_LIB"
   art_options+=(--stock-pose)
   if [[ ${PSP_DRIVER_SKIN:-0} == 1 ]]; then
-    driver_options=(--driver-skin "$dest/driver.psp")
+    opener_options+=(--driver-skin "$dest/driver.psp")
     manifest+=(driver.psp)
   fi
   hud_options=()
@@ -95,8 +95,8 @@ else
   "${PYTHON:-python3}" "$source_dir/pack-collision.py" "$1" "$dest/collision.psp" "$3"
   manifest+=(collision.psp)
 fi
-"${PYTHON:-python3}" "$source_dir/pack-course.py" "$1" "$dest/decode-texture" "$dest/course.psp" --kart "$2" \
-  "${art_options[@]}" "${driver_options[@]}"
+"${PYTHON:-python3}" "$source_dir/pack-course.py" "$1" "$dest/decode-texture" "$dest/course.psp" \
+  "${opener_options[@]}" ${art_options[@]+"${art_options[@]}"}
 if [[ -n ${KINOKO_SOURCE:-} && ${PSP_GRAND_PRIX_CUP:-1} == 1 ]]; then
   if [[ ${PSP_KART_BANK:-0} == 1 ]]; then
     successor_options=(--banked-scenery "${scenery_options[@]}")
@@ -117,13 +117,13 @@ if [[ -n ${KINOKO_SOURCE:-} && ${PSP_GRAND_PRIX_CUP:-1} == 1 ]]; then
     "${PYTHON:-python3}" "$source_dir/pack-race-hud.py" "$race_ui_dir/Race_E.szs" "$race_ui_dir/Race.szs" \
       "$race_ui_dir/Font.szs" "$original" "$track_dest/race.ui" "${hud_options[@]}"
     "${PYTHON:-python3}" "$source_dir/pack-bench-route.py" "$original" "$track_dest/rival.route" "${route[@]}"
-    successor_driver_options=()
-    if (( ${#driver_options[@]} )); then
-      successor_driver_options=(--driver-skin "$track_dest/driver.psp")
+    track_options=("${successor_options[@]}")
+    if [[ ${PSP_DRIVER_SKIN:-0} == 1 ]]; then
+      track_options+=(--driver-skin "$track_dest/driver.psp")
       manifest+=("courses/$track/driver.psp")
     fi
     "${PYTHON:-python3}" "$source_dir/pack-course.py" "$original" "$dest/decode-texture" \
-      "$track_dest/course.psp" "${successor_options[@]}" "${successor_driver_options[@]}"
+      "$track_dest/course.psp" "${track_options[@]}"
     manifest+=("Race/Course/${track}_course.szs" "courses/$track/"{course.psp,race.ui,rival.route})
   done
 fi
