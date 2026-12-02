@@ -11,7 +11,7 @@ PORTRAIT_SIZE = 24
 ROW_HALF_WIDTH, ROW_HALF_HEIGHT = 304, 20
 ROW_TEXTURE_WIDTH, ROW_TEXTURE_HEIGHT = 345, 23
 SCREEN_SCALE = 272 / 480
-FIELDS = (b"chara_icon_null", b"position", b"player_name", b"get_point", b"total_score", b"total_point")
+FIELDS = (b"chara_icon_null", b"position", b"player_name", b"get_point", b"total_score", b"total_point", b"time")
 
 
 def tracks(animation, support):
@@ -112,7 +112,7 @@ def row_art(common, chunks, support):
     return raster
 
 
-def entrance(common, support):
+def row_animation(common, support):
     path = "result/anim/position_12players_icon_slid_in_text_fade_in_anim.brlan"
     count, curves = tracks(common[path], support)
     if count != 71:
@@ -120,9 +120,14 @@ def entrance(common, support):
     sample = runpy.run_path(str(Path(__file__).with_name("pack-race-banners.py")))["sample"]
     x = curves[b"ranking_null", b"RLPA", 0, 0]
     alpha = [curves[field, b"RLVC", 0, 16] for field in FIELDS]
-    return b"".join(struct.pack("<f6B2x", sample(x, i) * SCREEN_SCALE,
+    intro = b"".join(struct.pack("<f7Bx", sample(x, i) * SCREEN_SCALE,
                                 *(round(max(0, min(255, sample(keys, i)))) for keys in alpha))
                     for i in range(count))
+    count, curves = tracks(common["result/anim/position_12players_icon_slide_out_anim.brlan"], support)
+    if count != 11:
+        raise ValueError("unexpected Grand Prix results exit length")
+    x = curves[b"ranking_null", b"RLPA", 0, 0]
+    return intro + struct.pack("<11f", *(sample(x, i) * SCREEN_SCALE for i in range(count)))
 
 
 def text_raster(font, support):
@@ -208,7 +213,7 @@ def cook(common, localized, support, font, read_positions):
     portrait = (240 + (x + dx) * SCREEN_SCALE, -(y + dy) * SCREEN_SCALE,
                 sx * w * SCREEN_SCALE, sy * h * SCREEN_SCALE)
     columns = [caption(name) for name in
-               (b"position", b"player_name", b"get_point", b"total_score", b"total_point")]
+               (b"position", b"player_name", b"get_point", b"total_score", b"total_point", b"time")]
     materials = dict(chunks)[b"mat1"]
     _, player_colors = tracks(common["result/anim/position_12players_1p_color.brlan"], support)
 
@@ -267,8 +272,12 @@ def cook(common, localized, support, font, read_positions):
         stamp(ROW_TEXTURE_WIDTH, ROW_TEXTURE_HEIGHT, lambda u, v: raster(local, u, v))
     for title in titles:
         stamp(*render(title, text_tint(b"player_name", local=True)))
+    if messages[1400] != ":.":
+        raise ValueError("unexpected stock finish time punctuation")
+    for char in "0123456789" + messages[1400]:
+        stamp(*render(char, text_tint(b"time")))
     row_shape = (ROW_HALF_WIDTH * 2 * SCREEN_SCALE, ROW_HALF_HEIGHT * 2 * SCREEN_SCALE)
-    return (b"WCGPRSL2" + struct.pack("<12f12B", *rows, *delay) + struct.pack("<4f", *portrait) +
+    return (b"WCGPRSL3" + struct.pack("<12f12B", *rows, *delay) + struct.pack("<4f", *portrait) +
             struct.pack("<2f", *row_shape) +
-            b"".join(struct.pack("<5f", *column) for column in columns) + entrance(common, support) +
+            b"".join(struct.pack("<5f", *column) for column in columns) + row_animation(common, support) +
             b"".join(regions) + atlas)
