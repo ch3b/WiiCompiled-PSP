@@ -6,6 +6,7 @@ import runpy
 import struct
 import subprocess
 from pathlib import Path
+from itertools import islice
 
 ARCHIVE_TOOL = Path(__file__).resolve().parents[1] / "optimize-menu-archives.py"
 WIDTH, HEIGHT = 512, 128
@@ -253,26 +254,30 @@ def add_cup_icons(pixels, source):
                     pixels[(dy+y)*WIDTH+dx+x] = sum(part << (4*c) for c, part in enumerate(rgba))
 
 
-def drift_stills(path):
-    # The original movie puts the manual example above the automatic example.
+def silent_thp(path):
     data = path.read_bytes()
     if data[:4] != b"THP\0" or struct.unpack_from(">I", data, 12)[0] != 0:
-        raise ValueError("expected the silent Drift THP")
-    count, size = struct.unpack_from(">II", data, 20)
-    start = struct.unpack_from(">I", data, 40)[0]
-    frame = 60
-    if count <= frame:
-        raise ValueError("missing the Drift demonstration frame")
-    for _ in range(frame):
-        next_size = struct.unpack_from(">I", data, start)[0]
-        if size < 12 or start + size > len(data):
-            raise ValueError("invalid Drift frame offset")
-        start += size
-        size = next_size
-    video_size = struct.unpack_from(">I", data, start + 8)[0]
-    if video_size > size - 12:
-        raise ValueError("invalid Drift frame size")
-    jpeg = data[start + 12:start + 12 + video_size]
+        raise ValueError("expected a silent THP")
+    fps, count, size = struct.unpack_from(">fII", data, 16)
+    first = struct.unpack_from(">I", data, 40)[0]
+    if not math.isfinite(fps) or fps <= 0 or not count or first < 48:
+        raise ValueError("invalid THP metadata")
+
+    def frames():
+        start, length = first, size
+        for _ in range(count):
+            if length < 12 or start + length > len(data):
+                raise ValueError("invalid THP frame offset")
+            next_size, _, video_size = struct.unpack_from(">3I", data, start)
+            if not 0 < video_size <= length - 12:
+                raise ValueError("invalid THP frame size")
+            yield data[start + 12:start + 12 + video_size]
+            start, length = start + length, next_size
+
+    return fps, count, frames()
+
+
+def thp_rgb(jpeg):
     if jpeg[:2] != b"\xff\xd8":
         raise ValueError("expected a THP JPEG frame")
     at = 2
@@ -291,7 +296,16 @@ def drift_stills(path):
     magic, dimensions, level, rgb = ppm.split(b"\n", 3)
     width, height = (int(n) for n in dimensions.split())
     if magic != b"P6" or level != b"255" or len(rgb) != 3 * width * height:
-        raise ValueError("unexpected Drift frame decoded by djpeg")
+        raise ValueError("unexpected THP frame decoded by djpeg")
+    return width, height, rgb
+
+
+def drift_stills(path):
+    # The original movie puts the manual example above the automatic example.
+    _, count, frames = silent_thp(path)
+    if count <= 60:
+        raise ValueError("missing the Drift demonstration frame")
+    width, height, rgb = thp_rgb(next(islice(frames, 60, None)))
     pixels = []
     for y in range(32):
         for view in range(2):

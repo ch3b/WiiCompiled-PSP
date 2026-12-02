@@ -515,17 +515,25 @@ DriftPanel Panel(unsigned option, float highlight)
     return {319 - halfWidth, 53 + option * 83.0f, 2 * halfWidth, 70 + 4 * highlight};
 }
 
-bool DrawDriftStills(Batch& batch, const uint8_t* pixels, const CupPage& page, uint32_t now)
+bool DrawDriftExamples(Batch& batch, const uint8_t* stills, std::span<const uint8_t> movie,
+                       const CupPage& page, uint32_t now)
 {
+    const bool playing = !movie.empty();
     for (unsigned option = 0; option < 2; ++option) {
         const float highlight = page.Highlight(option, now);
         const auto [left, top, width, height] = Panel(option, highlight);
         const auto shade = static_cast<uint32_t>(105 + 81 * highlight);
         const auto color = 0xff000000u | shade * 0x010101u;
-        batch.Sprite(left + 3, top + 3, width - 6, height - 6,
-                     64 * option + 0.5f, 0.5f, 63.0f, 31.0f, color);
+        if (playing)
+            batch.Sprite(left + 3, top + 3, width - 6, height - 6, 0.5f,
+                         (1 - option) * (kMenuMovieHeight / 2) + 0.5f,
+                         kMenuMovieWidth - 1, kMenuMovieHeight / 2 - 1, color);
+        else
+            batch.Sprite(left + 3, top + 3, width - 6, height - 6,
+                         64 * option + 0.5f, 0.5f, 63.0f, 31.0f, color);
     }
-    return batch.Draw(pixels, kDriftStillWidth, kDriftStillHeight);
+    if (playing) return batch.Draw(movie.data(), kMenuMovieWidth, kMenuMovieHeight, true, GU_PSM_5650);
+    return batch.Draw(stills, kDriftStillWidth, kDriftStillHeight);
 }
 
 void DrawDrift(Batch& batch, std::span<const uint8_t> ui, const CupPage& page, uint32_t now)
@@ -655,7 +663,7 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
         return batch.Draw(pixels);
     }
     if (screen == MenuScreen::Drift) {
-        if (!DrawDriftStills(batch, ui.data() + kDriftStillOffset, page, now)) return false;
+        if (!DrawDriftExamples(batch, ui.data() + kDriftStillOffset, extras.movieFrame, page, now)) return false;
         DrawChrome(batch, ui, 42);
         DrawDrift(batch, ui, page, now);
         return batch.Draw(pixels);
