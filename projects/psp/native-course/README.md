@@ -357,3 +357,10 @@ Each direct launch ends after the selected race. Request
 and package errors are written to `luigi-physics.log`. Remove the request
 file to start at the usual menu. The release build omits the request
 reader and selector.
+
+Build with `PSP_FARM_ACTORS=1` and a patched Kinoko checkout to include the
+optional Moo Moo Meadows actor pass. When the Farm course is present,
+the build cooks its original cow, mole and hole meshes and CHR0 clips
+into `courses/farm/actors.psp`. The pass draws from native actor state
+and collision visibility. It can be tested through a direct request or
+through the usual Next Race transition.
