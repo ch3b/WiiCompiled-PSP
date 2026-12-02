@@ -25,6 +25,7 @@ struct LicenceLayout {
     LicencePaneLayout newLabel, player, classLabel, options;
     LicencePaneLayout optionIcon, optionCapsule, optionLabel;
     std::array<float, 3> newAdvance;
+    std::array<std::array<float, 2>, 3> fixedLabelSizes;
 };
 static_assert(sizeof(LicenceLayout) + 8 <= kLicenceViewHeader);
 struct Quad {
@@ -111,7 +112,8 @@ void Text(Batch& batch, std::span<const uint8_t> ui, std::string_view text,
     }
 }
 
-void DrawChrome(Batch& batch, std::span<const uint8_t> ui, unsigned titleIndex, bool licence = false)
+void DrawChrome(Batch& batch, std::span<const uint8_t> ui, unsigned titleIndex,
+                bool licence = false, bool authoredText = false)
 {
     batch.Sprite(0, 0, 128, 38, 0, 48, 8, 40);
     batch.Sprite(128, 0, 116, 38, 8, 48, 116, 40);
@@ -124,17 +126,17 @@ void DrawChrome(Batch& batch, std::span<const uint8_t> ui, unsigned titleIndex, 
     batch.Sprite(379, 248, 101, 24, 392, 48, -128, 30);
     batch.Sprite(25, 234, 105, 24, 0, 91, 104, 25);
     const auto title = Label(ui, titleIndex);
-    if (licence) {
+    if (licence && !authoredText) {
         // The text pane in obi_top_text.brlyt maps opaque glyphs to RGB 123.
         Text(batch, ui, title, 25, 12, 1.05f, 0xff7b7b7b);
-    } else {
+    } else if (!authoredText) {
         Text(batch, ui, title, 24, 13, 1.05f, kBlack);
         Text(batch, ui, title, 26, 13, 1.05f, kBlack);
         Text(batch, ui, title, 25, 14, 1.05f, kBlack);
         Text(batch, ui, title, 25, 12, 1.05f, kWhite);
     }
     batch.Sprite(43, 239, 16, 14, 112, 91, 32, 32);
-    Text(batch, ui, Label(ui, 1), 65, 237, 1.0f, kBlack);
+    if (!authoredText) Text(batch, ui, Label(ui, 1), 65, 237, 1.0f, kBlack);
 }
 
 void DrawSelectionBorder(Batch& batch, float left, float top, float width, float height)
@@ -304,10 +306,11 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
     const auto* art = background + kLicenceTextureBytes;
     LicenceLayout layout;
     std::memcpy(&layout, view + 8, sizeof(layout));
+    const bool authoredText = layout.fixedLabelSizes[0][0] > 0;
     batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
     if (!batch.Draw(background, kLicenceViewWidth, kLicenceViewHeight, true)) return false;
 
-    DrawChrome(batch, ui, 0, true);
+    DrawChrome(batch, ui, 0, true, authoredText);
     if (!batch.Draw(ui.data() + kCupUiTextureOffset)) return false;
 
     const float anchorX = 480 / layout.canvasWidth;
@@ -348,6 +351,16 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
     };
     optionSprite(layout.optionIcon, 256);
     optionSprite(layout.optionCapsule, 384);
+    if (authoredText) {
+        const auto [titleW, titleH] = layout.fixedLabelSizes[0];
+        const auto [optionW, optionH] = layout.fixedLabelSizes[1];
+        const auto [backW, backH] = layout.fixedLabelSizes[2];
+        const float right = optionX + layout.optionLabel.x * optionScale * imageX;
+        batch.Sprite(25, 12, titleW, titleH, 256, 160, titleW, titleH);
+        batch.Sprite(right - optionW, optionY - layout.optionLabel.y * optionScale * imageY - optionH / 2,
+                     optionW, optionH, 256, 192, optionW, optionH);
+        batch.Sprite(65, 237, backW, backH, 256, 224, backW, backH);
+    }
     if (!batch.Draw(art, kLicenceViewWidth, kLicenceViewHeight, true)) return false;
 
     for (unsigned slot = 0; slot < layout.slots.size(); ++slot) {
@@ -366,11 +379,13 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
                  y - text.y * sy + engine * sy * 16.6667f - 8 * size, size, kWhite, true);
         }
     }
-    const auto label = Label(ui, 3);
-    const float size = layout.optionLabel.height * optionScale * imageY / 16;
-    const float right = optionX + layout.optionLabel.x * optionScale * imageX;
-    Text(batch, ui, label, right - TextWidth(ui, label, size),
-         optionY - layout.optionLabel.y * optionScale * imageY - 8 * size, size, 0xffd29600);
+    if (!authoredText) {
+        const auto label = Label(ui, 3);
+        const float size = layout.optionLabel.height * optionScale * imageY / 16;
+        const float right = optionX + layout.optionLabel.x * optionScale * imageX;
+        Text(batch, ui, label, right - TextWidth(ui, label, size),
+             optionY - layout.optionLabel.y * optionScale * imageY - 8 * size, size, 0xffd29600);
+    }
     return batch.Draw(ui.data() + kCupUiTextureOffset);
 }
 
@@ -456,6 +471,12 @@ bool ValidateLicenceView(std::span<const uint8_t> view)
     std::memcpy(values.data(), view.data() + 8, sizeof(values));
     for (const auto value : values)
         if (!std::isfinite(value) || value < -2048 || value > 2048) return false;
+    LicenceLayout layout;
+    std::memcpy(&layout, values.data(), sizeof(layout));
+    if (layout.fixedLabelSizes[0][0] != 0) {
+        for (const auto [width, height] : layout.fixedLabelSizes)
+            if (width <= 0 || width > 256 || height <= 0 || height > 32) return false;
+    }
     return values[0] >= 480 && values[1] >= 272 && values[2] >= 480 &&
            values[3] == 250 && values[4] == 166 &&
            values[5] > 0 && values[5] <= 2 && values[6] > 0 && values[6] <= 2;
