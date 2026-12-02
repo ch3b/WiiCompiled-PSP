@@ -87,9 +87,10 @@ uint16_t NextSeed(uint32_t& seed)
     return seed >> 16;
 }
 
-unsigned Modulate(unsigned a, unsigned b)
+unsigned ModifyAlpha(unsigned alpha, unsigned modifier)
 {
-    return (a * b + 128) >> 8;
+    // Draw_ModifyColor preserves the original alpha at full strength.
+    return modifier == 255 ? alpha : (alpha * modifier + 128) >> 8;
 }
 
 struct Particle {
@@ -207,8 +208,8 @@ bool RaceExhaust::Load()
         const unsigned mix = unsigned(source[0]) + (source[0] >> 7);
         uint32_t pixel = uint32_t(source[3]) << 24;
         for (unsigned channel = 0; channel < 3; ++channel) {
-            const unsigned low = Modulate(particle[channel], 255);
-            const unsigned high = Modulate(particle[channel + 4], 255);
+            const unsigned low = particle[channel];
+            const unsigned high = particle[channel + 4];
             const unsigned color = (low * (256 - mix) + high * mix) >> 8;
             pixel |= color << (8 * channel);
         }
@@ -360,8 +361,8 @@ unsigned RaceExhaust::Draw(const ScePspFVector3& right, const ScePspFVector3& up
     constexpr unsigned triangles[]{0, 1, 2, 0, 2, 3};
     constexpr float corners[][2]{{-1, 1}, {1, 1}, {1, -1}, {-1, -1}};
     const auto append = [&](const Particle& particle, const Appearance& visual, unsigned modifier) {
-        const auto alpha = Modulate(visual.opacity.Sample(particle.age, particle.life, particle.seed),
-                                    modifier);
+        const auto alpha = ModifyAlpha(visual.opacity.Sample(particle.age, particle.life, particle.seed),
+                                       modifier);
         const auto scale = visual.growth.Sample(particle.age, particle.life, particle.seed);
         // PAL DrawNormalBillboard (8003E330) uses size times scale
         // directly as the half-extents of the authored quad.
