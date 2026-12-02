@@ -2,6 +2,7 @@
 
 #include "race-exhaust-control.h"
 #include "race-log.h"
+#include "race-particle-tev.h"
 #include "race-smoke-burst.h"
 #include "race-smoke-spawn.h"
 
@@ -205,12 +206,11 @@ bool RaceExhaust::Load()
     // intensity and the particle's animated A0 multiplies texture alpha.
     for (unsigned i = 0; i < data->texture.size(); ++i) {
         const auto* source = texture.data() + 4 * i;
-        const unsigned mix = unsigned(source[0]) + (source[0] >> 7);
         uint32_t pixel = uint32_t(source[3]) << 24;
         for (unsigned channel = 0; channel < 3; ++channel) {
             const unsigned low = particle[channel];
             const unsigned high = particle[channel + 4];
-            const unsigned color = (low * (256 - mix) + high * mix) >> 8;
+            const unsigned color = MixParticleTev(low, high, source[0]);
             pixel |= color << (8 * channel);
         }
         data->texture[i] = pixel;
