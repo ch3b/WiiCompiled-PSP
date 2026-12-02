@@ -1,0 +1,52 @@
+diff --git a/source/game/system/RaceConfig.hh b/source/game/system/RaceConfig.hh
+--- a/source/game/system/RaceConfig.hh
++++ b/source/game/system/RaceConfig.hh
+@@ -70,6 +70,9 @@
+         return m_raceScenario;
+     }
+ 
++    [[nodiscard]] u32 grandPrixSeed() const { return m_grandPrixSeed; }
++    void setGrandPrixSeed(u32 seed) { m_grandPrixSeed = seed; }
++
+     void setGhost(const u8 *rkg) {
+         m_ghost = rkg;
+     }
+@@ -94,6 +97,7 @@
+ 
+     Scenario m_raceScenario;
+     RawGhostFile m_ghost;
++    u32 m_grandPrixSeed = 0;
+ 
+     static RaceConfig *s_instance; ///< @addr{0x809BD728}
+     static InitCallback s_onInitCallback;
+diff --git a/source/game/system/RaceManager.cc b/source/game/system/RaceManager.cc
+--- a/source/game/system/RaceManager.cc
++++ b/source/game/system/RaceManager.cc
+@@ -96,7 +96,12 @@
+ 
+ /// @addr{0x805327A0}
+ RaceManager::RaceManager()
+-    : m_random(RNG_SEED), m_stage(Stage::Intro), m_introTimer(0), m_timer(0) {}
++    : m_random(RNG_SEED), m_stage(Stage::Intro), m_introTimer(0), m_timer(0) {
++    const auto *config = RaceConfig::Instance();
++    if (config->raceScenario().mode == RaceConfig::Scenario::GameMode::Grand_Prix) {
++        m_random = Random(config->grandPrixSeed());
++    }
++}
+ 
+ /// @addr{0x80532E3C}
+ RaceManager::~RaceManager() {
+diff --git a/source/game/system/Random.hh b/source/game/system/Random.hh
+--- a/source/game/system/Random.hh
++++ b/source/game/system/Random.hh
+@@ -28,6 +28,10 @@
+         return ((m_x >> 0x20) * range) >> 0x20;
+     }
+ 
++    [[nodiscard]] u64 state() const {
++        return m_x;
++    }
++
+     [[nodiscard]] f32 getF32() {
+         return MUL * static_cast<f32>(getU32());
+     }

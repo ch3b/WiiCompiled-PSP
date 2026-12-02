@@ -1,0 +1,164 @@
+#pragma once
+
+#include "race-log.h"
+
+#include <pspctrl.h>
+#include <pspgu.h>
+#include <pspkernel.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <malloc.h>
+
+class RacePause {
+public:
+    ~RacePause() { free(pixels_); }
+
+    bool Load()
+    {
+        auto* file = fopen("pause.ui", "rb");
+        if (!file) return false;
+        char magic[8];
+        constexpr unsigned bytes = Size * Size * sizeof(uint16_t);
+        pixels_ = static_cast<uint16_t*>(memalign(64, bytes));
+        const bool ok = pixels_ && fread(magic, sizeof(magic), 1, file) == 1 &&
+            std::memcmp(magic, "WCPAUSE1", sizeof(magic)) == 0 &&
+            fread(&width_, sizeof(width_), 1, file) == 1 && fread(&height_, sizeof(height_), 1, file) == 1 &&
+            fread(points_, sizeof(points_), 1, file) == 1 &&
+            fread(regions_, sizeof(regions_), 1, file) == 1 && fread(pixels_, bytes, 1, file) == 1;
+        fclose(file);
+        if (!ok || !std::isfinite(width_) || !std::isfinite(height_) ||
+            width_ <= 0 || width_ > 480 || height_ <= 0 || height_ > 272) return false;
+        for (const auto& region : regions_) {
+            if (!region.w || !region.h || region.x + region.w > Size || region.y + region.h > Size)
+                return false;
+        }
+        for (const auto& point : points_) {
+            if (!std::isfinite(point.x) || !std::isfinite(point.y)) return false;
+        }
+        sceKernelDcacheWritebackRange(pixels_, bytes);
+        return true;
+    }
+
+    bool Active() const { return active_; }
+
+    bool Update(unsigned pressed, unsigned stage, unsigned raceMs)
+    {
+        const bool start = pressed & PSP_CTRL_START;
+        const bool back = pressed & PSP_CTRL_CIRCLE;
+        const bool accept = pressed & PSP_CTRL_CROSS;
+        if (!active_) {
+            if (start && (stage == 1 || stage == 2)) {
+                active_ = true;
+                Log("pause-open", raceMs);
+            }
+            return true;
+        }
+        const bool cancel = back || start;
+        if (confirm_) {
+            const bool towardNo = pressed & (PSP_CTRL_LEFT | PSP_CTRL_UP);
+            const bool towardYes = pressed & (PSP_CTRL_RIGHT | PSP_CTRL_DOWN);
+            // A D-pad edge may change the selection, so let that frame draw
+            // before Cross can accept it.
+            if (!cancel && (towardNo || towardYes)) {
+                if (towardNo != towardYes) yes_ = towardYes;
+                return true;
+            }
+            if (accept && yes_ && !cancel) {
+                Log("pause-quit", raceMs);
+                return false;
+            }
+            if (accept || cancel) {
+                confirm_ = false;
+                Log("pause-quit-cancel", raceMs);
+            }
+        } else {
+            const bool up = pressed & PSP_CTRL_UP;
+            const bool down = pressed & PSP_CTRL_DOWN;
+            if (!cancel && (up || down)) {
+                if (up != down) quit_ = down;
+                return true;
+            }
+            if (accept && quit_ && !cancel) {
+                confirm_ = true;
+                yes_ = false;
+                Log("pause-quit-confirm", raceMs);
+            } else if (accept || cancel) {
+                active_ = quit_ = false;
+                Log("pause-resume", raceMs);
+            }
+        }
+        return true;
+    }
+
+    void Draw(bool results = false) const
+    {
+        struct Vertex { float u, v; uint32_t color; float x, y, z; };
+        auto* vertices = static_cast<Vertex*>(sceGuGetMemory(16 * sizeof(Vertex)));
+        unsigned used = 0;
+        auto sprite = [&](Region r, float x, float y, float w, float h, uint32_t color) {
+            vertices[used++] = {float(r.x), float(r.y), color, x, y, 0};
+            vertices[used++] = {float(r.x + r.w), float(r.y + r.h), color, x + w, y + h, 0};
+        };
+        auto bar = [&](Point p, bool focused, unsigned label) {
+            const float scale = focused ? 1.0f : .9f;
+            const float w = width_ * scale, h = height_ * scale;
+            sprite(regions_[focused], p.x - w / 2, p.y - h / 2, w, h, 0xffffffff);
+            const auto& r = regions_[label];
+            const float textWidth = r.w * 1.2f * scale, textHeight = r.h * 1.2f * scale;
+            sprite(r, p.x - textWidth / 2, p.y - textHeight / 2, textWidth, textHeight, 0xff202020);
+        };
+        sprite({0, 0, 0, 0}, 0, 0, 480, 272, 0x8a000000);
+        if (results) {
+            bar({240, 194}, true, 2);
+        } else if (confirm_) {
+            for (unsigned i = 0; i < 3; ++i) {
+                const auto& r = regions_[4 + i];
+                sprite(r, 240 - r.w * .6f, 75 + 23 * i, r.w * 1.2f, r.h * 1.2f, 0xffffffff);
+            }
+            // Confirmation buttons share the source panel with the two menu rows.
+            for (unsigned i = 0; i < 2; ++i) {
+                const float x = i ? 300.0f : 180.0f;
+                const bool selected = yes_ == bool(i);
+                sprite(regions_[selected], x - 50, 163, 100, 35, 0xffffffff);
+                const auto& r = regions_[7 + i];
+                sprite(r, x - r.w * .6f, 171, r.w * 1.2f, r.h * 1.2f, 0xff202020);
+            }
+        } else {
+            bar(points_[0], !quit_, 2);
+            bar(points_[1], quit_, 3);
+        }
+
+        sceGuDisable(GU_DEPTH_TEST);
+        sceGuDisable(GU_ALPHA_TEST);
+        sceGuDisable(GU_FRAGMENT_2X);
+        sceGuEnable(GU_TEXTURE_2D);
+        sceGuEnable(GU_BLEND);
+        sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+        sceGuTexMode(GU_PSM_4444, 0, 0, GU_FALSE);
+        sceGuTexImage(0, Size, Size, Size, pixels_);
+        sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+        sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+        sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+                       used, nullptr, vertices);
+    }
+
+private:
+    static void Log(const char* event, unsigned raceMs)
+    {
+        RaceLog("%s race_ms=%u\n", event, raceMs);
+    }
+
+    static constexpr unsigned Size = 256;
+    struct Point { float x, y; };
+    struct Region { uint16_t x, y, w, h; };
+    float width_ = 0, height_ = 0;
+    Point points_[2]{};
+    Region regions_[9]{};
+    uint16_t* pixels_ = nullptr;
+    bool active_ = false, quit_ = false, confirm_ = false, yes_ = false;
+};

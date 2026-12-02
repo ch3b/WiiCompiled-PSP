@@ -1,0 +1,44 @@
+diff --git a/source/game/item/KartItem.hh b/source/game/item/KartItem.hh
+--- a/source/game/item/KartItem.hh
++++ b/source/game/item/KartItem.hh
+@@ -36,11 +36,16 @@
+         return m_inventory;
+     }
+ 
++    [[nodiscard]] bool itemPressAccepted() const {
++        return m_flags.onBit(eFlags::ItemPressAccepted);
++    }
++
+     /// @endGetters
+ 
+ private:
+     /// @brief Flags pertaining to the ability to use an item and the controller input state
+     enum class eFlags {
++        ItemPressAccepted = 6,    ///< A new item press passed the kart and race state gates
+         Lockout = 10,              ///< The player cannot currently use an item
+         ItemButtonHold = 12,       ///< The item button is currently being held down
+         ItemButtonActivation = 14, ///< The item button was pressed this frame
+diff --git a/source/game/item/KartItem.cc b/source/game/item/KartItem.cc
+--- a/source/game/item/KartItem.cc
++++ b/source/game/item/KartItem.cc
+@@ -37,7 +37,7 @@
+ /// conditions are met, then calls @ref useMushroom().
+ void KartItem::calc() {
+     bool prevButton = m_flags.onBit(eFlags::ItemButtonHold);
+-    m_flags.resetBit(eFlags::ItemButtonHold, eFlags::ItemButtonActivation);
++    m_flags.resetBit(eFlags::ItemButtonHold, eFlags::ItemButtonActivation, eFlags::ItemPressAccepted);
+ 
+     const auto &currentInputs = inputs()->currentState();
+     if (currentInputs.item()) {
+@@ -62,9 +62,9 @@
+             bool canUse = m_flags.onBit(eFlags::ItemButtonActivation);
+             canUse = canUse && raceMgr->isStageReached(System::RaceManager::Stage::Race);
+             canUse = canUse && status.offBit(Kart::eStatus::InAction, Kart::eStatus::Burnout);
+-            canUse = canUse && (m_inventory.id() != ItemId::None);
++            m_flags.changeBit(canUse, eFlags::ItemPressAccepted);
+ 
+-            if (canUse) {
++            if (canUse && m_inventory.id() != ItemId::None) {
+                 // For now, assume only time trials are valid and use a mushroom
+                 useMushroom();
+             }

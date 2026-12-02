@@ -20,6 +20,9 @@
 #if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_PERF)
 #include <pspthreadman.h>
 #endif
+namespace PspGx {
+bool TrimDecodedTextureCache() __attribute__((weak));
+}
 #endif
 
 #if defined(MKW_PSP_RUNTIME) && (defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_QA_PERF))
@@ -760,8 +763,6 @@ BankCache::Lease BankCache::Acquire(uint32_t linkedEntry)
                     // alignment slack on that path.
                     const size_t payloadBytes = words * sizeof(uint32_t);
                     const size_t paddedBytes = payloadBytes + 63;
-                    slot.allocation.reset(static_cast<uint32_t*>(std::malloc(paddedBytes)));
-                    if (slot.allocation || sceKernelMaxFreeMemSize() < payloadBytes) return;
                     constexpr int kUserPartition = 2;
                     const auto tryPartition = [&](size_t bytes) {
                         const int block = sceKernelAllocPartitionMemory(kUserPartition, "Wii code",
@@ -779,7 +780,27 @@ BankCache::Lease BankCache::Acquire(uint32_t linkedEntry)
                     // Kernel partition blocks are normally 64-byte aligned.
                     // Try the exact code size first: this matters when a bank
                     // fits the largest free block but alignment slack does not.
-                    if (!tryPartition(payloadBytes)) tryPartition(paddedBytes);
+                    const auto partition = [&] {
+                        return sceKernelMaxFreeMemSize() >= payloadBytes &&
+                            (tryPartition(payloadBytes) || tryPartition(paddedBytes));
+                    };
+#if defined(MKW_PSP_QA_PERF)
+                    const bool partitionFirst = g_gxFrameCount >= 573 && [] {
+                        static const bool enabled = [] {
+                            auto* marker = std::fopen("qa-race-bank-partition-first", "rb");
+                            if (marker) std::fclose(marker);
+                            return marker != nullptr;
+                        }();
+                        return enabled;
+                    }();
+                    if (partitionFirst && partition()) return;
+#endif
+                    slot.allocation.reset(static_cast<uint32_t*>(std::malloc(paddedBytes)));
+                    if (!slot.allocation
+#if defined(MKW_PSP_QA_PERF)
+                        && !partitionFirst
+#endif
+                    ) partition();
 #else
                     slot.allocation.reset(new (std::nothrow) uint32_t[words + 15]);
 #endif
@@ -791,6 +812,13 @@ BankCache::Lease BankCache::Acquire(uint32_t linkedEntry)
 #endif
                     tryAllocate();
                 }
+#if defined(MKW_PSP_RUNTIME)
+                if (!slot.allocation && PspGx::TrimDecodedTextureCache &&
+                    PspGx::TrimDecodedTextureCache()) {
+                    std::fputs("[psp banks] reclaimed decoded textures under memory pressure\n", stderr);
+                    tryAllocate();
+                }
+#endif
                 if (!slot.allocation) {
 #if defined(MKW_PSP_RUNTIME)
                     std::fprintf(stderr, "PSP kernel free bytes: %u total, %u largest block\n",

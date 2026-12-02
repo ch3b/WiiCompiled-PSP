@@ -1373,11 +1373,11 @@ int RuntimeMain(int argc, char** argv) {
         for (int i = 1; i < argc; ++i) {
             if (std::string_view(argv[i]) != "--headless" && !BootRace::ParseArgument(argv[i])) {
                 throw std::invalid_argument(std::string("Unknown command-line option '") + argv[i] +
-                                            "'; the game runtime only accepts --race[=<course id>], --race-cpu and --headless, use Config.toml through the installed host.");
+                                            "'; expected --race[=<course id>], --race-cpu, --race-cpu-trace, --trace-gameplay or --headless.");
             }
         }
         if (g_headless && !BootRace::Requested()) {
-            throw std::invalid_argument("--headless needs --race[=<course id>] or --race-cpu");
+            throw std::invalid_argument("--headless needs --race[=<course id>], --race-cpu or --race-cpu-trace");
         }
         if (g_headless) {
             AudioBackend::Instance().SetSilenced(true);

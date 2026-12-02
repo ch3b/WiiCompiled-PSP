@@ -125,6 +125,21 @@ extern "C" void GX__SetVtxAttrFmt_8016dc68(uint32_t vf, uint32_t a, uint32_t c, 
 }
 PPC_NATIVE_OVERRIDE_VOID(8016dc68, GX__SetVtxAttrFmt_8016dc68, (uint32_t vf, uint32_t a, uint32_t c, uint32_t t, uint32_t fr), (vf, a, c, t, fr));
 
+extern "C" void SetLayoutVertexFormat_800846d0(uint32_t vertexColor, int32_t textureCoordinates)
+{
+    GX__ClearVtxDesc_8016dc34();
+    GX__SetVtxDesc_8016d3a4(GX_VA_POS, GX_DIRECT);
+    if (vertexColor)
+        GX__SetVtxDesc_8016d3a4(GX_VA_CLR0, GX_DIRECT);
+    for (int32_t i = 0; i < textureCoordinates; ++i)
+        GX__SetVtxDesc_8016d3a4(GX_VA_TEX0 + i, GX_DIRECT);
+
+    GX__SetVtxAttrFmt_8016dc68(GX_VTXFMT0, GX_VA_POS, GX_POS_XY, GX_F32, 0);
+    if (vertexColor)
+        GX__SetVtxAttrFmt_8016dc68(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+    for (int32_t i = 0; i < textureCoordinates; ++i)
+        GX__SetVtxAttrFmt_8016dc68(GX_VTXFMT0, GX_VA_TEX0 + i, GX_TEX_ST, GX_F32, 0);
+}
 extern "C" void GX__SetVtxAttrFmtv_8016de08(uint32_t vf, uint32_t la) {
     if(!la) return; uint32_t p=la;
     while(true){

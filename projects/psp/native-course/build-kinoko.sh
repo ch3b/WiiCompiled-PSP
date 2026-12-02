@@ -1,0 +1,37 @@
+#!/bin/bash
+set -euo pipefail
+
+if [[ $# != 2 ]]; then
+  echo "Usage: $0 kinoko-checkout output-directory" >&2
+  exit 2
+fi
+source_dir=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$source_dir/../../.." && pwd)
+kinoko=$(cd "$1" && pwd)
+mkdir -p "$2"
+output=$(cd "$2" && pwd)
+export PSPDEV="${PSPDEV:-$root/build-psp/pspdev}"
+revision=f9585995f86a79eef40ec50f749ae265396544af
+if [[ $(git -C "$kinoko" rev-parse HEAD) != "$revision" ]]; then
+  echo "Expected Kinoko revision $revision" >&2
+  exit 2
+fi
+for patch in kinoko-psp.patch kinoko-rival.patch kinoko-race-rng.patch kinoko-item-input.patch kinoko-raw-stick.patch kinoko-finish-latch.patch; do
+  if git -C "$kinoko" apply --check "$source_dir/$patch" >/dev/null 2>&1; then
+    git -C "$kinoko" apply "$source_dir/$patch"
+  else
+    git -C "$kinoko" apply --reverse --check "$source_dir/$patch"
+  fi
+done
+cat > "$output/psp-toolchain.cmake" <<CMAKE
+set(CMAKE_SYSTEM_NAME Generic)
+set(CMAKE_SYSTEM_PROCESSOR mips)
+set(CMAKE_CXX_COMPILER "$PSPDEV/bin/psp-g++")
+set(CMAKE_AR "$PSPDEV/bin/psp-ar")
+set(CMAKE_RANLIB "$PSPDEV/bin/psp-ranlib")
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+CMAKE
+cmake -S "$kinoko" -B "$output" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  "-DCMAKE_TOOLCHAIN_FILE=$output/psp-toolchain.cmake" \
+  '-DCMAKE_CXX_FLAGS=-ffp-contract=off -ffunction-sections -fdata-sections -Wno-error'
+cmake --build "$output" --target libkinoko

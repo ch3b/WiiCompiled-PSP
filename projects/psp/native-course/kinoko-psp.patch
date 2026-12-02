@@ -1,0 +1,265 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c0e5379..99c1fb1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -15,7 +15,6 @@ set(COMMON_CXX_FLAGS
+     -fshort-wchar
+     -fstack-protector-strong
+     -Wall
+-    -Werror
+     -Wextra
+     -Wno-delete-non-virtual-dtor
+     -Wno-packed-bitfield-compat
+diff --git a/include/Common.hh b/include/Common.hh
+index 195d669..c78f845 100644
+--- a/include/Common.hh
++++ b/include/Common.hh
+@@ -3,6 +3,8 @@
+ 
+ #pragma once
+ 
++#include <bit>
++
+ #include <Types.hh>
+ 
+ #include <egg/core/Heap.hh>
+diff --git a/source/egg/core/BitFlag.hh b/source/egg/core/BitFlag.hh
+index 01cc35c..c715f2e 100644
+--- a/source/egg/core/BitFlag.hh
++++ b/source/egg/core/BitFlag.hh
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <algorithm>
++
+ #include <Logger.hh>
+ 
+ #include <array>
+diff --git a/source/game/field/obj/ObjectBase.hh b/source/game/field/obj/ObjectBase.hh
+index b356bcc..511911b 100644
+--- a/source/game/field/obj/ObjectBase.hh
++++ b/source/game/field/obj/ObjectBase.hh
+@@ -15,7 +15,7 @@ class ResFile;
+ 
+ namespace Render {
+ 
+-enum class AnmType;
++enum class AnmType : s32;
+ class DrawMdl;
+ 
+ } // namespace Render
+diff --git a/source/game/field/obj/ObjectEscalator.cc b/source/game/field/obj/ObjectEscalator.cc
+index 16bdcb9..4ac8422 100644
+--- a/source/game/field/obj/ObjectEscalator.cc
++++ b/source/game/field/obj/ObjectEscalator.cc
+@@ -459,7 +459,7 @@ f32 ObjectEscalator::calcWrappedStepCount(s32 t) {
+ 
+     // Escalator is moving full speed after switching directions twice
+     auto dist6 = [=, this]() -> f64 {
+-        f64 t = static_cast<f64>(std::max(dtFullSpeed[1], 0));
++        f64 t = static_cast<f64>(std::max<s32>(dtFullSpeed[1], 0));
+         return t * static_cast<f64>(m_speed[2]);
+     };
+ 
+diff --git a/source/game/item/ItemDirector.cc b/source/game/item/ItemDirector.cc
+index 0089d34..08abc6e 100644
+--- a/source/game/item/ItemDirector.cc
++++ b/source/game/item/ItemDirector.cc
+@@ -8,11 +8,14 @@ namespace Kinoko::Item {
+ 
+ /// @addr{0x80799794}
+ /// @brief Initializes the item state for all players in the race
+-/// @details For the purposes of Kinoko, we simplify the logic here and just give everyone a
+-/// triple mushroom at the start of the race to match time trial behavior.
+ void ItemDirector::init() {
++    const auto mode = System::RaceConfig::Instance()->raceScenario().mode;
+     for (auto &kart : m_karts) {
+-        kart.inventory().setItem(ItemId::TripleMushroom);
++        if (mode == System::RaceConfig::Scenario::GameMode::Grand_Prix) {
++            kart.inventory().clear();
++        } else {
++            kart.inventory().setItem(ItemId::TripleMushroom);
++        }
+     }
+ }
+ 
+diff --git a/source/game/kart/KartMove.cc b/source/game/kart/KartMove.cc
+index 5459f45..5395e55 100644
+--- a/source/game/kart/KartMove.cc
++++ b/source/game/kart/KartMove.cc
+@@ -1,5 +1,7 @@
+ #include "KartMove.hh"
+ 
++#include "game/system/RaceConfig.hh"
++
+ #include "game/kart/KartAction.hh"
+ #include "game/kart/KartCollide.hh"
+ #include "game/kart/KartDynamics.hh"
+@@ -143,8 +145,9 @@ void KartMove::setTurnParams() {
+ /// @addr{0x805784D4}
+ void KartMove::init(bool b1, bool b2) {
+     m_lastSpeed = 0.0f;
+-    m_baseSpeed = param()->stats().speed;
+-    m_jumpPadSoftSpeedLimit = m_softSpeedLimit = param()->stats().speed;
++    const f32 engineSpeedFactor = System::RaceConfig::Instance()->raceScenario().engineSpeedFactor;
++    m_baseSpeed = engineSpeedFactor * param()->stats().speed;
++    m_jumpPadSoftSpeedLimit = m_softSpeedLimit = m_baseSpeed;
+     m_speed = 0.0f;
+     setKartSpeedLimit();
+     m_acceleration = 0.0f;
+diff --git a/source/game/render/KartCamera.cc b/source/game/render/KartCamera.cc
+index d3b283b..6681ada 100644
+--- a/source/game/render/KartCamera.cc
++++ b/source/game/render/KartCamera.cc
+@@ -17,7 +17,7 @@ void KartCamera::calc() {
+     constexpr f32 VERT_POS_INTERP_RATE = 0.03f;
+     constexpr f32 FAST_VERT_POS_INTERP_RATE = 0.1f;
+ 
+-    if (!Field::ObjectDrivableDirector::Instance()->hasCalcObjects()) {
++    if (!m_visualCamera && !Field::ObjectDrivableDirector::Instance()->hasCalcObjects()) {
+         return;
+     }
+ 
+@@ -38,6 +38,12 @@ void KartCamera::calc() {
+     calcCollision(m_backwardCamera, true);
+ }
+ 
++void KartCamera::enableVisualCamera() {
++    m_visualCamera = true;
++    const auto *kart = Kart::KartObjectManager::Instance()->object(0);
++    calcCamera(1.0f, 1.0f, 1.0f, m_backwardCamera, true, kart, kart->pos());
++}
++
+ KartCamera *KartCamera::CreateInstance() {
+     ASSERT(!s_instance);
+     s_instance = EGG::egg_new<KartCamera>();
+diff --git a/source/game/render/KartCamera.hh b/source/game/render/KartCamera.hh
+index d96cb19..6c4f791 100644
+--- a/source/game/render/KartCamera.hh
++++ b/source/game/render/KartCamera.hh
+@@ -53,6 +53,14 @@ public:
+     }
+ 
+     void calc();
++    void enableVisualCamera();
++
++    [[nodiscard]] const EGG::Vector3f &eye(bool rear) const {
++        return (rear ? m_backwardCamera : m_forwardCamera).m_pos;
++    }
++    [[nodiscard]] const EGG::Vector3f &target(bool rear) const {
++        return (rear ? m_backwardCamera : m_forwardCamera).m_targetPos;
++    }
+ 
+     KartCamera();
+     ~KartCamera();
+@@ -95,6 +103,8 @@ private:
+     KartCameraState m_forwardCamera;  ///< Forward camera state
+     KartCameraState m_backwardCamera; ///< Rear camera state
+ 
++    bool m_visualCamera = false;
++
+     static KartCamera *s_instance;
+ };
+ 
+diff --git a/source/game/scene/RootScene.cc b/source/game/scene/RootScene.cc
+index 21c771b..1719949 100644
+--- a/source/game/scene/RootScene.cc
++++ b/source/game/scene/RootScene.cc
+@@ -17,7 +17,12 @@ RootScene::RootScene() {
+ }
+ 
+ /// @addr{0x805429A8}
+-RootScene::~RootScene() = default;
++RootScene::~RootScene() {
++    // Race children are destroyed before the root scene destructor.
++    if (System::RaceConfig::Instance()) System::RaceConfig::DestroyInstance();
++    if (System::KPadDirector::Instance()) System::KPadDirector::DestroyInstance();
++    if (System::ResourceManager::Instance()) System::ResourceManager::DestroyInstance();
++}
+ 
+ /// @addr{0x80543B84}
+ void RootScene::enter() {
+diff --git a/source/game/system/RaceConfig.hh b/source/game/system/RaceConfig.hh
+index e9ab671..f433f3d 100644
+--- a/source/game/system/RaceConfig.hh
++++ b/source/game/system/RaceConfig.hh
+@@ -41,6 +41,7 @@ public:
+     struct Scenario {
+     public:
+         enum class GameMode {
++            Grand_Prix = 0,
+             Time_Trial = 2,
+             Ghost_Race = 5,
+         };
+@@ -50,6 +51,8 @@ public:
+         std::array<Player, 12> players;
+         u8 playerCount;
+         Course course;
++        f32 engineSpeedFactor = 1.0f;
++        GameMode mode = GameMode::Time_Trial;
+     };
+ 
+     typedef std::function<void(RaceConfig *, void *)> InitCallback;
+diff --git a/source/game/system/map/MapdataCheckPoint.cc b/source/game/system/map/MapdataCheckPoint.cc
+index f103a17..2c51909 100644
+--- a/source/game/system/map/MapdataCheckPoint.cc
++++ b/source/game/system/map/MapdataCheckPoint.cc
+@@ -42,7 +42,8 @@ void MapdataCheckPoint::initCheckpointLinks(MapdataCheckPointAccessor &accessor,
+         if (checkpath) {
+             m_prevCount = 0;
+ 
+-            for (auto [i, prevID] : std::views::enumerate(checkpath->prev())) {
++            for (size_t i = 0; i < checkpath->prev().size(); ++i) {
++                const auto prevID = checkpath->prev()[i];
+                 if (prevID == 0xFF) {
+                     continue;
+                 }
+@@ -64,7 +65,8 @@ void MapdataCheckPoint::initCheckpointLinks(MapdataCheckPointAccessor &accessor,
+         if (checkpath) {
+             m_nextCount = 0;
+ 
+-            for (auto [i, nextID] : std::views::enumerate(checkpath->next())) {
++            for (size_t i = 0; i < checkpath->next().size(); ++i) {
++                const auto nextID = checkpath->next()[i];
+                 if (nextID == 0xFF) {
+                     continue;
+                 }
+@@ -79,7 +81,8 @@ void MapdataCheckPoint::initCheckpointLinks(MapdataCheckPointAccessor &accessor,
+     }
+ 
+     // Form the checkpoint's quadrilateral(s)
+-    for (auto [i, next] : std::views::enumerate(m_nextPoints)) {
++    for (size_t i = 0; i < m_nextPoints.size(); ++i) {
++        auto &next = m_nextPoints[i];
+         if (i < m_nextCount) {
+             auto &nextLinked = m_nextPoints[i];
+             auto *nextPoint = nextLinked.checkpoint;
+diff --git a/source/host/KReplaySystem.cc b/source/host/KReplaySystem.cc
+index ba0bed4..542afcb 100644
+--- a/source/host/KReplaySystem.cc
++++ b/source/host/KReplaySystem.cc
+@@ -9,6 +9,7 @@
+ #include <game/system/RaceManager.hh>
+ 
+ #include <iomanip>
++#include <sstream>
+ 
+ namespace Kinoko {
+ 
+diff --git a/source/game/kart/KartParam.cc b/source/game/kart/KartParam.cc
+index d4c399b..b10687e 100644
+--- a/source/game/kart/KartParam.cc
++++ b/source/game/kart/KartParam.cc
+@@ -151,9 +151,9 @@ void KartParam::Stats::applyCharacterBonus(EGG::RamStream &stream) {
+     accelerationStandardA[1] += stream.read_f32();
+     accelerationStandardA[2] += stream.read_f32();
+     accelerationStandardA[3] += stream.read_f32();
+-    accelerationStandardA[0] += stream.read_f32();
+-    accelerationStandardA[1] += stream.read_f32();
+-    accelerationStandardA[2] += stream.read_f32();
++    accelerationStandardT[0] += stream.read_f32();
++    accelerationStandardT[1] += stream.read_f32();
++    accelerationStandardT[2] += stream.read_f32();
+     accelerationDriftA[0] += stream.read_f32();
+     accelerationDriftA[1] += stream.read_f32();
+     accelerationDriftT[0] += stream.read_f32();

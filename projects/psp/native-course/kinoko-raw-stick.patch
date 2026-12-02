@@ -1,0 +1,23 @@
+diff --git a/source/game/system/KPadController.hh b/source/game/system/KPadController.hh
+index 414ced5..c64fde4 100644
+--- a/source/game/system/KPadController.hh
++++ b/source/game/system/KPadController.hh
+@@ -296,7 +296,17 @@ public:
+     /// @param trick The trick input.
+     /// @return Input state validity.
+     bool setInputsRawStick(u16 buttons, u8 stickXRaw, u8 stickYRaw, Trick trick) {
+-        return setInputs(buttons, RawStickToState(stickXRaw), RawStickToState(stickYRaw), trick);
++        RaceInputState next = m_raceInputState;
++        next.buttons = buttons;
++        next.stick = EGG::Vector2f(RawStickToState(stickXRaw), RawStickToState(stickYRaw));
++        next.stickXRaw = stickXRaw;
++        next.stickYRaw = stickYRaw;
++        next.trick = trick;
++        if (!next.isValid()) {
++            return false;
++        }
++        m_raceInputState = next;
++        return true;
+     }
+ 
+     /// @brief Sets the inputs of the controller.

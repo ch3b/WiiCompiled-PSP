@@ -3,6 +3,10 @@
 #include "isa/big_endian.h"
 #include "gx_internal.h"
 
+#if defined(MKW_PSP_RUNTIME)
+#include <bit>
+#endif
+
 // Shared GX command-stream helpers used verbatim by gx_fifo.cpp, gx_dl.cpp and gx_vertex.cpp
 // instead of forked per-file copies; genuine per-caller differences are explicit parameters here.
 // Header-inline throughout: the shipped clang/llvm-mingw build has no LTO across runtime shards,
@@ -225,10 +229,14 @@ inline float ConvertCompToFloat(u32 raw, GXCompType type, uint8_t frac) {
     case GX_S16: value = static_cast<float>(static_cast<s16>(raw)); break;
     default:     value = static_cast<float>(raw); break;
     }
-    if (frac > 0) {
-        value /= static_cast<float>(1u << frac);
-    }
-    return value;
+#if defined(MKW_PSP_RUNTIME)
+    // VAT stores a five-bit fractional count. Construct the reciprocal
+    // power of two exactly, avoiding a divide for each fixed component.
+    const auto scale = std::bit_cast<float>((127u - (frac & 31u)) << 23);
+    return value * scale;
+#else
+    return frac == 0 ? value : value / static_cast<float>(1u << frac);
+#endif
 }
 
 // Raw (unconverted, host-endian) component out of a command stream.

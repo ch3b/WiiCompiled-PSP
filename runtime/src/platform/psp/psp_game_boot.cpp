@@ -46,6 +46,9 @@ extern "C" void PspFlushBootEpilogue() noexcept;
 #if defined(MKW_PSP_BOOT_TRACE) || defined(MKW_PSP_BOOT_SAMPLER) || \
     (defined(MKW_PSP_BANKED) && defined(MKW_PSP_QA_PERF))
 extern "C" int g_gxFrameCount;
+#if defined(MKW_PSP_BOOT_SAMPLER)
+extern "C" volatile uint32_t g_pspFiberSwitchPhase;
+#endif
 #endif
 
 PSP_MODULE_INFO("WiiCompiled PSP", PSP_MODULE_USER, 0, 1);
@@ -1887,8 +1890,15 @@ int TraceBoot(SceSize bytes, void* data)
                 Memory::TryRead32(section + 852 + (layerCount - 1) * 4, topLayer) && topLayer)
                 Memory::TryRead32(topLayer + 4, page);
         }
+        const char* fiberStatus = "";
+#ifdef MKW_PSP_BOOT_SAMPLER
+        char fiberStage[32];
+        std::snprintf(fiberStage, sizeof(fiberStage), " fiber_stage=%lu",
+                      static_cast<unsigned long>(g_pspFiberSwitchPhase));
+        fiberStatus = fiberStage;
+#endif
         std::snprintf(line, sizeof(line),
-                      "[psp trace] translated=%08lx pc=%08lx lr=%08lx sp=%08lx r3=%08lx frames=%d returns=%08lx,%08lx,%08lx,%08lx pending=%02x phase=%u page=%02x sample=%u time_us=%lu free=%d largest=%d stack_free=%d\n",
+                      "[psp trace] translated=%08lx pc=%08lx lr=%08lx sp=%08lx r3=%08lx frames=%d returns=%08lx,%08lx,%08lx,%08lx pending=%02x phase=%u page=%02x sample=%u time_us=%lu free=%d largest=%d stack_free=%d%s\n",
                       static_cast<unsigned long>(*trace.translatedAddress),
                       static_cast<unsigned long>(trace.cpu->pc),
                       static_cast<unsigned long>(trace.cpu->lr),
@@ -1900,7 +1910,8 @@ int TraceBoot(SceSize bytes, void* data)
                       static_cast<unsigned long>(returns[3]), pending, phase, page, sample,
                       static_cast<unsigned long>(sceKernelGetSystemTimeLow()),
                       sceKernelTotalFreeMemSize(), sceKernelMaxFreeMemSize(),
-                      sceKernelGetThreadStackFreeSize(trace.bootThread));
+                      sceKernelGetThreadStackFreeSize(trace.bootThread),
+                      fiberStatus);
         std::fputs(line, stderr);
         std::fflush(stderr);
         RecordBootProgress(line);
@@ -2044,12 +2055,16 @@ int main()
         const auto previousNewHandler = std::set_new_handler([] {
             if (PspCode::PspReleaseIdleCodeBank()) return;
 #if defined(MKW_PSP_BOOT_TRACE)
-            std::fprintf(stderr,
-                         "[psp] allocation exhausted at guest=%08lx; free=%d max=%d bytes\n",
-                         static_cast<unsigned long>(RecompMod::g_currentTranslatedExecutionAddress),
-                         sceKernelTotalFreeMemSize(), sceKernelMaxFreeMemSize());
-            PspCode::LogActiveCodeBanks();
-            std::fflush(stderr);
+            static int lastFrame = -1;
+            if (lastFrame != g_gxFrameCount) {
+                lastFrame = g_gxFrameCount;
+                std::fprintf(stderr,
+                             "[psp] allocation exhausted at guest=%08lx; frame=%d free=%d max=%d bytes\n",
+                             static_cast<unsigned long>(RecompMod::g_currentTranslatedExecutionAddress),
+                             g_gxFrameCount, sceKernelTotalFreeMemSize(), sceKernelMaxFreeMemSize());
+                PspCode::LogActiveCodeBanks();
+                std::fflush(stderr);
+            }
 #endif
             throw std::bad_alloc();
         });

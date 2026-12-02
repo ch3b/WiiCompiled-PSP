@@ -1,0 +1,711 @@
+#include "native-boot.h"
+#include "psp_button_edges.h"
+#include "psp_native_cup_page.h"
+
+#include <pspctrl.h>
+#include <pspdisplay.h>
+#include <pspge.h>
+#include <pspgu.h>
+#include <pspiofilemgr.h>
+#include <pspkernel.h>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdio>
+#include <cstring>
+
+#if MKW_PSP_NATIVE_DRIVE
+bool PspRunLuigiDrive(const PspRaceRequest& request);
+#else
+extern "C" int PspOriginalMain();
+#endif
+
+namespace {
+using namespace PspNativeMenu;
+PspRaceRequest pendingRace;
+bool racePending = false;
+
+#if MKW_PSP_NATIVE_BOOT
+constexpr unsigned kWidth = 480, kHeight = 272, kStride = 512;
+constexpr unsigned kSurfaceBytes = kStride * kHeight * sizeof(uint32_t);
+constexpr unsigned kAssetOffset = 3 * kSurfaceBytes + kStride * kHeight * sizeof(uint16_t);
+constexpr auto kDirections = PSP_CTRL_LEFT | PSP_CTRL_RIGHT | PSP_CTRL_UP | PSP_CTRL_DOWN;
+constexpr const char* kClassNames[] = {"50cc", "100cc", "150cc", "Mirror"};
+constexpr size_t kKartStatsOffset = kDriftStillOffset + 8;
+constexpr char kSavePath[] = "WiiCompiled/NAND/title/00010004/524d4350/data/rksys.dat";
+alignas(64) uint32_t commands[8192];
+
+struct Licence {
+    LicenceCard card;
+    std::array<uint32_t, 4> flags{};
+    std::array<std::array<CupResult, 8>, 4> cups{};
+    unsigned engine = 0;
+    unsigned drift = 0;
+
+    bool Unlocked(unsigned bit) const { return flags[bit / 32] & (1u << (bit % 32)); }
+};
+
+void Log(const char* event, unsigned value)
+{
+    if (auto* log = std::fopen("native-boot.log", "a")) {
+        std::fprintf(log, "%s=%u us=%u\n", event, value, unsigned(sceKernelGetSystemTimeLow()));
+        std::fclose(log);
+    }
+}
+
+MenuScreen AssetPack(MenuScreen screen)
+{
+    switch (screen) {
+    case MenuScreen::Records: return MenuScreen::Licence;
+    case MenuScreen::Class:
+    case MenuScreen::Drift: return MenuScreen::Cup;
+    case MenuScreen::Loading: return MenuScreen::Start;
+    default: return screen;
+    }
+}
+
+bool LoadUi(uint8_t* destination, MenuScreen screen)
+{
+    const auto pack = AssetPack(screen);
+    const char* path = pack == MenuScreen::Driver ? "driver.ui" :
+                       pack == MenuScreen::Kart ? "kart.ui" :
+                       pack == MenuScreen::Licence ? "licence.ui" :
+                       pack == MenuScreen::Mii ? "mii.ui" :
+                       pack == MenuScreen::Start ? "start.ui" : "cup.ui";
+    const auto file = sceIoOpen(path, PSP_O_RDONLY, 0);
+    if (file < 0) return false;
+    alignas(64) uint8_t staging[4096];
+    size_t offset = 0;
+    while (offset < kCupUiBytes) {
+        const auto size = std::min(sizeof(staging), size_t(kCupUiBytes) - offset);
+        const int bytes = sceIoRead(file, staging, size);
+        if (bytes <= 0) break;
+        std::memcpy(destination + offset, staging, bytes);
+        offset += bytes;
+    }
+    const bool exact = offset == kCupUiBytes && sceIoRead(file, staging, 1) == 0;
+    sceIoClose(file);
+    return exact && ValidateCupUi({destination, kCupUiBytes}, pack) &&
+           (pack != MenuScreen::Kart || !std::memcmp(destination + kDriftStillOffset, "WCSTAT01", 8));
+}
+
+uint16_t Read16(const uint8_t* at)
+{
+    return (uint16_t(at[0]) << 8) | at[1];
+}
+
+Licence ReadLicence()
+{
+    Licence licence;
+    const auto file = sceIoOpen(kSavePath, PSP_O_RDONLY, 0);
+    if (file < 0) return licence;
+    // All menu defaults, unlock flags and cup results are in the first 4 KiB.
+    alignas(64) uint8_t data[4096];
+    const int size = sceIoRead(file, data, sizeof(data));
+    sceIoClose(file);
+    if (size != sizeof(data) || std::memcmp(data, "RKSD0006RKPD", 12)) return licence;
+
+    auto& card = licence.card;
+    card.occupied = true;
+    for (unsigned i = 0; i < card.name.size() - 1; ++i) {
+        const unsigned ch = Read16(data + 28 + i * 2);
+        if (!ch) break;
+        card.name[i] = ch >= 32 && ch <= 126 ? char(ch) : '?';
+    }
+    if (!std::strcmp(card.name.data(), "no name")) card.name[0] = 0;
+    for (unsigned i = 0; i < licence.flags.size(); ++i) {
+        const auto* at = data + 0x38 + 4 * i;
+        licence.flags[i] = (uint32_t(Read16(at)) << 16) | Read16(at + 2);
+    }
+    licence.engine = (Read16(data + 0x88) >> 14) & 3;
+    licence.drift = (Read16(data + 0xf2) >> 14) == 0 ? 0 : 1;
+    for (unsigned engine = 0; engine < card.completed.size(); ++engine)
+        for (unsigned cup = 0; cup < 8; ++cup) {
+            const auto* record = data + 8 + engine * 768 + cup * 96;
+            if (!(record[0x212] & 0x80)) continue;
+            card.completed[engine] |= 1u << cup;
+            licence.cups[engine][cup] = {
+                uint8_t((record[0x20f] >> 6) & 3),
+                uint8_t(record[0x211] & 15),
+                true,
+            };
+        }
+    return licence;
+}
+
+struct CourseRoster {
+    bool restricted = false;
+    std::array<uint32_t, 24> vehicles{};
+
+    void Load()
+    {
+#if MKW_PSP_NATIVE_DRIVE && MKW_PSP_KINOKO
+        auto* file = std::fopen("course.psp", "rb");
+        if (!file) return;
+        Read(file);
+        std::fclose(file);
+#endif
+    }
+
+    bool Has(unsigned driver, unsigned vehicle) const
+    {
+        return !restricted || (driver < vehicles.size() && vehicle < 18 &&
+                               (vehicles[driver] & (1u << vehicle)));
+    }
+
+private:
+    void Read(std::FILE* file)
+    {
+        constexpr unsigned headerBytes = 44, textureBytes = 12, batchBytes = 32;
+        uint8_t header[headerBytes];
+        if (std::fread(header, 1, 8, file) != 8 || std::memcmp(header, "WCTRACK6", 8))
+            return;
+        restricted = true;
+        if (std::fread(header + 8, 1, headerBytes - 8, file) != headerBytes - 8)
+            return;
+        const auto word = [&header](unsigned offset) {
+            return uint32_t(header[offset]) | (uint32_t(header[offset + 1]) << 8) |
+                   (uint32_t(header[offset + 2]) << 16) | (uint32_t(header[offset + 3]) << 24);
+        };
+        const auto bytes = word(8), textures = word(12), batches = word(16), roster = word(24);
+        if (bytes > 12 * 1024 * 1024 || !textures || textures > 128 || batches > 4096 ||
+            roster < headerBytes + textureBytes * textures + batchBytes * batches || roster >= bytes ||
+            std::fseek(file, 0, SEEK_END) || std::ftell(file) != long(bytes) ||
+            std::fseek(file, long(roster), SEEK_SET))
+            return;
+        const int count = std::fgetc(file);
+        if (count <= 0 || 1 + 2 * unsigned(count) + batches > bytes - roster)
+            return;
+        std::array<uint32_t, 24> pending{};
+        for (int i = 0; i < count; ++i) {
+            const int driver = std::fgetc(file), vehicle = std::fgetc(file);
+            if (driver < 0 || driver >= int(pending.size()) || vehicle < 0 || vehicle >= 18)
+                return;
+            pending[driver] |= 1u << vehicle;
+        }
+        vehicles = pending;
+    }
+};
+
+class Frontend {
+public:
+    Frontend(uint8_t* pixels, const Licence& licence) : pixels_(pixels), licence_(licence)
+    {
+        extras_.licence = licence.card;
+        request_.engine = licence.engine;
+        request_.drift = licence.drift;
+        request_.mixedVehicles = licence.Unlocked(30) || licence.Unlocked(31);
+#if MKW_PSP_RACE_BENCH
+        if (auto* file = std::fopen("qa-gp-selection", "rb")) {
+            const bool read = std::fread(qaSelection_.data(), 1, qaSelection_.size(), file) ==
+                qaSelection_.size();
+            qaSelectionValid_ = read && std::fgetc(file) == EOF &&
+                qaSelection_[0] < 24 && qaSelection_[1] < 36;
+            std::fclose(file);
+            qaSelectionRequested_ = true;
+        }
+#endif
+    }
+
+    bool Enter(MenuScreen screen, unsigned initial, unsigned available)
+    {
+        const auto pack = AssetPack(screen);
+        if ((!loaded_ || pack != pack_) && !LoadUi(pixels_, screen)) {
+            Log("missing-pack", unsigned(pack));
+            return false;
+        }
+        loaded_ = true;
+        pack_ = pack;
+        screen_ = screen;
+        extras_.cupResults = licence_.cups[request_.engine];
+        page_.Reset(initial, available);
+        enteredAt_ = sceKernelGetSystemTimeLow();
+        frame_ = 0;
+        Log("page", unsigned(screen));
+        return true;
+    }
+
+    bool Draw(uint32_t now)
+    {
+        sceGuStart(GU_DIRECT, commands);
+        sceGuClearColor(0xff000000u);
+        sceGuClear(GU_COLOR_BUFFER_BIT);
+        const std::span<const uint8_t> ui(pixels_, kCupUiBytes);
+        const auto elapsed = now - enteredAt_;
+        constexpr unsigned duration = 140000;
+        const auto shade = elapsed < duration ? (duration - elapsed) * 96 / duration : 0;
+        const bool drawn = DrawNativeMenu(ui, screen_, page_, kClassNames[request_.engine],
+                                          ClassOptions(), extras_, now) && DrawNativeMenuFade(ui, shade);
+        sceGuFinish();
+        if (!drawn || sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE) < 0) return false;
+        sceDisplayWaitVblankStart();
+        sceGuSwapBuffers();
+        if (frame_++ == 0) firstFrameAt_ = sceKernelGetSystemTimeLow();
+        if (frame_ == 91) Log("page-90-frame-us", sceKernelGetSystemTimeLow() - firstFrameAt_);
+        return true;
+    }
+
+    bool Update(unsigned buttons, uint32_t now)
+    {
+        const auto old = page_.Focus();
+        const auto action = Navigate(buttons, now);
+        if (old != page_.Focus()) Log("focus", page_.Focus());
+        if (action == CupAction::Back) return Back();
+        if (action == CupAction::Confirm) return Confirm();
+        return true;
+    }
+
+    bool Launch() const { return launch_; }
+    const PspRaceRequest& Request() const { return request_; }
+
+private:
+    static constexpr unsigned kWeights[] = {
+        1, 0, 2, 2, 0, 0, 0, 1, 0, 2, 1, 2, 0, 0, 0, 1, 1, 1, 1, 2, 1, 2, 2, 2,
+    };
+
+    uint32_t LicenceDrivers() const
+    {
+        constexpr unsigned lockedIds[] = {5, 13, 4, 12, 18, 20, 15, 17, 22, 19, 21, 23};
+        uint32_t available = 0;
+        for (const auto id : kDriverRoster) available |= 1u << id;
+        for (unsigned i = 0; i < std::size(lockedIds); ++i)
+            if (licence_.Unlocked(i)) available |= 1u << lockedIds[i];
+        return available;
+    }
+
+    bool KartUnlocked(unsigned vehicle) const
+    {
+        constexpr unsigned unlocks[] = {34, 37, 40, 35, 38, 41, 36, 39, 42,
+                                        43, 46, 49, 44, 47, 50, 45, 48, 51};
+        const unsigned kart = vehicle % 18;
+        return kart < 9 || licence_.Unlocked(unlocks[vehicle / 18 * 9 + kart - 9]);
+    }
+
+    bool MixedClass(unsigned engine) const
+    {
+        return engine >= 2 || (ClassOptions() & (1u << engine));
+    }
+
+    uint32_t RaceDrivers(unsigned engine) const
+    {
+        const auto available = LicenceDrivers();
+        if (!roster_.restricted) return available;
+        uint32_t drivers = 0;
+        for (unsigned driver = 0; driver < std::size(kWeights); ++driver) {
+            if (!(available & (1u << driver))) continue;
+            for (unsigned vehicle = kWeights[driver]; vehicle < 36; vehicle += 3) {
+                if ((MixedClass(engine) || vehicle / 18 == engine) &&
+                    KartUnlocked(vehicle) && roster_.Has(driver, vehicle)) {
+                    drivers |= 1u << driver;
+                    break;
+                }
+            }
+        }
+        return drivers;
+    }
+
+    unsigned ClassOptions() const
+    {
+        const unsigned available = (licence_.Unlocked(30) ? 1 : 0) | (licence_.Unlocked(31) ? 2 : 0);
+        return available ? kClassSwitchAvailable | (request_.mixedVehicles ? available : 0) : 0;
+    }
+
+    unsigned CupMask() const
+    {
+#if MKW_PSP_NATIVE_DRIVE
+        return 1; // This package has the Mushroom Cup opener, Luigi Circuit.
+#else
+        unsigned mask = 0x33;
+        constexpr unsigned cups[] = {2, 3, 6, 7};
+        constexpr unsigned baseBits[] = {14, 18, 22, 26};
+        for (unsigned i = 0; i < std::size(cups); ++i)
+            if (licence_.Unlocked(baseBits[i] + request_.engine)) mask |= 1u << cups[i];
+        return mask;
+#endif
+    }
+
+    unsigned RaceClasses() const
+    {
+        unsigned classes = licence_.Unlocked(20) ? 15 : 7;
+        if (roster_.restricted) {
+            for (unsigned engine = 0; engine < 4; ++engine)
+                if (!RaceDrivers(engine)) classes &= ~(1u << engine);
+        }
+        return classes;
+    }
+
+    bool EnterClass()
+    {
+        if (!rosterLoaded_) {
+            roster_.Load();
+            rosterLoaded_ = true;
+        }
+        const auto classes = RaceClasses();
+        if (!classes) {
+            Log("no-packaged-race-classes", 0);
+            return true;
+        }
+        return Enter(MenuScreen::Class, request_.engine, classes);
+    }
+
+    bool EnterDriver()
+    {
+        auto buttons = MakeDriverView(LicenceDrivers(), extras_.driver);
+        if (roster_.restricted) {
+            const auto drivers = RaceDrivers(request_.engine);
+            for (unsigned i = 0; i < extras_.driver.ids.size(); ++i) {
+                const auto id = extras_.driver.ids[i];
+                if (id >= std::size(kWeights) || !(drivers & (1u << id)))
+                    buttons &= ~(1u << i);
+            }
+        }
+#if MKW_PSP_RACE_BENCH
+        if (qaSelectionRequested_) {
+            if (!qaSelectionValid_) {
+                Log("invalid-qa-gp-selection", 0);
+                return false;
+            }
+            const auto& ids = extras_.driver.ids;
+            const auto selected = std::find(ids.begin(), ids.end(), qaSelection_[0]);
+            const auto index = unsigned(selected - ids.begin());
+            if (selected == ids.end() || !(buttons & (1u << index))) {
+                Log("qa-driver-unavailable", qaSelection_[0]);
+                return false;
+            }
+            driverFocus_ = index;
+        } else if (auto* marker = std::fopen("qa-gp-mario", "rb")) {
+            std::fclose(marker);
+            const auto& ids = extras_.driver.ids;
+            const auto selected = std::find(ids.begin(), ids.end(), 0u);
+            if (selected != ids.end()) driverFocus_ = selected - ids.begin();
+        } else if (roster_.restricted && roster_.Has(7, 1) && !driverFocus_) {
+            // The unmarked benchmark historically started with the base Luigi kart.
+            const auto& ids = extras_.driver.ids;
+            const auto selected = std::find(ids.begin(), ids.end(), 7u);
+            if (selected != ids.end()) driverFocus_ = selected - ids.begin();
+        }
+#endif
+        return Enter(MenuScreen::Driver, driverFocus_, buttons);
+    }
+
+    bool EnterKart()
+    {
+        // KartSelect uses weight, followed by separate rows for karts and bikes.
+        const unsigned weight = kWeights[request_.driver];
+        const bool mixed = MixedClass(request_.engine);
+        auto& kart = extras_.kart;
+        kart = {};
+        kart.columns = mixed ? 2 : 1;
+        unsigned mask = 0;
+        unsigned initial = 0;
+        for (unsigned kind = 0; kind < 2; ++kind) {
+            if (!mixed && kind != request_.engine) continue;
+            unsigned row = 0;
+            for (unsigned slot = 0; slot < kKartMaxRows; ++slot) {
+                const unsigned id = kind * 18 + slot * 3 + weight;
+                if (!KartUnlocked(id)) continue;
+                const unsigned index = row * kart.columns + (mixed ? kind : 0);
+                kart.tiles[index].id = id;
+                if (roster_.Has(request_.driver, id)) mask |= 1u << index;
+                if (id == request_.vehicle) initial = index;
+                ++row;
+            }
+            kart.rows = std::max(row, kart.rows);
+        }
+#if MKW_PSP_RACE_BENCH
+        if (qaSelectionRequested_) {
+            const auto selected = std::find_if(kart.tiles.begin(), kart.tiles.end(), [this](const auto& tile) {
+                return tile.id == qaSelection_[1];
+            });
+            const auto index = unsigned(selected - kart.tiles.begin());
+            if (selected == kart.tiles.end() || !(mask & (1u << index))) {
+                Log("qa-kart-unavailable", qaSelection_[1]);
+                return false;
+            }
+            initial = index;
+        }
+#endif
+        if (!Enter(MenuScreen::Kart, initial, mask)) return false;
+        const auto* table = pixels_ + kKartStatsOffset;
+        for (auto& tile : kart.tiles) {
+            if (tile.id >= 36) continue;
+            for (unsigned i = 0; i < tile.bars.size(); ++i) {
+                const auto bonus = int16_t(Read16(table + 14 * request_.driver + 2 * i));
+                const auto base = int16_t(Read16(table + 14 * (27 + tile.id) + 2 * i));
+                tile.bars[i] = std::clamp(float(base + bonus + (i == 0 ? 10 : 5)) /
+                                           (i == 0 ? 35.0f : 30.0f), 0.0f, 1.0f);
+            }
+        }
+        return true;
+    }
+
+    bool EnterMii(unsigned tab)
+    {
+        extras_.miiTab = tab;
+        extras_.miiCount = tab ? 6 : 0;
+        return Enter(MenuScreen::Mii, extras_.miiCount ? 0 : 10, (3u << 10) | (tab ? 63 : 0));
+    }
+
+    void MoveGrid(unsigned columns, unsigned rows, int horizontal, int vertical, uint32_t now)
+    {
+        const int column = int(page_.Focus() % columns), row = int(page_.Focus() / columns);
+        const auto move = [this, columns, now](int x, int y) {
+            const unsigned target = unsigned(y) * columns + unsigned(x);
+            if (!(page_.Unlocked() & (1u << target))) return false;
+            page_.MoveTo(target, now);
+            return true;
+        };
+        if (horizontal) {
+            for (int x = column + horizontal; x >= 0 && x < int(columns); x += horizontal)
+                if (move(x, row)) return;
+        } else if (vertical) {
+            for (int y = row + vertical; y >= 0 && y < int(rows); y += vertical) {
+                if (move(column, y)) return;
+                for (int distance = 1; distance < int(columns); ++distance) {
+                    if (column >= distance && move(column - distance, y)) return;
+                    if (column + distance < int(columns) && move(column + distance, y)) return;
+                }
+            }
+        }
+    }
+
+    CupAction Navigate(unsigned buttons, uint32_t now)
+    {
+        if (screen_ == MenuScreen::Cup) return page_.Update({
+            bool(buttons & PSP_CTRL_LEFT), bool(buttons & PSP_CTRL_RIGHT),
+            bool(buttons & PSP_CTRL_UP), bool(buttons & PSP_CTRL_DOWN),
+            bool(buttons & PSP_CTRL_CROSS), bool(buttons & PSP_CTRL_CIRCLE)
+        }, now);
+        if (buttons & PSP_CTRL_CIRCLE) return CupAction::Back;
+        if (buttons & PSP_CTRL_CROSS) return CupAction::Confirm;
+        const bool left = buttons & PSP_CTRL_LEFT, right = buttons & PSP_CTRL_RIGHT;
+        const bool up = buttons & PSP_CTRL_UP, down = buttons & PSP_CTRL_DOWN;
+        const auto current = page_.Focus();
+        switch (screen_) {
+        case MenuScreen::Licence:
+            if (up || right) page_.MoveTo(4, now);
+            if (down || left) page_.MoveTo(0, now);
+            break;
+        case MenuScreen::Mii:
+            if (current >= 10) {
+                if (left || right) page_.MoveTo(current ^ 1, now);
+                if (down) page_.MoveTo(0, now);
+            } else {
+                if (left && current % 5) page_.MoveTo(current - 1, now);
+                if (right && current % 5 < 4) page_.MoveTo(current + 1, now);
+                if (up) page_.MoveTo(current < 5 ? 10 + extras_.miiTab : current - 5, now);
+                if (down) page_.MoveTo(current + 5, now);
+            }
+            break;
+        case MenuScreen::Class:
+            if ((buttons & PSP_CTRL_START) && (ClassOptions() & kClassSwitchAvailable)) {
+                request_.mixedVehicles = !request_.mixedVehicles;
+                if (roster_.restricted) page_.Reset(current, RaceClasses());
+            }
+            if (roster_.restricted) {
+                MoveGrid(1, 4, 0, int(down || right) - int(up || left), now);
+                break;
+            }
+            if ((up || left) && current) page_.MoveTo(current - 1, now);
+            if (down || right) page_.MoveTo(current + 1, now);
+            break;
+        case MenuScreen::Driver: {
+            const unsigned columns = extras_.driver.columns;
+            if (roster_.restricted) {
+                MoveGrid(columns, extras_.driver.ids.size() / columns,
+                         int(right) - int(left), int(down) - int(up), now);
+                break;
+            }
+            if (columns == 2 && (left || right)) page_.MoveTo(current ^ 1, now);
+            if (columns == 4 && left && current % columns) page_.MoveTo(current - 1, now);
+            if (columns == 4 && right && current % columns + 1 < columns) page_.MoveTo(current + 1, now);
+            if (up && current >= columns) page_.MoveTo(current - columns, now);
+            if (down) page_.MoveTo(current + columns, now);
+            break;
+        }
+        case MenuScreen::Kart: {
+            const auto columns = extras_.kart.columns;
+            if (roster_.restricted) {
+                MoveGrid(columns, extras_.kart.rows, int(right) - int(left), int(down) - int(up), now);
+                break;
+            }
+            if ((left || right) && columns == 2) page_.MoveTo(current ^ 1, now);
+            if (up && current >= columns) page_.MoveTo(current - columns, now);
+            if (down) page_.MoveTo(current + columns, now);
+            break;
+        }
+        case MenuScreen::Drift:
+            if (up || down || left || right) page_.MoveTo(current ^ 1, now);
+            break;
+        default: break;
+        }
+        return CupAction::None;
+    }
+
+    bool Back()
+    {
+        switch (screen_) {
+        case MenuScreen::Licence:
+            sceKernelExitGame();
+            return false;
+        case MenuScreen::Records: return Enter(MenuScreen::Licence, 4, 0x11);
+        case MenuScreen::Mii: return Enter(MenuScreen::Licence, 0, 0x11);
+        case MenuScreen::Class: return Enter(MenuScreen::Licence, 0, 0x11);
+        case MenuScreen::Driver: return EnterClass();
+        case MenuScreen::Kart: return EnterDriver();
+        case MenuScreen::Drift: return EnterKart();
+        case MenuScreen::Cup: return Enter(MenuScreen::Drift, request_.drift, 3);
+        case MenuScreen::Start: return Enter(MenuScreen::Cup, request_.cup, CupMask());
+        default: return true;
+        }
+    }
+
+    bool Confirm()
+    {
+        const unsigned focus = page_.Focus();
+        switch (screen_) {
+        case MenuScreen::Licence:
+            if (focus == 4) return Enter(MenuScreen::Records, 0, 1);
+            return licence_.card.occupied || request_.guestMii >= 0 ? EnterClass() : EnterMii(1);
+        case MenuScreen::Mii:
+            if (focus >= 10) return EnterMii(focus - 10);
+            request_.guestMii = int(focus);
+            return EnterClass();
+        case MenuScreen::Class:
+            request_.engine = focus;
+            return EnterDriver();
+        case MenuScreen::Driver:
+            driverFocus_ = focus;
+            request_.driver = extras_.driver.ids[focus];
+            return EnterKart();
+        case MenuScreen::Kart:
+            request_.vehicle = extras_.kart.tiles[focus].id;
+            return Enter(MenuScreen::Drift, request_.drift, 3);
+        case MenuScreen::Drift:
+            request_.drift = focus;
+            return Enter(MenuScreen::Cup, request_.cup, CupMask());
+        case MenuScreen::Cup:
+            request_.cup = focus;
+            return Enter(MenuScreen::Start, focus, CupMask());
+        case MenuScreen::Start:
+            launch_ = Enter(MenuScreen::Loading, focus, CupMask());
+            return launch_;
+        default: return true;
+        }
+    }
+
+    uint8_t* pixels_;
+    const Licence& licence_;
+    CourseRoster roster_;
+    MenuExtras extras_;
+    CupPage page_;
+    PspRaceRequest request_;
+    MenuScreen screen_{}, pack_{};
+    uint32_t enteredAt_ = 0, firstFrameAt_ = 0;
+    unsigned frame_ = 0, driverFocus_ = 0;
+    bool loaded_ = false, launch_ = false, rosterLoaded_ = false;
+#if MKW_PSP_RACE_BENCH
+    std::array<uint8_t, 2> qaSelection_{};
+    bool qaSelectionRequested_ = false, qaSelectionValid_ = false;
+#endif
+};
+
+bool RunNativeMenu(bool firstFrameOnly = false)
+{
+    const auto started = sceKernelGetSystemTimeLow();
+    if (sceGeEdramGetSize() < kAssetOffset + kCupUiBytes) return false;
+    const auto base = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
+    const auto licence = ReadLicence();
+    Frontend menu(reinterpret_cast<uint8_t*>(base + kAssetOffset), licence);
+    if (!menu.Enter(MenuScreen::Licence, 0, 0x11)) return false;
+    if (sceDisplaySetMode(0, kWidth, kHeight) < 0 || sceGuInit() < 0) return false;
+
+    sceGuStart(GU_DIRECT, commands);
+    sceGuDrawBuffer(GU_PSM_8888, nullptr, kStride);
+    sceGuDispBuffer(kWidth, kHeight, reinterpret_cast<void*>(kSurfaceBytes), kStride);
+    sceGuOffset(2048 - kWidth / 2, 2048 - kHeight / 2);
+    sceGuViewport(2048, 2048, kWidth, kHeight);
+    sceGuFinish();
+    sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
+    sceGuDisplay(GU_TRUE);
+
+    PspButtonEdges buttonEdges;
+    buttonEdges.Reset();
+    unsigned held = 0;
+    uint32_t repeatAt = started;
+#if MKW_PSP_RACE_BENCH
+    uint32_t nextBenchConfirm = started + 500000;
+#endif
+    bool shown = false;
+    for (;;) {
+        const auto now = sceKernelGetSystemTimeLow();
+        SceCtrlData pad{};
+        unsigned pressed = 0;
+        if (buttonEdges.Poll(pad, pressed)) held = pad.Buttons;
+#if MKW_PSP_RACE_BENCH
+        pressed = 0;
+        if (int32_t(now - nextBenchConfirm) >= 0) {
+            pressed = PSP_CTRL_CROSS;
+            nextBenchConfirm = now + 440000;
+        }
+#endif
+        if (!(held & kDirections) || (pressed & kDirections)) repeatAt = now + 300000;
+        else if (int32_t(now - repeatAt) >= 0) {
+            pressed |= held & kDirections;
+            repeatAt = now + 105000;
+        }
+        if (shown && !menu.Update(pressed, now)) break;
+        if (!menu.Draw(sceKernelGetSystemTimeLow())) break;
+        if (!shown) Log("first-interactive-frame-us", sceKernelGetSystemTimeLow() - started);
+        shown = true;
+        if (firstFrameOnly) break;
+        if (menu.Launch()) {
+            pendingRace = menu.Request();
+            Log("race-class", pendingRace.engine);
+            Log("race-driver", pendingRace.driver);
+            Log("race-vehicle", pendingRace.vehicle);
+            Log("race-drift", pendingRace.drift);
+            if (pendingRace.guestMii >= 0) Log("race-mii-guest", unsigned(pendingRace.guestMii));
+            Log("race-confirm", pendingRace.cup);
+            break;
+        }
+    }
+    sceGuTerm();
+    return menu.Launch();
+}
+#endif
+} // namespace
+
+const PspRaceRequest* PspPendingRace()
+{
+    return racePending ? &pendingRace : nullptr;
+}
+
+void PspFinishRaceHandoff()
+{
+    racePending = false;
+}
+
+extern "C" int PspMenuBoot()
+{
+#if MKW_PSP_NATIVE_DRIVE
+    while (RunNativeMenu()) {
+        if (!PspRunLuigiDrive(pendingRace)) return 1;
+#if MKW_PSP_RACE_BENCH
+        if (auto* marker = std::fopen("qa-gp-finish-flow", "rb")) {
+            std::fclose(marker);
+            RunNativeMenu(true);
+        }
+        break;
+#endif
+    }
+    return 0;
+#else
+#if MKW_PSP_NATIVE_BOOT
+    racePending = RunNativeMenu();
+    if (!racePending) return 1;
+#endif
+    return PspOriginalMain();
+#endif
+}

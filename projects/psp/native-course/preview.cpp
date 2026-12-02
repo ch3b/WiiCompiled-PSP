@@ -1,0 +1,1693 @@
+#include <pspctrl.h>
+#include <pspdisplay.h>
+#include <pspgu.h>
+#include <pspge.h>
+#include <pspgum.h>
+#include <pspkernel.h>
+
+#include <algorithm>
+#include <cstdarg>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <malloc.h>
+#include <iterator>
+
+#ifndef MKW_PSP_NATIVE_DRIVE
+#define MKW_PSP_NATIVE_DRIVE 0
+#endif
+
+#if MKW_PSP_NATIVE_DRIVE
+#include "driving.h"
+#include "guard-clip.h"
+#include "psp_button_edges.h"
+#include "race-log.h"
+#if MKW_PSP_RACE_BENCH
+#include "race-bench-route.h"
+#endif
+#if MKW_PSP_KINOKO
+#include "kinoko-drive.h"
+#include "race-pause.h"
+#endif
+#else
+PSP_MODULE_INFO(WiiCompiledCourse, PSP_MODULE_USER, 1, 0);
+PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
+#endif
+
+#if MKW_PSP_NATIVE_DRIVE
+namespace {
+std::FILE* raceLog = nullptr;
+
+struct RaceLogSession {
+    ~RaceLogSession()
+    {
+        if (raceLog) std::fclose(raceLog);
+        raceLog = nullptr;
+    }
+};
+}
+
+void RaceLog(const char* format, ...)
+{
+    if (!raceLog) {
+        raceLog = std::fopen("luigi-drive.log", "a");
+        if (!raceLog) return;
+        std::setvbuf(raceLog, nullptr, _IOLBF, 0);
+    }
+    va_list arguments;
+    va_start(arguments, format);
+    const auto result = std::vfprintf(raceLog, format, arguments);
+    va_end(arguments);
+    if (result < 0) {
+        std::fclose(raceLog);
+        raceLog = nullptr;
+    }
+}
+#endif
+
+namespace {
+constexpr unsigned Width = 480, Height = 272, Stride = 512;
+#if MKW_PSP_NATIVE_DRIVE
+constexpr unsigned PixelBytes = 2, FrameFormat = GU_PSM_5650;
+alignas(64) uint32_t sceneList[32768 + 3 * 16]; // Includes cache-line padding between stages.
+#else
+constexpr unsigned PixelBytes = 4, FrameFormat = GU_PSM_8888;
+#endif
+constexpr unsigned FrameBytes = Stride * Height * PixelBytes;
+constexpr unsigned DepthBytes = Stride * Height * 2;
+constexpr float TanHalfFov = 0.521f; // 55 degree vertical FOV.
+constexpr float Aspect = float(Width) / Height;
+constexpr unsigned Sky = 1, Cutout = 2, Blend = 4, DoubleRgb = 8;
+constexpr unsigned Kart = 16;
+constexpr unsigned WheelShift = 5;
+constexpr unsigned DriverFrameShift = 8;
+constexpr unsigned ItemBox = 1 << 11, ItemQuestion = 1 << 12;
+constexpr unsigned ItemFar = 1 << 13;
+#if MKW_PSP_KINOKO
+// The centered mesh, including its tilted shell and question card, extends
+// about 1.52 m below its origin. Keep the pickup sphere at its course position.
+constexpr float ItemBoxHoverHeight = 1.6f;
+// Keep VFPU-aligned matrices off the PSP thread stack.
+alignas(16) ScePspFMatrix4 itemShellMatrices[GrandPrixItems::MaxBoxes];
+#endif
+constexpr unsigned RoadTexture = 1 << 8;
+constexpr unsigned MaxBatches = 4096;
+alignas(64) uint32_t list[32768];
+
+#if MKW_PSP_KINOKO
+struct RaceHud {
+    struct Region { uint16_t x, y, w, h; };
+    static constexpr unsigned Size = 256;
+    static constexpr unsigned BaseRegions = 20, MarioRegions = 21, DriverCount = 24;
+    float mapX = 0, mapY = 0, mapScaleX = 0, mapScaleZ = 0;
+    Region regions[MarioRegions + DriverCount - 2]{};
+    std::array<uint8_t, DriverCount> portraitRegions{};
+    unsigned bannerHeight = 128;
+    std::array<Region, GrandPrixItems::DoubleMushroomIcon + 1> itemIcons{};
+    static constexpr unsigned BannerCount = 5, BannerFrames = 70;
+    static constexpr unsigned BaseWidgets = 7, RivalWidgets = 2;
+    struct BannerKey { float scale; uint8_t alpha; };
+    static_assert(sizeof(BannerKey) == 8);
+    Region banners[BannerCount + BaseWidgets + RivalWidgets]{};
+    bool rivalWidgets = false;
+    BannerKey bannerKeys[BannerFrames]{};
+    uint16_t* pixels = nullptr;
+    uint16_t* bannerPixels = nullptr;
+
+    ~RaceHud()
+    {
+        free(bannerPixels);
+        free(pixels);
+    }
+
+    bool Load()
+    {
+        auto* file = fopen("race.ui", "rb");
+        if (!file) return false;
+        char version[8];
+        const bool versionRead = fread(version, sizeof(version), 1, file) == 1;
+        const bool fullItems = versionRead && std::memcmp(version, "WCRACE10", sizeof(version)) == 0;
+        const bool oldRoster = versionRead && std::memcmp(version, "WCRACE09", sizeof(version)) == 0;
+        rivalWidgets = oldRoster || (versionRead && std::memcmp(version, "WCRACE08", sizeof(version)) == 0);
+        bool hasMarioIcon = rivalWidgets ||
+            (versionRead && std::memcmp(version, "WCRACE07", sizeof(version)) == 0);
+        const auto headerRead = versionRead &&
+            (fullItems || hasMarioIcon || std::memcmp(version, "WCRACE06", sizeof(version)) == 0) &&
+            fread(&mapX, sizeof(mapX), 1, file) == 1 &&
+            fread(&mapY, sizeof(mapY), 1, file) == 1 &&
+            fread(&mapScaleX, sizeof(mapScaleX), 1, file) == 1 &&
+            fread(&mapScaleZ, sizeof(mapScaleZ), 1, file) == 1;
+        if (!headerRead) {
+            fclose(file);
+            return false;
+        }
+        if (fullItems) {
+            const int flags = fgetc(file);
+            if (flags < 0 || flags > 1) {
+                fclose(file);
+                return false;
+            }
+            rivalWidgets = hasMarioIcon = flags == 1;
+            bannerHeight = Size;
+        }
+        portraitRegions.fill(16);
+        if (hasMarioIcon) portraitRegions[0] = 20;
+        unsigned regionCount = hasMarioIcon ? MarioRegions : BaseRegions;
+        if (oldRoster || fullItems) {
+            const int count = fgetc(file);
+            if (count < (oldRoster ? 1 : 0) || count > int(DriverCount - 2) ||
+                (count != 0 && !hasMarioIcon)) {
+                fclose(file);
+                return false;
+            }
+            for (int i = 0; i < count; ++i) {
+                const int driver = fgetc(file);
+                if (driver < 0 || driver >= int(DriverCount) || driver == 7 || portraitRegions[driver] != 16) {
+                    fclose(file);
+                    return false;
+                }
+                portraitRegions[driver] = regionCount++;
+            }
+        }
+        if (fread(regions, sizeof(Region), regionCount, file) != regionCount) {
+            fclose(file);
+            return false;
+        }
+        for (unsigned i = 0; i < regionCount; ++i) {
+            const auto& r = regions[i];
+            if (!r.w || !r.h || r.x + r.w > Size || r.y + r.h > Size) {
+                fclose(file);
+                return false;
+            }
+        }
+        constexpr auto bytes = Size * Size * sizeof(uint16_t);
+        pixels = static_cast<uint16_t*>(memalign(64, bytes));
+        const auto bannerBytes = Size * bannerHeight * sizeof(uint16_t);
+        bannerPixels = static_cast<uint16_t*>(memalign(64, bannerBytes));
+        const unsigned bannerRegions = BannerCount + BaseWidgets + (rivalWidgets ? RivalWidgets : 0);
+        const auto read = pixels && bannerPixels && fread(pixels, bytes, 1, file) == 1 &&
+            fread(banners, sizeof(Region), bannerRegions, file) == bannerRegions &&
+            (!fullItems || fread(itemIcons.data(), sizeof(Region), itemIcons.size(), file) == itemIcons.size()) &&
+            fread(bannerKeys, sizeof(bannerKeys), 1, file) == 1 &&
+            fread(bannerPixels, bannerBytes, 1, file) == 1;
+        fclose(file);
+        if (!read) return false;
+        for (unsigned i = 0; i < bannerRegions; ++i) {
+            const auto& r = banners[i];
+            if (!r.w || !r.h || r.x + r.w > Size || r.y + r.h > 128) return false;
+        }
+        if (fullItems) {
+            for (const auto& r : itemIcons)
+                if (!r.w || !r.h || r.x + r.w > Size || r.y < 128 || r.y + r.h > bannerHeight)
+                    return false;
+        }
+        for (const auto& key : bannerKeys) {
+            if (!std::isfinite(key.scale) || key.scale <= 0 || key.scale > 100) return false;
+        }
+        sceKernelDcacheWritebackRange(pixels, bytes);
+        sceKernelDcacheWritebackRange(bannerPixels, bannerBytes);
+        return true;
+    }
+
+    unsigned Portrait(unsigned driver) const
+    {
+        return driver < portraitRegions.size() ? portraitRegions[driver] : 16;
+    }
+
+    void Draw(unsigned milliseconds, unsigned lap, unsigned mushrooms,
+              const ScePspFVector3& position, bool results, unsigned driver,
+              const ScePspFVector3* rival, unsigned rivalDriver) const
+    {
+        struct Vertex2D { float u, v, x, y, z; };
+        auto* vertices = static_cast<Vertex2D*>(sceGuGetMemory(34 * sizeof(Vertex2D)));
+        unsigned count = 0;
+        auto sprite = [&](unsigned id, float x, float y, float height) {
+            const auto& r = regions[id];
+            const float width = height * r.w / r.h;
+            vertices[count++] = {float(r.x), float(r.y), x, y, 0};
+            vertices[count++] = {float(r.x + r.w), float(r.y + r.h), x + width, y + height, 0};
+        };
+        const unsigned minutes = std::min(milliseconds / 60000, 9u);
+        const unsigned seconds = milliseconds / 1000 % 60, millis = milliseconds % 1000;
+        const float timeX = results ? 176.0f : 337.0f;
+        const float timeY = results ? 125.0f : 12.0f;
+        sprite(13, timeX, timeY + 3, 11);
+        sprite(minutes, timeX + 36, timeY, 17);
+        sprite(10, timeX + 49, timeY + 2, 11);
+        sprite(seconds / 10, timeX + 58, timeY, 17);
+        sprite(seconds % 10, timeX + 71, timeY, 17);
+        sprite(11, timeX + 85, timeY, 10);
+        sprite(millis / 100, timeX + 93, timeY + 3, 13);
+        sprite(millis / 10 % 10, timeX + 104, timeY + 3, 13);
+        sprite(millis % 10, timeX + 115, timeY + 3, 13);
+        if (!results) {
+            sprite(14, 400, 36, 11);
+            sprite(lap, 431, 33, 16);
+            sprite(12, 442, 35, 14);
+            sprite(3, 454, 33, 16);
+
+            constexpr float originX = 382, originY = 92, scale = 1.30f;
+            sprite(15, originX, originY, regions[15].h * scale);
+            const auto marker = [&](const ScePspFVector3& p, unsigned character) {
+                const float u = std::clamp(mapX + p.x * mapScaleX, 0.0f, float(regions[15].w));
+                const float v = std::clamp(mapY + p.z * mapScaleZ, 0.0f, float(regions[15].h));
+                sprite(Portrait(character), originX + u * scale - 7, originY + v * scale - 7, 14);
+            };
+            if (rival) marker(*rival, rivalDriver);
+            marker(position, driver);
+            if (mushrooms) sprite(16 + mushrooms, 19, 19, 31);
+        }
+
+        sceGuDisable(GU_DEPTH_TEST);
+        sceGuDisable(GU_ALPHA_TEST);
+        sceGuDisable(GU_FRAGMENT_2X);
+        sceGuEnable(GU_TEXTURE_2D);
+        sceGuEnable(GU_BLEND);
+        sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+        sceGuTexMode(GU_PSM_4444, 0, 0, GU_FALSE);
+        sceGuTexImage(0, Size, Size, Size, pixels);
+        sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+        sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+        sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+                       count, nullptr, vertices);
+    }
+
+    void DrawGrandPrix(unsigned item, unsigned place, bool results = false) const
+    {
+        struct Vertex { float u, v, x, y, z; };
+        auto* vertices = static_cast<Vertex*>(sceGuGetMemory(6 * sizeof(Vertex)));
+        unsigned count = 0;
+        const auto sprite = [&](const Region& r, float x, float y, float w, float h) {
+            vertices[count++] = {float(r.x), float(r.y), x, y, 0};
+            vertices[count++] = {float(r.x + r.w), float(r.y + r.h), x + w, y + h, 0};
+        };
+        const unsigned placeIcon = rivalWidgets && place == 2 ? BaseWidgets : 0;
+        if (results) {
+            sprite(banners[BannerCount + placeIcon], 204.5f, 56, 71, 51);
+        } else {
+            sprite(banners[BannerCount + placeIcon], 15, 210, 71, 51);
+            sprite(banners[BannerCount + 1], 12, 11, 43, 36);
+            if (bannerHeight == Size) {
+                if (item < itemIcons.size()) sprite(itemIcons[item], 19, 14, 29, 29);
+            } else {
+                constexpr unsigned ids[] = {0, 1, 2, 3, 18};
+                for (unsigned i = 0; i < std::size(ids); ++i)
+                    if (ids[i] == item) sprite(banners[BannerCount + i + 2], 19, 14, 29, 29);
+                if (rivalWidgets && item == 4)
+                    sprite(banners[BannerCount + BaseWidgets + 1], 19, 14, 29, 29);
+            }
+        }
+        sceGuTexImage(0, Size, bannerHeight, Size, bannerPixels);
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+                       count, nullptr, vertices);
+    }
+
+    void DrawBanner(RaceBanner banner) const
+    {
+        if (!banner.id || banner.frame >= BannerFrames) return;
+        const auto& key = bannerKeys[banner.frame];
+        if (!key.alpha) return;
+        const auto& region = banners[banner.id - 1];
+        constexpr float FontToScreen = (51.0f / 43) * (272.0f / 480);
+        const float scale = FontToScreen * key.scale;
+        const float w = region.w * scale, h = region.h * scale;
+        const float left = 238.5f - w * .5f, top = 134.3f - h * .5f;
+        const float x0 = std::max(left, 0.0f), x1 = std::min(left + w, float(Width));
+        const float y0 = std::max(top, 0.0f), y1 = std::min(top + h, float(Height));
+        const uint32_t color = (uint32_t(key.alpha) << 24) | 0xffffff;
+        struct Vertex { float u, v; uint32_t color; float x, y, z; };
+        auto* vertices = static_cast<Vertex*>(sceGuGetMemory(2 * sizeof(Vertex)));
+        vertices[0] = {region.x + (x0 - left) / scale, region.y + (y0 - top) / scale, color, x0, y0, 0};
+        vertices[1] = {region.x + (x1 - left) / scale, region.y + (y1 - top) / scale, color, x1, y1, 0};
+        sceGuTexMode(GU_PSM_4444, 0, 0, GU_FALSE);
+        sceGuTexImage(0, Size, bannerHeight, Size, bannerPixels);
+        sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+                       2, nullptr, vertices);
+    }
+};
+#endif
+
+struct Header {
+    char version[8];
+    uint32_t bytes, textureCount, batchCount, triangles, reserved;
+    float start[3], heading;
+};
+
+struct Texture {
+    uint32_t offset;
+    uint16_t width, height, flags;
+    uint8_t repeatU, repeatV;
+};
+
+struct Batch {
+    uint32_t vertices, indices, count, material;
+    float center[3], radius;
+};
+
+struct KartVariants {
+    const uint8_t* pairs = nullptr;
+    const uint8_t* slots = nullptr;
+    unsigned count = 0;
+};
+
+static_assert(sizeof(Header) == 44 && sizeof(Texture) == 12 && sizeof(Batch) == 32);
+
+struct Camera {
+    ScePspFVector3 eye, target;
+};
+
+ScePspFVector3 Cross(const ScePspFVector3& a, const ScePspFVector3& b)
+{
+    return {a.y*b.z - a.z*b.y, a.z*b.x - a.x*b.z, a.x*b.y - a.y*b.x};
+}
+
+float Dot(const ScePspFVector3& a, const ScePspFVector3& b)
+{
+    return a.x*b.x + a.y*b.y + a.z*b.z;
+}
+
+ScePspFVector3 Normalize(const ScePspFVector3& v)
+{
+    const float length = std::sqrt(Dot(v, v));
+    return {v.x / length, v.y / length, v.z / length};
+}
+
+struct Frustum {
+    ScePspFVector3 eye, forward, right, up;
+    float tanHalfFov;
+
+    bool Includes(const Batch& batch) const
+    {
+        const ScePspFVector3 delta{
+            batch.center[0] - eye.x, batch.center[1] - eye.y, batch.center[2] - eye.z,
+        };
+        const float radius = batch.radius;
+        const float depth = Dot(delta, forward);
+        return depth + radius >= 1.0f &&
+            std::abs(Dot(delta, up)) <= depth * tanHalfFov + radius * 1.20f &&
+            std::abs(Dot(delta, right)) <= depth * tanHalfFov * Aspect + radius * 1.45f;
+    }
+};
+
+constexpr unsigned VertexType = GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D;
+
+#if MKW_PSP_NATIVE_DRIVE
+using CourseClip::Plane;
+using CourseClip::Vertex;
+alignas(64) Vertex clipped[32768];
+alignas(64) uint16_t visibleIndices[65536];
+uint16_t batchMaxIndex[MaxBatches];
+struct WorldBounds {
+    float x[2], y[2], z[2];
+};
+WorldBounds worldBounds[MaxBatches];
+
+struct CullingPlane {
+    Plane plane;
+    unsigned x, y, z;
+
+    explicit CullingPlane(const ScePspFVector3& normal, const ScePspFVector3& eye, float inset = 0)
+        : plane{normal, -Dot(normal, eye) - inset, 0}, x(normal.x >= 0), y(normal.y >= 0),
+          z(normal.z >= 0) {}
+
+    bool Excludes(const WorldBounds& bounds) const
+    {
+        return plane.Evaluate({bounds.x[x], bounds.y[y], bounds.z[z]}) < -0.02f;
+    }
+};
+
+struct WorldFrustum {
+    CullingPlane near, left, right, top, bottom;
+
+    explicit WorldFrustum(const Frustum& view)
+        : near(view.forward, view.eye, 1.0f),
+          left(Side(view.forward, view.right, view.tanHalfFov * Aspect), view.eye),
+          right(Side(view.forward, view.right, -view.tanHalfFov * Aspect), view.eye),
+          top(Side(view.forward, view.up, view.tanHalfFov), view.eye),
+          bottom(Side(view.forward, view.up, -view.tanHalfFov), view.eye) {}
+
+    bool Includes(const WorldBounds& bounds) const
+    {
+        return !near.Excludes(bounds) && !left.Excludes(bounds) && !right.Excludes(bounds) &&
+            !top.Excludes(bounds) && !bottom.Excludes(bounds);
+    }
+
+private:
+    static ScePspFVector3 Side(const ScePspFVector3& forward, const ScePspFVector3& axis, float width)
+    {
+        const float sign = width >= 0 ? 1.0f : -1.0f;
+        width = std::abs(width);
+        return {forward.x * width + axis.x * sign, forward.y * width + axis.y * sign,
+                forward.z * width + axis.z * sign};
+    }
+};
+
+struct ClipBuffers {
+    unsigned vertices = 0, indices = 0;
+#if MKW_PSP_RACE_BENCH
+    unsigned reusedIndices = 0;
+#endif
+    uint8_t outcodes[1024];
+};
+
+void GuardPlanes(const Frustum& f, Plane (&planes)[5])
+{
+    planes[0] = {f.forward, -Dot(f.forward, f.eye) - 1.005f, 1};
+    const auto sides = [&](unsigned index, float w, const ScePspFVector3& axis) {
+        for (float sign : {-1.0f, 1.0f}) {
+            ScePspFVector3 n{f.forward.x * w + axis.x * sign,
+                             f.forward.y * w + axis.y * sign,
+                             f.forward.z * w + axis.z * sign};
+            planes[index++] = {n, -Dot(n, f.eye), std::sqrt(w * w + 1)};
+        }
+    };
+    sides(1, f.tanHalfFov * Aspect * 7.5f, f.right);
+    sides(3, f.tanHalfFov * 13.0f, f.up);
+}
+
+unsigned Outcode(const Vertex& vertex, const Plane (&planes)[5], unsigned mask)
+{
+    unsigned code = 0;
+    for (auto pending = mask; pending; pending &= pending - 1) {
+        const auto plane = __builtin_ctz(pending);
+        if (planes[plane].Evaluate(vertex.point) < 0) code |= 1u << plane;
+    }
+    return code;
+}
+
+unsigned SubmitWorld(const Batch& batch, unsigned vertexCount, const uint8_t* payload,
+                     const Plane (&planes)[5], ClipBuffers& buffers)
+{
+    const auto* vertices = reinterpret_cast<const Vertex*>(payload + batch.vertices);
+    const auto* indices = reinterpret_cast<const uint16_t*>(payload + batch.indices);
+    unsigned mask = 0;
+    const ScePspFVector3 center{batch.center[0], batch.center[1], batch.center[2]};
+    for (unsigned k = 0; k < 5; ++k)
+        if (planes[k].Evaluate(center) < batch.radius * planes[k].length) mask |= 1u << k;
+    const unsigned indexStart = (buffers.indices + 7) & ~7u;
+    const unsigned vertexStart = (buffers.vertices + 1) & ~1u;
+    if (mask && batch.count <= std::size(visibleIndices) - indexStart) {
+        // The cooked batches share vertices across triangles. Compute each
+        // outcode once, retaining the indexed fallback for large or sparse batches.
+        const bool cached = vertexCount <= std::size(buffers.outcodes) && vertexCount < batch.count;
+        if (cached) {
+            unsigned anyOutside = 0;
+            if ((mask & (mask - 1)) == 0) {
+                const auto& plane = planes[__builtin_ctz(mask)];
+                for (unsigned i = 0; i < vertexCount; ++i) {
+                    const unsigned code = plane.Evaluate(vertices[i].point) < 0 ? mask : 0;
+                    buffers.outcodes[i] = code;
+                    anyOutside |= code;
+                }
+            } else {
+                for (unsigned i = 0; i < vertexCount; ++i) {
+                    const auto code = Outcode(vertices[i], planes, mask);
+                    buffers.outcodes[i] = code;
+                    anyOutside |= code;
+                }
+            }
+            // A guard plane may intersect the batch sphere while missing every
+            // indexed vertex. Submit the original geometry in that case.
+            if (!anyOutside) {
+#if MKW_PSP_RACE_BENCH
+                buffers.reusedIndices += batch.count;
+#endif
+                sceGumDrawArray(GU_TRIANGLES, VertexType | GU_INDEX_16BIT,
+                                batch.count, indices, vertices);
+                return batch.count / 3;
+            }
+        }
+        unsigned indexEnd = indexStart, vertexEnd = vertexStart;
+        bool fits = true;
+        for (unsigned i = 0; i < batch.count; i += 3) {
+            const auto i0 = indices[i], i1 = indices[i + 1], i2 = indices[i + 2];
+            const auto& a = vertices[i0];
+            const auto& b = vertices[i1];
+            const auto& c = vertices[i2];
+            const auto codeA = cached ? buffers.outcodes[i0] : Outcode(a, planes, mask);
+            const auto codeB = cached ? buffers.outcodes[i1] : Outcode(b, planes, mask);
+            const auto codeC = cached ? buffers.outcodes[i2] : Outcode(c, planes, mask);
+            if (codeA & codeB & codeC) continue;
+            const auto outside = codeA | codeB | codeC;
+            if (!outside) {
+                visibleIndices[indexEnd++] = i0;
+                visibleIndices[indexEnd++] = i1;
+                visibleIndices[indexEnd++] = i2;
+                continue;
+            }
+
+            Vertex poly[2][8];
+            poly[0][0] = a;
+            poly[0][1] = b;
+            poly[0][2] = c;
+            unsigned count = 3, face = 0;
+            // A clip can only create vertices inside planes that all original
+            // vertices pass. It is enough to walk the planes in the outcode.
+            for (auto pending = outside; pending && count; pending &= pending - 1) {
+                count = CourseClip::Clip(planes[__builtin_ctz(pending)], poly[face], count, poly[face ^ 1]);
+                face ^= 1;
+            }
+            if (count < 3) continue;
+            if (vertexEnd + (count - 2) * 3 > std::size(clipped)) {
+                fits = false;
+                break;
+            }
+            for (unsigned j = 2; j < count; ++j) {
+                clipped[vertexEnd++] = poly[face][0];
+                clipped[vertexEnd++] = poly[face][j - 1];
+                clipped[vertexEnd++] = poly[face][j];
+            }
+        }
+        if (fits) {
+            if (indexEnd > indexStart) {
+                sceGumDrawArray(GU_TRIANGLES, VertexType | GU_INDEX_16BIT,
+                                indexEnd - indexStart, visibleIndices + indexStart, vertices);
+                buffers.indices = indexEnd;
+            }
+            if (vertexEnd > vertexStart) {
+                sceGumDrawArray(GU_TRIANGLES, VertexType, vertexEnd - vertexStart, nullptr, clipped + vertexStart);
+                buffers.vertices = vertexEnd;
+            }
+            return ((vertexEnd - vertexStart) + (indexEnd - indexStart)) / 3;
+        }
+    }
+    sceGumDrawArray(GU_TRIANGLES, VertexType | GU_INDEX_16BIT, batch.count, indices, vertices);
+    return batch.count / 3;
+}
+
+unsigned TextureBytes(const Texture& tex)
+{
+    unsigned size = 0;
+    for (unsigned i = 0; i <= ((tex.flags >> 1) & 3u); ++i)
+        size += (tex.width >> i) * (tex.height >> i) * 2;
+    return size;
+}
+#endif
+
+bool Fits(size_t size, uint32_t start, size_t bytes)
+{
+    return start <= size && bytes <= size - start;
+}
+
+unsigned MaxIndex(const uint8_t* payload, const Batch& batch)
+{
+    const auto* indices = reinterpret_cast<const uint16_t*>(payload + batch.indices);
+    unsigned highest = 0;
+    for (unsigned i = 0; i < batch.count; ++i)
+        if (indices[i] > highest) highest = indices[i];
+    return highest;
+}
+
+bool Valid(const uint8_t* payload, size_t size, KartVariants& variants)
+{
+    if (size < sizeof(Header)) return false;
+    const auto& header = *reinterpret_cast<const Header*>(payload);
+    constexpr const char* version = MKW_PSP_NATIVE_DRIVE ? "WCTRACK5" : "WCTRACK2";
+#if MKW_PSP_KINOKO
+    const bool hasVariants = std::memcmp(header.version, "WCTRACK6", 8) == 0;
+#else
+    constexpr bool hasVariants = false;
+#endif
+    if ((!hasVariants && memcmp(header.version, version, 8)) || header.bytes != size ||
+        !header.textureCount || header.textureCount > 128 || header.batchCount > MaxBatches)
+        return false;
+    const size_t batchesAt = sizeof(Header) + header.textureCount * sizeof(Texture);
+    if (!Fits(size, batchesAt, header.batchCount * sizeof(Batch))) return false;
+    if (hasVariants) {
+        const auto offset = header.reserved;
+        if (offset < batchesAt + header.batchCount * sizeof(Batch) || !Fits(size, offset, 1))
+            return false;
+        const unsigned count = payload[offset];
+        if (!count || !Fits(size, offset, 1 + 2 * count + header.batchCount)) return false;
+        variants = {payload + offset + 1, payload + offset + 1 + 2 * count, count};
+        for (unsigned i = 0; i < count; ++i) {
+            if (variants.pairs[2*i] >= 24 || variants.pairs[2*i + 1] >= 18) return false;
+        }
+    }
+    const auto* textures = reinterpret_cast<const Texture*>(payload + sizeof(Header));
+    for (unsigned i = 0; i < header.textureCount; ++i) {
+        const auto& tex = textures[i];
+        if (!tex.width || !tex.height || tex.width > 512 || tex.height > 512 ||
+            (tex.width & (tex.width - 1)) || (tex.height & (tex.height - 1)) ||
+            (tex.offset & 15)) return false;
+#if MKW_PSP_NATIVE_DRIVE
+        const unsigned mips = (tex.flags >> 1) & 3u;
+        if ((tex.flags & ~(RoadTexture | 7u)) || (std::min(tex.width, tex.height) >> mips) < 8 ||
+            !Fits(size, tex.offset, TextureBytes(tex))) return false;
+#else
+        if (!Fits(size, tex.offset, tex.width * tex.height * 2)) return false;
+#endif
+    }
+    const auto* batches = reinterpret_cast<const Batch*>(payload + batchesAt);
+    for (unsigned i = 0; i < header.batchCount; ++i) {
+        const auto& batch = batches[i];
+        if (variants.slots && (variants.slots[i] > variants.count ||
+            bool(variants.slots[i]) != bool(batch.material >> 16 & Kart))) return false;
+        if (!batch.count || batch.count % 3 || batch.count > 65535 ||
+            ((batch.vertices | batch.indices) & 15) ||
+            (batch.material & 0xffff) >= header.textureCount ||
+            !Fits(size, batch.indices, batch.count * 2))
+            return false;
+        const auto maxIndex = MaxIndex(payload, batch);
+        if (!Fits(size, batch.vertices, (maxIndex + 1) * 24)) return false;
+#if MKW_PSP_NATIVE_DRIVE
+        batchMaxIndex[i] = maxIndex;
+        if (!(batch.material >> 16 & (Sky | Kart | ItemBox))) {
+            const auto* vertices = reinterpret_cast<const Vertex*>(payload + batch.vertices);
+            const auto& first = vertices[0].point;
+            WorldBounds bounds{{first.x, first.x}, {first.y, first.y}, {first.z, first.z}};
+            for (unsigned j = 1; j <= maxIndex; ++j) {
+                const auto& point = vertices[j].point;
+                bounds.x[0] = std::min(bounds.x[0], point.x);
+                bounds.x[1] = std::max(bounds.x[1], point.x);
+                bounds.y[0] = std::min(bounds.y[0], point.y);
+                bounds.y[1] = std::max(bounds.y[1], point.y);
+                bounds.z[0] = std::min(bounds.z[0], point.z);
+                bounds.z[1] = std::max(bounds.z[1], point.z);
+            }
+            worldBounds[i] = bounds;
+        }
+#endif
+    }
+    return true;
+}
+
+void Capture(unsigned view, bool culled, const void* drawBuffer)
+{
+    char name[32];
+    snprintf(name, sizeof(name), "view-%u-%s.ppm", view, culled ? "culled" : "full");
+    auto* file = fopen(name, "wb");
+    if (!file) return;
+    fprintf(file, "P6\n%u %u\n255\n", Width, Height);
+    const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
+    const auto* pixels = reinterpret_cast<const volatile uint8_t*>(
+        vram + reinterpret_cast<uintptr_t>(drawBuffer));
+    uint8_t rgb[Width * 3];
+    for (unsigned y = 0; y < Height; ++y) {
+        const auto* src = pixels + y * Stride * PixelBytes;
+        for (unsigned x = 0; x < Width; ++x) {
+#if MKW_PSP_NATIVE_DRIVE
+            const unsigned pixel = src[x * 2] | (src[x * 2 + 1] << 8);
+            rgb[x * 3] = (pixel & 31) * 255 / 31;
+            rgb[x * 3 + 1] = ((pixel >> 5) & 63) * 255 / 63;
+            rgb[x * 3 + 2] = (pixel >> 11) * 255 / 31;
+#else
+            for (unsigned channel = 0; channel < 3; ++channel)
+                rgb[x * 3 + channel] = src[x * 4 + channel];
+#endif
+        }
+        fwrite(rgb, 1, sizeof(rgb), file);
+    }
+    fclose(file);
+}
+
+#if MKW_PSP_NATIVE_DRIVE
+void LogDrive(const char* event, unsigned frames, unsigned elapsed, unsigned renderUs,
+              unsigned triangles, const DriveState& kart, unsigned ge = 0,
+              unsigned clippedCount = 0, unsigned steps = 0, unsigned updateUs = 0)
+{
+    RaceLog("%s frames=%u us=%u render_us=%u triangles=%u x=%.2f y=%.2f z=%.2f "
+                      "heading=%.3f speed=%.2f surface=%u walls=%u respawns=%u drift_steps=%u turbo=%u "
+                      "ge_wait_us=%u clipped_vertices=%u sim_steps=%u stage=%u checkpoint=%u finish_ms=%u "
+                      "grip_speed=%.4f hops=%u max_hop_m=%.3f stick_x=%u left_steps=%u right_steps=%u update_us=%u\n",
+                event, frames, elapsed, renderUs, triangles, kart.position.x, kart.position.y,
+                kart.position.z, kart.heading, kart.speed, kart.surface, kart.walls,
+                kart.respawns, kart.driftSteps, kart.miniTurbos, ge, clippedCount, steps,
+                kart.stage, kart.checkpoint, kart.finishMs, kart.gripSpeedFactor, kart.hops, kart.hopHeight,
+                kart.stickX, kart.steerLeftSteps, kart.steerRightSteps, updateUs);
+}
+
+#else
+void Log(const char* event, unsigned view, bool culled, unsigned frames, unsigned elapsed,
+         unsigned batches, unsigned triangles, unsigned renderUs)
+{
+    if (auto* file = fopen("course-preview.log", "a")) {
+        fprintf(file, "%s view=%u cull=%u frames=%u us=%u batches=%u triangles=%u render_us=%u\n",
+                event, view, culled, frames, elapsed, batches, triangles, renderUs);
+        fclose(file);
+    }
+}
+#endif
+} // namespace
+
+#if MKW_PSP_NATIVE_DRIVE
+bool PspRunLuigiDrive(const PspRaceRequest& request)
+#else
+static bool RunPreview()
+#endif
+{
+#if MKW_PSP_NATIVE_DRIVE
+    const auto loadStarted = sceKernelGetSystemTimeLow();
+    const RaceLogSession logSession;
+#if MKW_PSP_KINOKO
+    KinokoDrive driving;
+    RaceHud hud;
+    RacePause pause;
+    if (!hud.Load() || !pause.Load()) return false;
+#else
+    Driving driving;
+#endif
+    LogDrive("loading", 0, 0, 0, 0, driving.State());
+#endif
+    auto* file = fopen("course.psp", "rb");
+    if (!file) return false;
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return false;
+    }
+    const long size = ftell(file);
+    if (size < long(sizeof(Header)) || size > 12 * 1024 * 1024 || fseek(file, 0, SEEK_SET)) {
+        fclose(file);
+        return false;
+    }
+    auto* payload = static_cast<uint8_t*>(memalign(64, size));
+    const auto bytes = payload ? fread(payload, 1, size, file) : 0;
+    fclose(file);
+    KartVariants variants;
+    if (bytes != size_t(size) || !Valid(payload, size, variants)) {
+        free(payload);
+        return false;
+    }
+    sceKernelDcacheWritebackRange(payload, size);
+    const auto& header = *reinterpret_cast<const Header*>(payload);
+    const auto* textures = reinterpret_cast<const Texture*>(payload + sizeof(Header));
+    const auto* batches = reinterpret_cast<const Batch*>(textures + header.textureCount);
+    const auto* start = header.start;
+    const auto yaw = header.heading * 0.01745329252f;
+#if MKW_PSP_NATIVE_DRIVE
+    auto race = request;
+    unsigned kartSlot = 0;
+    unsigned rivalSlot = 0;
+#if MKW_PSP_KINOKO
+    race.driver = 7;
+    race.vehicle = 1;
+    if (variants.count) {
+        kartSlot = 1;
+        for (unsigned i = 0; i < variants.count; ++i) {
+            if (variants.pairs[2*i] == request.driver && variants.pairs[2*i + 1] == request.vehicle) {
+                kartSlot = i + 1;
+                break;
+            }
+        }
+        race.driver = variants.pairs[2*(kartSlot - 1)];
+        race.vehicle = variants.pairs[2*(kartSlot - 1) + 1];
+    }
+    const int rivalDriver = race.driver == 0 ? 7 : 0;
+    for (unsigned i = 0; i < variants.count; ++i) {
+        if (variants.pairs[2*i] == rivalDriver && variants.pairs[2*i + 1] == 1) {
+            rivalSlot = i + 1;
+            break;
+        }
+    }
+    const bool drivingLoaded = driving.Load(start, yaw, race, rivalSlot ? rivalDriver : -1);
+    if (!driving.HasRival()) rivalSlot = 0;
+#else
+    const bool drivingLoaded = driving.Load(start, yaw, race);
+#endif
+    if (!drivingLoaded) {
+#if MKW_PSP_KINOKO
+        LogDrive(driving.LoadError(), 0, 0, 0, 0, driving.State());
+#else
+        LogDrive("collision-load-failed", 0, 0, 0, 0, driving.State());
+#endif
+        free(payload);
+        return false;
+    }
+    const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr());
+    const uint8_t* textureData[128]{};
+#if MKW_PSP_KINOKO
+    bool hasDistantBoxes = false;
+    float itemBoxRadiusSquared = 0;
+#endif
+    uint16_t drawBatches[MaxBatches];
+    unsigned drawCount = 0;
+    bool usedTextures[128]{};
+#if MKW_PSP_KINOKO
+    if (!driving.GrandPrix() && variants.count) kartSlot = 1;
+    if (driving.GrandPrix())
+        RaceLog("race-kart driver=%u vehicle=%u model_slot=%u\n", race.driver, race.vehicle, kartSlot);
+#if MKW_PSP_RACE_BENCH
+    RaceLog("race-map-portrait driver=%u region=%u\n", race.driver, hud.Portrait(race.driver));
+    if (rivalSlot) RaceLog("rival-map-portrait driver=%d region=%u\n", rivalDriver, hud.Portrait(rivalDriver));
+#endif
+#endif
+    for (unsigned i = 0; i < header.batchCount; ++i) {
+        if (variants.slots && variants.slots[i] && variants.slots[i] != kartSlot &&
+            variants.slots[i] != rivalSlot) continue;
+        drawBatches[drawCount++] = i;
+        usedTextures[batches[i].material & 0xffff] = true;
+#if MKW_PSP_KINOKO
+        const auto& batch = batches[i];
+        const unsigned flags = batch.material >> 16;
+        hasDistantBoxes |= flags & ItemFar;
+        if (flags & ItemBox) {
+            const auto* vertices = reinterpret_cast<const Vertex*>(payload + batch.vertices);
+            for (unsigned j = 0; j <= batchMaxIndex[i]; ++j)
+                itemBoxRadiusSquared = std::max(itemBoxRadiusSquared, Dot(vertices[j].point, vertices[j].point));
+        }
+#endif
+    }
+#if MKW_PSP_KINOKO
+    // Radius about the model origin encloses the shell at any spin and tilt,
+    // and the question mark at any billboard angle.
+    const float itemBoxRadius = std::sqrt(itemBoxRadiusSquared) + 0.02f;
+#endif
+    unsigned textureAt = 2 * FrameBytes + DepthBytes;
+    const auto vramSize = sceGeEdramGetSize();
+    // Keep the road resident even when authoring a larger texture set.
+    for (bool road : {true, false}) {
+        for (unsigned i = 0; i < header.textureCount; ++i) {
+            const auto& texture = textures[i];
+            if (bool(texture.flags & RoadTexture) != road || !usedTextures[i]) continue;
+            const auto bytes = TextureBytes(texture);
+            // A cooked texture can share its immutable mip data with another
+            // material. Reuse the resident copy if an earlier draw loads it.
+            for (unsigned j = 0; j < i; ++j) {
+                if (textureData[j] && textures[j].offset == texture.offset && TextureBytes(textures[j]) == bytes) {
+                    textureData[i] = textureData[j];
+                    break;
+                }
+            }
+            if (textureData[i]) continue;
+            if (textureAt + bytes > vramSize) {
+                textureData[i] = payload + texture.offset;
+                continue;
+            }
+            auto* uncached = reinterpret_cast<uint8_t*>((vram + textureAt) | 0x40000000u);
+            std::memcpy(uncached, payload + texture.offset, bytes);
+            textureData[i] = reinterpret_cast<const uint8_t*>(vram + textureAt);
+            textureAt += bytes;
+        }
+    }
+#if MKW_PSP_KINOKO
+    LogDrive(driving.GrandPrix() ? "grand-prix" : "ghost-benchmark", 0, 0, 0, 0, driving.State());
+#endif
+    LogDrive("loaded", 0, sceKernelGetSystemTimeLow() - loadStarted, 0, 0, driving.State());
+#else
+    const ScePspFVector3 forward{std::sin(yaw), 0, std::cos(yaw)};
+    Camera cameras[] = {
+        {{start[0] + forward.x*12, start[1]+15, start[2] + forward.z*12},
+         {start[0] + forward.x*90, start[1]+4, start[2] + forward.z*90}},
+        {{-226, 100, 260}, {-80, 18, 60}},
+        {{141, 64, -113}, {25, 28, 60}},
+    };
+    constexpr unsigned views = sizeof(cameras) / sizeof(cameras[0]);
+#endif
+
+    sceDisplaySetMode(0, Width, Height);
+    sceGuInit();
+    sceGuStart(GU_DIRECT, list);
+    sceGuDrawBuffer(FrameFormat, nullptr, Stride);
+    sceGuDispBuffer(Width, Height, reinterpret_cast<void*>(FrameBytes), Stride);
+    sceGuDepthBuffer(reinterpret_cast<void*>(2 * FrameBytes), Stride);
+    sceGuOffset(2048 - Width / 2, 2048 - Height / 2);
+    sceGuViewport(2048, 2048, Width, Height);
+    sceGuScissor(0, 0, Width, Height);
+    sceGuEnable(GU_SCISSOR_TEST);
+#if MKW_PSP_NATIVE_DRIVE
+    sceGuEnable(GU_DITHER);
+#endif
+    sceGuDepthRange(65535, 0);
+    sceGuClearDepth(0);
+    sceGuDepthFunc(GU_GEQUAL);
+    sceGuEnable(GU_CLIP_PLANES);
+    sceGuShadeModel(GU_SMOOTH);
+    sceGuEnable(GU_TEXTURE_2D);
+    sceGuTexScale(1, 1);
+    sceGuTexOffset(0, 0);
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+    sceGuFinish();
+    sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
+    sceGuDisplay(GU_TRUE);
+
+    unsigned frames = 0, renderTotal = 0;
+    uint32_t windowStart = sceKernelGetSystemTimeLow();
+#if MKW_PSP_NATIVE_DRIVE
+    uint32_t simulationAt = windowStart;
+#if MKW_PSP_KINOKO
+    // 60,000 / 1,001 updates per second, without rounding each update to microseconds.
+    constexpr uint32_t StepDenominator = 1001000000, StepNumerator = 60000;
+    uint64_t accumulated = 0;
+#else
+    constexpr uint32_t StepDenominator = 16667, StepNumerator = 1;
+    uint32_t accumulated = 0;
+#endif
+    const bool analogInput = sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG) >= 0;
+    PspButtonEdges buttonEdges;
+    buttonEdges.Reset();
+    unsigned total = 0, lastTriangles = 0, geTotal = 0, clippedTotal = 0, steps = 0, updateTotal = 0;
+#if MKW_PSP_RACE_BENCH
+    unsigned sampleLogTotal = 0, sampleLogMax = 0;
+    unsigned reusedIndices = 0;
+    const bool legacyMaterialState = [] {
+        auto* marker = fopen("qa-legacy-material-state", "rb");
+        if (!marker) return false;
+        fclose(marker);
+        return true;
+    }();
+    unsigned materialChanges = 0, textureBinds = 0, stateUpdates = 0;
+#if MKW_PSP_KINOKO
+    const bool legacyItemMatrices = [] {
+        auto* marker = fopen("qa-legacy-item-matrices", "rb");
+        if (!marker) return false;
+        fclose(marker);
+        return true;
+    }();
+    unsigned itemMatrixBuilds = 0, itemMatrixReuses = 0, itemBillboards = 0;
+#endif
+    const bool traceTerrain = [] {
+        auto* marker = fopen("qa-terrain-frustum", "rb");
+        if (!marker) return false;
+        fclose(marker);
+        return true;
+    }();
+    const bool traceIndexReuse = [] {
+        auto* marker = fopen("qa-clip-index-reuse", "rb");
+        if (!marker) return false;
+        fclose(marker);
+        return true;
+    }();
+#endif
+#if !MKW_PSP_RACE_BENCH
+    constexpr bool legacyMaterialState = false;
+#if MKW_PSP_KINOKO
+    constexpr bool legacyItemMatrices = false;
+#endif
+#endif
+    bool acceptThrottle = false;
+#if MKW_PSP_RACE_BENCH
+    unsigned benchRaceStep = 0;
+#if MKW_PSP_KINOKO
+    bool inputGap = false, snapshotOnly = false;
+    if (auto* marker = fopen("qa-input-gap", "rb")) {
+        inputGap = true;
+        snapshotOnly = fgetc(marker) == '0';
+        fclose(marker);
+    }
+#endif
+    RaceBenchRoute benchRoute;
+#if MKW_PSP_KINOKO
+    const bool benchGrandPrixRoute = driving.GrandPrix() && benchRoute.Load();
+    const bool benchFullRace = !driving.GrandPrix() || benchGrandPrixRoute;
+#else
+    constexpr bool benchGrandPrixRoute = false;
+    constexpr bool benchFullRace = false;
+#endif
+    if (benchGrandPrixRoute) RaceLog("qa-grand-prix-route\n");
+#if MKW_PSP_KINOKO
+    unsigned captureRaceTicks[8]{}, captureRaceCount = 0, captureRaceNext = 0;
+    if (auto* marker = fopen("qa-race-capture-ticks", "rb")) {
+        unsigned tick;
+        while (captureRaceCount < std::size(captureRaceTicks) && fscanf(marker, "%u", &tick) == 1) {
+            if (tick < 60 || tick >= 18000 ||
+                (captureRaceCount && tick <= captureRaceTicks[captureRaceCount - 1])) break;
+            captureRaceTicks[captureRaceCount++] = tick;
+        }
+        fclose(marker);
+    }
+    const auto raceCaptureDue = [&] {
+        return captureRaceNext < captureRaceCount && driving.State().stage == 2 &&
+            (driving.RaceTimeMs() * 60 + 500) / 1001 == captureRaceTicks[captureRaceNext];
+    };
+    int launchHoldAt = -1;
+    if (auto* marker = fopen("qa-gp-launch", "rb")) {
+        int ticks;
+        if (driving.GrandPrix() && fscanf(marker, "%d", &ticks) == 1 && ticks >= 0 &&
+            ticks <= driving.CountdownRemaining())
+            launchHoldAt = ticks;
+        fclose(marker);
+    }
+    unsigned benchRoulettePress = 0, benchRouletteHold = 0, rouletteHoldLeft = 0;
+    if (auto* marker = fopen("qa-gp-roulette-input", "rb")) {
+        if (fscanf(marker, "%u %u", &benchRoulettePress, &benchRouletteHold) != 2 ||
+            benchRoulettePress > 185 || benchRouletteHold > 600)
+            benchRoulettePress = 0;
+        fclose(marker);
+    }
+    bool benchUseItems = false;
+    unsigned nextBenchItemUse = 0;
+    if (auto* marker = fopen("qa-gp-item-use", "rb")) {
+        fclose(marker);
+        benchUseItems = true;
+    }
+    bool benchFinishFlow = false;
+    uint32_t resultsOpenedAt = 0;
+    if (auto* marker = fopen("qa-gp-finish-flow", "rb")) {
+        fclose(marker);
+        benchFinishFlow = benchGrandPrixRoute;
+    }
+#endif
+    bool benchWheelSteering = false;
+    if (auto* marker = fopen("qa-gp-wheel-steer", "rb")) {
+        fclose(marker);
+        benchWheelSteering = true;
+    }
+    bool benchSteering = false;
+    if (auto* marker = fopen("qa-gp-steer", "rb")) {
+        fclose(marker);
+        benchSteering = true;
+    }
+    bool benchFourStages = false;
+    if (auto* marker = fopen("qa-ge-four-stages", "rb")) {
+        fclose(marker);
+        benchFourStages = true;
+        RaceLog("qa-ge-four-stages\n");
+    }
+#if MKW_PSP_KINOKO
+    if (auto* marker = fopen("qa-gp-full-boxes", "rb")) {
+        fclose(marker);
+        hasDistantBoxes = false;
+    }
+#endif
+#endif
+#if MKW_PSP_KINOKO
+    bool rearView = false;
+    unsigned trialFrames = 0;
+    uint32_t trialStart = 0;
+    bool trialLogged = false;
+    bool resultsShown = false;
+#endif
+    constexpr bool culled = true;
+#else
+    unsigned view = 0, previous = 0;
+    bool culled = true;
+#endif
+    bool capture = false;
+    if (auto* marker = fopen("qa-preview-capture", "rb")) {
+        fclose(marker);
+        capture = true;
+    }
+    unsigned captured = 0;
+    const void* drawBuffer = nullptr;
+#if MKW_PSP_KINOKO
+    bool captureBanners = false;
+    unsigned capturedBanners = 0;
+    RaceBanner displayedBanner{};
+    if (auto* marker = fopen("qa-race-banners", "rb")) {
+        fclose(marker);
+        captureBanners = true;
+    }
+#endif
+    ScePspFVector3 worldUp{0, 1, 0};
+#if MKW_PSP_RACE_BENCH
+    while (total < 18000 && (benchFullRace || benchRaceStep < 620)) {
+#else
+    for (;;) {
+#endif
+        SceCtrlData input{};
+#if MKW_PSP_NATIVE_DRIVE
+        unsigned pressed = 0;
+#if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
+        const bool probing = inputGap && driving.State().stage == 2 && driving.RaceTimeMs() >= 1001;
+        if (probing) {
+            inputGap = false;
+            RaceLog("input-gap-begin race_ms=%u\n", driving.RaceTimeMs());
+            sceKernelDelayThread(350000);
+        }
+        const bool validInput = buttonEdges.Poll(input, pressed, !snapshotOnly);
+        if (probing) RaceLog("input-gap-end held=%04x pressed=%04x\n", input.Buttons, pressed);
+#else
+        const bool validInput = buttonEdges.Poll(input, pressed);
+#endif
+        if (!validInput) input.Buttons = 0;
+        if (!validInput || !analogInput) input.Lx = input.Ly = 128;
+#else
+        sceCtrlPeekBufferPositive(&input, 1);
+        const unsigned pressed = input.Buttons & ~previous;
+        previous = input.Buttons;
+#endif
+#if MKW_PSP_KINOKO
+        const bool wasPaused = pause.Active();
+        const auto banner = driving.Banner();
+        const bool grandPrix = driving.GrandPrix();
+        const bool finished = grandPrix && driving.State().finishMs;
+        const bool results = finished && banner.id == 5 && banner.frame >= RaceHud::BannerFrames;
+        if (results) {
+            // The first update after the finish cue has not shown Results yet.
+            // An input received during the cue must not dismiss this screen.
+            const bool resultsWereVisible = resultsShown;
+            if (!resultsShown) {
+                resultsShown = true;
+                RaceLog("results-open race_ms=%u place=%u\n", driving.State().finishMs, driving.Place());
+#if MKW_PSP_RACE_BENCH
+                resultsOpenedAt = sceKernelGetSystemTimeLow();
+#endif
+            }
+            bool leaveResults = resultsWereVisible && (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE));
+#if MKW_PSP_RACE_BENCH
+            leaveResults |= benchFinishFlow && sceKernelGetSystemTimeLow() - resultsOpenedAt >= 1500000;
+#endif
+            if (leaveResults) {
+                RaceLog("results-continue race_ms=%u place=%u buttons=%04x\n",
+                        driving.State().finishMs, driving.Place(), pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE));
+                break;
+            }
+        } else if ((!grandPrix && !wasPaused && (pressed & PSP_CTRL_CIRCLE)) ||
+                   (!finished && !pause.Update(pressed, driving.State().stage, driving.RaceTimeMs()))) {
+            break;
+        }
+#else
+        if (pressed & PSP_CTRL_CIRCLE) break;
+#endif
+#if MKW_PSP_NATIVE_DRIVE
+        const auto now = sceKernelGetSystemTimeLow();
+#if MKW_PSP_KINOKO
+        if (results) {
+            accumulated = 0;
+            simulationAt = now;
+        } else if (wasPaused || pause.Active()) {
+            if (trialFrames) trialStart += now - simulationAt;
+            simulationAt = now;
+            if (!pause.Active()) acceptThrottle = false;
+        }
+#endif
+        accumulated += decltype(accumulated)(std::min<uint32_t>(now - simulationAt, 500000)) * StepNumerator;
+        simulationAt = now;
+        if (validInput && !(input.Buttons & PSP_CTRL_CROSS)) acceptThrottle = true;
+        if (!acceptThrottle) input.Buttons &= ~PSP_CTRL_CROSS;
+        while (accumulated >= StepDenominator) {
+#if MKW_PSP_RACE_BENCH
+            input.Lx = input.Ly = 128;
+            input.Buttons = 0;
+            if (benchGrandPrixRoute) {
+                benchRoute.Steer(driving.State(), input);
+            } else if (!benchFullRace) {
+                if (driving.State().stage == 2) ++benchRaceStep;
+                if (benchRaceStep >= 60 && benchRaceStep < 400) input.Buttons = PSP_CTRL_CROSS;
+                if (benchWheelSteering) {
+                    if (benchRaceStep >= 70 && benchRaceStep < 85) input.Lx = 167;
+                    if (benchRaceStep >= 85 && benchRaceStep < 120) {
+                        input.Lx = 70;
+                        input.Buttons |= PSP_CTRL_RTRIGGER;
+                    }
+                }
+                if (benchSteering) {
+                    if (benchRaceStep >= 120 && benchRaceStep < 205) input.Lx = 169;
+                    if (benchRaceStep >= 221 && benchRaceStep < 275) input.Lx = 77;
+                }
+            }
+#endif
+#if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
+            if (benchRoulettePress > 1 && driving.CourseItems().RouletteAge() + 1 == benchRoulettePress) {
+                rouletteHoldLeft = benchRouletteHold;
+                benchRoulettePress = 0;
+            }
+            if (rouletteHoldLeft) {
+                input.Buttons |= PSP_CTRL_TRIANGLE;
+                --rouletteHoldLeft;
+            }
+            if (benchUseItems && driving.GrandPrix() && driving.Items() &&
+                driving.RaceTimeMs() >= nextBenchItemUse) {
+                input.Buttons |= PSP_CTRL_TRIANGLE;
+                nextBenchItemUse = driving.RaceTimeMs() + 1502;
+            }
+            const int remaining = launchHoldAt >= 0 ? driving.CountdownRemaining() : 0;
+            const auto stage = driving.State().stage;
+            if (launchHoldAt >= 0 && stage < 3) {
+                input.Buttons &= ~PSP_CTRL_CROSS;
+                if (stage != 0 && remaining <= launchHoldAt) input.Buttons |= PSP_CTRL_CROSS;
+            }
+#endif
+            driving.Step(input);
+#if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
+            if (launchHoldAt >= 0 && stage != 0 && remaining >= -140)
+                driving.LogLaunchFrame(remaining, input.Buttons & PSP_CTRL_CROSS);
+#endif
+            ++steps;
+            accumulated -= StepDenominator;
+#if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
+            if (raceCaptureDue()) break;
+#endif
+        }
+        const auto& kart = driving.State();
+#if MKW_PSP_KINOKO
+        if (!pause.Active() && !results) rearView = input.Buttons & PSP_CTRL_LTRIGGER;
+        const auto view = driving.View(rearView);
+        const float fov = view.fov;
+        Camera camera{view.eye, view.target};
+#else
+        const float fx = std::sin(kart.cameraHeading), fz = std::cos(kart.cameraHeading);
+        const auto& config = driving.Camera();
+        const float fov = config.fov + (kart.boost > 0 ? 4.0f : 0.0f);
+        const float distance = config.distance * 0.01f;
+        const float cameraX = kart.position.x - fx * distance, cameraZ = kart.position.z - fz * distance;
+        Camera camera{{cameraX, driving.CameraHeight(cameraX, cameraZ), cameraZ},
+                      {kart.position.x, kart.cameraFloor + config.targetHeight * 0.01f, kart.position.z}};
+#endif
+#else
+        if (pressed & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT | PSP_CTRL_CROSS)) {
+            if (pressed & PSP_CTRL_LEFT) view = (view + views - 1) % views;
+            if (pressed & PSP_CTRL_RIGHT) view = (view + 1) % views;
+            if (pressed & PSP_CTRL_CROSS) culled = !culled;
+            windowStart = sceKernelGetSystemTimeLow();
+            frames = renderTotal = 0;
+            Log("change", view, culled, 0, 0, 0, 0, 0);
+        }
+        auto& camera = cameras[view];
+        constexpr float fov = 55.0f;
+#endif
+        const auto facing = Normalize({camera.target.x - camera.eye.x, camera.target.y - camera.eye.y,
+                                       camera.target.z - camera.eye.z});
+        const auto side = Normalize(Cross(facing, worldUp));
+        const Frustum frustum{camera.eye, facing, side, Cross(side, facing),
+                              std::tan(fov * 0.00872664626f)};
+        const auto renderStart = sceKernelGetSystemTimeLow();
+#if MKW_PSP_NATIVE_DRIVE
+        updateTotal += renderStart - now;
+        Plane planes[5];
+        GuardPlanes(frustum, planes);
+        const WorldFrustum worldFrustum(frustum);
+        ClipBuffers clipBuffers;
+        uint32_t* sceneTail = sceneList;
+        unsigned tailVertices = 0, tailIndices = 0, clipPadding = 0;
+        sceGuStart(GU_CALL, sceneList);
+        const auto submitStage = [&]() {
+            const auto bytes = sceGuFinish();
+            if (clipBuffers.vertices > tailVertices)
+                sceKernelDcacheWritebackRange(clipped + tailVertices,
+                    (clipBuffers.vertices - tailVertices) * sizeof(Vertex));
+            if (clipBuffers.indices > tailIndices)
+                sceKernelDcacheWritebackRange(visibleIndices + tailIndices,
+                    (clipBuffers.indices - tailIndices) * sizeof(uint16_t));
+            if (sceneTail == sceneList) sceGuStart(GU_DIRECT, list);
+            sceGuCallList(sceneTail);
+            return bytes;
+        };
+#else
+        sceGuStart(GU_DIRECT, list);
+#endif
+        sceGuEnable(GU_TEXTURE_2D);
+        sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+        sceGuDepthMask(GU_FALSE);
+        sceGuClearDepth(0);
+        sceGuClearColor(0xffeebf83);
+        sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
+        sceGumMatrixMode(GU_PROJECTION);
+        sceGumLoadIdentity();
+        sceGumPerspective(fov, Aspect, 1.0f, 4000.0f);
+        sceGumMatrixMode(GU_VIEW);
+        sceGumLoadIdentity();
+        sceGumLookAt(&camera.eye, &camera.target, &worldUp);
+        sceGumMatrixMode(GU_MODEL);
+        sceGumLoadIdentity();
+
+        unsigned submitted = 0, triangles = 0;
+#if MKW_PSP_NATIVE_DRIVE && MKW_PSP_RACE_BENCH
+        const bool traceTerrainFrame = traceTerrain && frames == 59 && kart.stage == 2 &&
+            kart.checkpoint >= 9 && kart.checkpoint <= 11;
+        unsigned terrainBatches = 0, terrainInput = 0, terrainSubmitted = 0;
+        uint32_t terrainBatchHash = 2166136261u;
+#endif
+        uint32_t material = UINT32_MAX;
+#if MKW_PSP_NATIVE_DRIVE
+        unsigned modelPart = 0;
+        unsigned drawingKart = 0;
+#if MKW_PSP_KINOKO
+        const unsigned driverFrame = driving.DriverFrame();
+        Batch rivalBounds{};
+        const auto& rivalPosition = driving.RivalState().position;
+        rivalBounds.center[0] = rivalPosition.x;
+        rivalBounds.center[1] = rivalPosition.y;
+        rivalBounds.center[2] = rivalPosition.z;
+        rivalBounds.radius = 3.0f;
+        const bool rivalVisible = rivalSlot && frustum.Includes(rivalBounds);
+        const auto& items = driving.CourseItems();
+        // Cull once per instance, then reuse its visibility for each material.
+        struct VisibleBox {
+            const GrandPrixItemBox* box;
+            ScePspFVector3 center;
+            bool distant, shellReady;
+        };
+        VisibleBox visibleBoxes[GrandPrixItems::MaxBoxes];
+        const float itemSpin = items.Spin();
+        unsigned boxCount = 0, distantCount = 0;
+        // Use the simpler shell when the projected diameter is at most 12 px.
+        const float distantDepth = (3.2f * Height) / (24 * frustum.tanHalfFov);
+        const float horizontalTangent = frustum.tanHalfFov * Aspect;
+        const float horizontalRadius = itemBoxRadius * std::sqrt(1 + horizontalTangent * horizontalTangent);
+        const float verticalRadius = itemBoxRadius * std::sqrt(1 + frustum.tanHalfFov * frustum.tanHalfFov);
+        for (const auto& box : items.Boxes()) {
+            if (box.respawn) continue;
+            const float scale = std::max({box.scale.x, box.scale.y, box.scale.z});
+            auto center = box.position;
+            center.y += ItemBoxHoverHeight * scale;
+            Batch bounds{};
+            bounds.center[0] = center.x;
+            bounds.center[1] = center.y;
+            bounds.center[2] = center.z;
+            bounds.radius = 3 * scale;
+            if (!frustum.Includes(bounds)) continue;
+            const ScePspFVector3 delta{center.x - camera.eye.x, center.y - camera.eye.y,
+                                      center.z - camera.eye.z};
+            const float boxDepth = Dot(delta, facing);
+            const float boundsScale = std::max({std::abs(box.scale.x), std::abs(box.scale.y), std::abs(box.scale.z)});
+            if (boxDepth + itemBoxRadius * boundsScale < 1.0f ||
+                std::abs(Dot(delta, frustum.up)) > boxDepth * frustum.tanHalfFov + verticalRadius * boundsScale ||
+                std::abs(Dot(delta, side)) > boxDepth * horizontalTangent + horizontalRadius * boundsScale)
+                continue;
+            const bool distant = hasDistantBoxes && boxDepth >= distantDepth * scale;
+            visibleBoxes[boxCount++] = {&box, center, distant, false};
+            distantCount += distant;
+        }
+#endif
+#endif
+#if MKW_PSP_NATIVE_DRIVE
+        const unsigned splitDraw = drawCount / 3;
+        for (unsigned draw = 0; draw < drawCount; ++draw) {
+#if MKW_PSP_RACE_BENCH
+            const bool extraSplit = benchFourStages && (draw == drawCount / 6 || draw == drawCount / 2);
+#else
+            constexpr bool extraSplit = false;
+#endif
+            if (draw == splitDraw || extraSplit) {
+                const auto stageBytes = submitStage();
+                // Keep the GE's prefix and the CPU's suffix on separate cache lines.
+                sceneTail += ((stageBytes + 63) & ~63u) / sizeof(*sceneList);
+                tailVertices = (clipBuffers.vertices + 7) & ~7u;
+                tailIndices = (clipBuffers.indices + 31) & ~31u;
+                clipPadding += tailVertices - clipBuffers.vertices;
+                clipBuffers.vertices = tailVertices;
+                clipBuffers.indices = tailIndices;
+                sceGuStart(GU_CALL, sceneTail);
+            }
+            const unsigned i = drawBatches[draw];
+#else
+        for (unsigned i = 0; i < header.batchCount; ++i) {
+#endif
+            const auto& batch = batches[i];
+            const auto flags = batch.material >> 16;
+#if MKW_PSP_NATIVE_DRIVE
+            unsigned kartOwner = (flags & Kart) ? 1 : 0;
+#endif
+#if MKW_PSP_KINOKO
+            if (rivalSlot && variants.slots[i] == rivalSlot) {
+                if (!rivalVisible) continue;
+                kartOwner = 2;
+            }
+            const auto frame = (flags >> DriverFrameShift) & 7;
+            if (frame && frame != (kartOwner == 2 ? 1u : driverFrame)) continue;
+            if ((flags & ItemBox) && !boxCount) continue;
+            if ((flags & ItemBox) && !(flags & ItemQuestion) &&
+                ((flags & ItemFar) ? !distantCount : distantCount == boxCount)) continue;
+#endif
+            if (culled && !(flags & (Sky | Kart | ItemBox))) {
+#if MKW_PSP_NATIVE_DRIVE
+                if (!worldFrustum.Includes(worldBounds[i])) continue;
+#else
+                if (!frustum.Includes(batch)) continue;
+#endif
+            }
+#if MKW_PSP_NATIVE_DRIVE
+            const auto part = (flags >> WheelShift) & 7u;
+            if (drawingKart != kartOwner || modelPart != part) {
+                drawingKart = kartOwner;
+                modelPart = part;
+                sceGumLoadIdentity();
+                if (drawingKart) {
+#if MKW_PSP_KINOKO
+                    const unsigned player = drawingKart - 1;
+                    auto model = part ? driving.Wheel(part - 1, player) : driving.Model(player);
+                    sceGumLoadMatrix(&model);
+                    if (part) {
+                        if (part <= 2) {
+                            const auto angle = driving.FrontSteer(player);
+                            if (angle != 0.f) sceGumRotateY(angle);
+                        }
+                        sceGumRotateX(driving.WheelSpin(part - 1, player));
+                    }
+#else
+                    auto position = kart.position;
+                    sceGumTranslate(&position);
+                    sceGumRotateY(kart.heading);
+                    sceGumRotateX(kart.pitch);
+                    sceGumRotateZ(kart.bank);
+#endif
+                }
+            }
+#endif
+            if (material != batch.material) {
+#if MKW_PSP_NATIVE_DRIVE
+                const bool firstMaterial = material == UINT32_MAX;
+                const auto changed = (material ^ batch.material) >> 16;
+                const bool bindTexture = legacyMaterialState || firstMaterial ||
+                    (material & 0xffff) != (batch.material & 0xffff);
+                const bool setDepth = legacyMaterialState || firstMaterial;
+                const bool setBlend = setDepth || (changed & Blend);
+                const bool setAlpha = setDepth || (changed & Cutout);
+                const bool setDouble = bindTexture || (changed & DoubleRgb);
+#else
+                constexpr bool bindTexture = true, setDepth = true, setBlend = true;
+                constexpr bool setAlpha = true, setDouble = true;
+#endif
+                material = batch.material;
+#if MKW_PSP_NATIVE_DRIVE && MKW_PSP_RACE_BENCH
+                ++materialChanges;
+                textureBinds += bindTexture;
+                stateUpdates += unsigned(setDepth) + unsigned(setBlend) * 2 + unsigned(setAlpha) +
+                    unsigned(setAlpha && (flags & Cutout)) + unsigned(setBlend && (flags & Blend)) +
+                    unsigned(setDouble);
+#endif
+                if (setDepth) sceGuEnable(GU_DEPTH_TEST);
+                if (setBlend) sceGuDepthMask(bool(flags & Blend));
+                if (setAlpha) {
+                    if (flags & Cutout) {
+                        sceGuEnable(GU_ALPHA_TEST);
+                        sceGuAlphaFunc(GU_GEQUAL, 128, 255);
+                    } else sceGuDisable(GU_ALPHA_TEST);
+                }
+                if (setBlend) {
+                    if (flags & Blend) {
+                        sceGuEnable(GU_BLEND);
+                        sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+                    } else sceGuDisable(GU_BLEND);
+                }
+                if (bindTexture) {
+                    const auto& tex = textures[material & 0xffff];
+#if MKW_PSP_NATIVE_DRIVE
+                    const unsigned levels = (tex.flags >> 1) & 3u;
+                    sceGuTexMode(tex.flags & 1 ? GU_PSM_4444 : GU_PSM_5650, levels, 0, GU_TRUE);
+                    auto* pixels = textureData[material & 0xffff];
+                    for (unsigned mip = 0; mip <= levels; ++mip) {
+                        const auto w = tex.width >> mip, h = tex.height >> mip;
+                        sceGuTexImage(mip, w, h, w, pixels);
+                        pixels += w * h * 2;
+                    }
+                    const bool road = tex.flags & RoadTexture;
+                    sceGuTexLevelMode(GU_TEXTURE_AUTO, road ? -1.0f : 0);
+                    const auto minFilter = road ? GU_LINEAR_MIPMAP_LINEAR : GU_LINEAR_MIPMAP_NEAREST;
+                    sceGuTexFilter(levels ? minFilter : GU_LINEAR, GU_LINEAR);
+#else
+                    sceGuTexMode(tex.flags ? GU_PSM_4444 : GU_PSM_5650, 0, 0, GU_FALSE);
+                    sceGuTexImage(0, tex.width, tex.height, tex.width, payload + tex.offset);
+#endif
+                    sceGuTexWrap(tex.repeatU ? GU_REPEAT : GU_CLAMP, tex.repeatV ? GU_REPEAT : GU_CLAMP);
+                    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+                }
+                if (setDouble) {
+                    if (flags & DoubleRgb) sceGuEnable(GU_FRAGMENT_2X);
+                    else sceGuDisable(GU_FRAGMENT_2X);
+                }
+            }
+#if MKW_PSP_NATIVE_DRIVE
+#if MKW_PSP_KINOKO
+            if (flags & ItemBox) {
+                const bool billboard = flags & ItemQuestion;
+                for (unsigned j = 0; j < boxCount; ++j) {
+                    auto& instance = visibleBoxes[j];
+                    if (!billboard && instance.distant != bool(flags & ItemFar)) continue;
+                    if (!billboard && !legacyItemMatrices && instance.shellReady) {
+                        sceGumLoadMatrix(&itemShellMatrices[j]);
+#if MKW_PSP_RACE_BENCH
+                        ++itemMatrixReuses;
+#endif
+                    } else {
+                        const auto& box = *instance.box;
+                        sceGumLoadIdentity();
+                        sceGumTranslate(&instance.center);
+                        if (billboard) {
+                            sceGumRotateY(std::atan2(camera.eye.x - box.position.x,
+                                                    camera.eye.z - box.position.z));
+                        } else {
+                            sceGumRotateY(box.yaw + itemSpin);
+                            sceGumRotateX(.45f);
+                        }
+                        sceGumScale(&box.scale);
+                        if (!billboard && !legacyItemMatrices) {
+                            sceGumStoreMatrix(&itemShellMatrices[j]);
+                            instance.shellReady = true;
+                        }
+#if MKW_PSP_RACE_BENCH
+                        if (billboard) ++itemBillboards;
+                        else ++itemMatrixBuilds;
+#endif
+                    }
+                    sceGumDrawArray(GU_TRIANGLES, VertexType | GU_INDEX_16BIT,
+                                    batch.count, payload + batch.indices, payload + batch.vertices);
+                    triangles += batch.count / 3;
+                }
+                sceGumLoadIdentity();
+                continue;
+            }
+#endif
+            if (!(flags & (Sky | Kart))) {
+                const auto drawn = SubmitWorld(batch, batchMaxIndex[i] + 1, payload, planes, clipBuffers);
+                triangles += drawn;
+#if MKW_PSP_RACE_BENCH
+                if (traceTerrainFrame) {
+                    ++terrainBatches;
+                    terrainInput += batch.count / 3;
+                    terrainSubmitted += drawn;
+                    terrainBatchHash = (terrainBatchHash ^ i) * 16777619u;
+                }
+#endif
+                continue;
+            }
+#endif
+            sceGumDrawArray(GU_TRIANGLES, VertexType | GU_INDEX_16BIT,
+                            batch.count, payload + batch.indices, payload + batch.vertices);
+            ++submitted;
+            triangles += batch.count / 3;
+        }
+#if MKW_PSP_NATIVE_DRIVE
+#if MKW_PSP_KINOKO
+        if (results) pause.Draw(true);
+        hud.Draw(driving.RaceTimeMs(), driving.Lap(), driving.GrandPrix() ? 0 : driving.Items(),
+                 kart.position, results,
+                 driving.GrandPrix() ? race.driver : 7u, rivalSlot ? &rivalPosition : nullptr, rivalDriver);
+        if (driving.GrandPrix()) hud.DrawGrandPrix(items.HudItem(driving.Items()), driving.Place(), results);
+        if (!results) {
+            if (pause.Active()) pause.Draw();
+            else hud.DrawBanner(driving.Banner());
+        }
+#endif
+        submitStage();
+        const auto geStart = sceKernelGetSystemTimeLow();
+#endif
+        sceGuFinish();
+        sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
+#if MKW_PSP_NATIVE_DRIVE
+        geTotal += sceKernelGetSystemTimeLow() - geStart;
+        clippedTotal += clipBuffers.vertices - clipPadding;
+#if MKW_PSP_RACE_BENCH
+        reusedIndices += clipBuffers.reusedIndices;
+#endif
+#endif
+        renderTotal += sceKernelGetSystemTimeLow() - renderStart;
+        sceDisplayWaitVblankStart();
+        const auto displayed = drawBuffer;
+        drawBuffer = sceGuSwapBuffers();
+#if MKW_PSP_NATIVE_DRIVE
+        lastTriangles = triangles;
+        ++frames;
+        ++total;
+#if MKW_PSP_KINOKO
+#if MKW_PSP_RACE_BENCH
+        if (raceCaptureDue()) {
+            const auto tick = captureRaceTicks[captureRaceNext++];
+            Capture(tick, true, displayed);
+            RaceLog("race-tick-capture tick=%u race_ms=%u checkpoint=%u triangles=%u driver_frame=%u drift_steps=%u\n",
+                    tick, driving.RaceTimeMs(), kart.checkpoint, triangles, driverFrame, kart.driftSteps);
+        }
+#endif
+        if (captureBanners && displayedBanner.id && displayedBanner.frame >= 12 &&
+            displayedBanner.frame < 30 && !(capturedBanners & (1u << displayedBanner.id))) {
+            Capture(displayedBanner.id + 2, true, displayed);
+            capturedBanners |= 1u << displayedBanner.id;
+        }
+        displayedBanner = driving.Banner();
+        if (captureBanners && results && !(capturedBanners & (1u << 6))) {
+            Capture(9, true, displayed);
+            capturedBanners |= 1u << 6;
+        }
+        if (kart.stage == 2 && !pause.Active()) {
+            if (!trialFrames) trialStart = sceKernelGetSystemTimeLow();
+            ++trialFrames;
+        } else if (kart.stage >= 3 && trialFrames && !trialLogged) {
+            LogDrive("trial", trialFrames, sceKernelGetSystemTimeLow() - trialStart, 0, 0, kart);
+            trialLogged = true;
+        }
+#endif
+        if (total == 1) LogDrive("first-frame", 1, sceKernelGetSystemTimeLow() - loadStarted,
+                                 renderTotal, triangles, kart, geTotal, clippedTotal, steps, updateTotal);
+        if (frames == 60) {
+            const auto sampleAt = sceKernelGetSystemTimeLow();
+            LogDrive("sample", frames, sampleAt - windowStart, renderTotal, triangles, kart,
+                     geTotal, clippedTotal, steps, updateTotal);
+#if MKW_PSP_RACE_BENCH
+            if (traceTerrain) {
+                RaceLog("material-state frames=%u checkpoint=%u changes=%u texture_binds=%u fixed_updates=%u\n",
+                        frames, kart.checkpoint, materialChanges, textureBinds, stateUpdates);
+#if MKW_PSP_KINOKO
+                RaceLog("item-matrices frames=%u checkpoint=%u built=%u reused=%u billboards=%u\n",
+                        frames, kart.checkpoint, itemMatrixBuilds, itemMatrixReuses, itemBillboards);
+#endif
+            }
+#if MKW_PSP_KINOKO
+            itemMatrixBuilds = itemMatrixReuses = itemBillboards = 0;
+#endif
+            materialChanges = textureBinds = stateUpdates = 0;
+            if (traceTerrainFrame) {
+                const auto& eye = frustum.eye;
+                const auto& up = frustum.up;
+                RaceLog("terrain-frustum frame=%u checkpoint=%u eye=%.9g,%.9g,%.9g "
+                        "forward=%.9g,%.9g,%.9g right=%.9g,%.9g,%.9g up=%.9g,%.9g,%.9g "
+                        "tan=%.9g batches=%u input=%u submitted=%u hash=%08x\n",
+                        total, kart.checkpoint, eye.x, eye.y, eye.z, facing.x, facing.y, facing.z,
+                        side.x, side.y, side.z, up.x, up.y, up.z, frustum.tanHalfFov,
+                        terrainBatches, terrainInput, terrainSubmitted, terrainBatchHash);
+            }
+            if (traceIndexReuse)
+                RaceLog("clip-index-reuse frames=%u checkpoint=%u reused=%u\n",
+                        frames, kart.checkpoint, reusedIndices);
+            reusedIndices = 0;
+            const auto sampleLogUs = sceKernelGetSystemTimeLow() - sampleAt;
+            sampleLogTotal += sampleLogUs;
+            sampleLogMax = std::max(sampleLogMax, sampleLogUs);
+#endif
+            if (capture && captured < 2 && (captured == 0 || std::abs(kart.speed) > 5)) {
+                Capture(captured, true, displayed);
+                ++captured;
+            }
+            frames = renderTotal = geTotal = clippedTotal = steps = updateTotal = 0;
+            windowStart = sceKernelGetSystemTimeLow();
+        }
+#if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
+        if (benchFullRace && trialLogged && !benchFinishFlow) break;
+#endif
+#else
+        if (++frames == 120) {
+            const auto now = sceKernelGetSystemTimeLow();
+            Log("sample", view, culled, frames, now - windowStart, submitted, triangles, renderTotal);
+            const unsigned captureBit = 1u << (view * 2 + culled);
+            if (capture && !(captured & captureBit)) {
+                Capture(view, culled, displayed);
+                captured |= captureBit;
+            }
+            frames = renderTotal = 0;
+            windowStart = sceKernelGetSystemTimeLow();
+        }
+#endif
+    }
+#if MKW_PSP_NATIVE_DRIVE
+    LogDrive("return", frames, sceKernelGetSystemTimeLow() - windowStart,
+             renderTotal, lastTriangles, driving.State(), geTotal, clippedTotal, steps, updateTotal);
+#if MKW_PSP_RACE_BENCH
+    RaceLog("sample-log us=%u max_us=%u\n", sampleLogTotal, sampleLogMax);
+#endif
+#endif
+    sceGuTerm();
+    free(payload);
+    return true;
+}
+
+#if !MKW_PSP_NATIVE_DRIVE
+int main()
+{
+    if (!RunPreview()) return 1;
+    sceKernelExitGame();
+    return 0;
+}
+#endif

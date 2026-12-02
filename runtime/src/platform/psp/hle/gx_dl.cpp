@@ -79,18 +79,10 @@ static inline uint32_t ReadLytColor(uint32_t colorAddr, int index) {
 }
 
 static inline uint32_t ReadModulatedLytColor(uint32_t colorAddr, int index, uint32_t alpha) {
-    const uint32_t addr = colorAddr + static_cast<uint32_t>(index * 4);
-    const uint8_t r = Memory::Read8(addr);
-    const uint8_t g = Memory::Read8(addr + 1);
-    const uint8_t b = Memory::Read8(addr + 2);
-    uint8_t a = Memory::Read8(addr + 3);
-    if ((alpha & 0xFFu) != 0xFFu) {
-        a = ScaleLytAlpha(a, alpha);
-    }
-    return (static_cast<uint32_t>(r) << 24) |
-           (static_cast<uint32_t>(g) << 16) |
-           (static_cast<uint32_t>(b) << 8) |
-           static_cast<uint32_t>(a);
+    const uint32_t color = ReadLytColor(colorAddr, index);
+    if ((alpha & 0xFFu) == 0xFFu)
+        return color;
+    return (color & 0xFFFFFF00u) | ScaleLytAlpha(static_cast<uint8_t>(color), alpha);
 }
 
 static inline void AppendLytTexCoords(uint8_t* packet, uint32_t& pos, uint32_t texCoordAddr,
@@ -213,10 +205,12 @@ static inline void EmitLytDrawQuad(uint32_t posAddr, uint32_t sizeAddr, int texC
     SubmitLytDrawPacket(packet.data(), pos);
 }
 
-static uint32_t SubmitDLVertex(const uint8_t* ptr, GXVtxFmt vtxfmt, const GXAttrType* sourceVtxDesc) {
+static uint32_t SubmitDLVertex(const uint8_t* ptr, GXVtxFmt vtxfmt, const GXAttrType* sourceVtxDesc,
+                               const uint8_t* activeAttrs, unsigned attrCount) {
     uint32_t offset = 0;
-    for (int attr = 0; attr < 26; ++attr) {
-        const auto type = sourceVtxDesc[attr]; if (type == GX_NONE) continue;
+    for (unsigned entry = 0; entry < attrCount; ++entry) {
+        const int attr = activeAttrs[entry];
+        const auto type = sourceVtxDesc[attr];
         const auto& fmt = g_hleGxState.vtxAttrFmt[vtxfmt][attr];
         const GXAttr gxAttr = static_cast<GXAttr>(attr);
         if (type == GX_INDEX8) {
@@ -843,9 +837,15 @@ struct DlInterpretVisitor {
         // The per-vertex decode is what advances the cursor here, exactly as
         // before the walk was shared: report what it actually consumed rather
         // than the vtxCount * stride product the walker precomputed.
+        uint8_t activeAttrs[26];
+        unsigned attrCount = 0;
+        for (unsigned attr = 0; attr < 26; ++attr) {
+            if (drawGuestState.vtxDesc[attr] != GX_NONE) activeAttrs[attrCount++] = attr;
+        }
         uint32_t consumed = 0;
         for (uint16_t v = 0; v < vtxCount; ++v) {
-            consumed += SubmitDLVertex(vertices + consumed, vtxfmt, drawGuestState.vtxDesc);
+            consumed += SubmitDLVertex(vertices + consumed, vtxfmt, drawGuestState.vtxDesc,
+                                       activeAttrs, attrCount);
         }
         GXEnd();
         RestoreGxVertexState(drawGuestState);
@@ -1210,7 +1210,10 @@ static bool SubmitLytDrawDirect(float x0, float y0, float x1, float y1, int texC
     ApplyAuroraVtxDesc();
     ApplyAuroraVtxAttrFmtForDisplayList(GX_VTXFMT0, false);
     EnsureDefaultGxAlphaCompare();
-    const auto saved = CaptureGxVertexState();
+    // The immediate PSP GX calls below only update native vertex state.
+    // The HLE publisher changes the current format, with the descriptor,
+    // format and array tables remaining read-only throughout this draw.
+    const auto savedFormat = g_hleGxState.currentVtxFmt;
     ApplyAuroraVtxStateForDlBegin(GX_VTXFMT0);
     GXBegin(GX_QUADS, GX_VTXFMT0, 4);
     GXMarkFrameWork();
@@ -1223,7 +1226,7 @@ static bool SubmitLytDrawDirect(float x0, float y0, float x1, float y1, int texC
         if (texCoordCount == 1) GXTexCoord2f32(uv[corner][0], uv[corner][1]);
     }
     GXEnd();
-    RestoreGxVertexState(saved);
+    g_hleGxState.currentVtxFmt = savedFormat;
     SyncAppliedVtxStateFromHleReal();
     return true;
 }

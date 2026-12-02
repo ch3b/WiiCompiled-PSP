@@ -1,5 +1,6 @@
 #include "psp_menu_timing.h"
 #include "psp_gx_target.h"
+#include "psp_gx_tev_register_copy.h"
 #include "psp_framebuffer.h"
 #include "runtime_config.h"
 #include "efb_ram_encoder.hpp"
@@ -54,8 +55,30 @@ unsigned displayCopies = 0;
 PspGx::TextureView texture{};
 bool manualTextureScale = false;
 unsigned tevStages = 1;
+PspGxTevRegisterCopy tevRegisterCopy;
 GXTevMode tevMode = GX_MODULATE;
+bool tevRasterAlpha = false;
+bool tevAlphaPassThrough = true;
 unsigned tevTexture = GX_TEXMAP0;
+bool tevKonstModulate = false;
+bool tevKonstSubtract = false;
+bool tevColorPassThrough = true;
+bool tevColorSubtractDouble = false;
+unsigned tevKonstSelection = GX_TEV_KCSEL_1;
+std::array<GXColor, 4> tevKonstColors{};
+unsigned tevKnownKonstColors = 0;
+#if defined(MKW_PSP_QA_PERF)
+struct TevTraceStage {
+    uint16_t inputs = 0xffff;
+    uint8_t operation = 0xff;
+    uint8_t preset = 0xff;
+    uint8_t constant = 0xff;
+    uint8_t coord = 0xff;
+    uint16_t map = 0xffff;
+};
+std::array<TevTraceStage, 4> tevTraceStages{};
+std::array<GXColor, 4> tevTraceConstants{};
+#endif
 bool biasS = false, biasT = false;
 GXZTexOp zTextureOperation = GX_ZT_DISABLE;
 GXTexFmt zTextureFormat = GX_TF_Z24X8;
@@ -112,8 +135,17 @@ ScreenRect ToScreen(Rect rect)
             int((x(rect.x + rect.width) * kWidth + 639) / 640),
             int((y(rect.y + rect.height) * kHeight + 479) / 480)};
 }
-std::array<uint32_t, 256> bp{};
+std::array<uint32_t, 256> bp = [] {
+    std::array<uint32_t, 256> registers{};
+    registers[0x41] = (GX_LO_COPY << 12) | (GX_BL_ONE << 8) | (1u << 4) | (1u << 3);
+    return registers;
+}();
 uint32_t bpMask = 0xffffff;
+
+void SetPeModeBits(uint32_t mask, uint32_t value)
+{
+    bp[0x41] = (bp[0x41] & ~mask) | (value & mask);
+}
 
 int Compare(GXCompare value)
 {
@@ -220,9 +252,11 @@ bool Start(size_t drawBytes = 0)
     sceGuScissor(0, 0, kWidth, kHeight);
     sceGuEnable(GU_SCISSOR_TEST);
     if (first) {
+        sceGuTexMode(GU_PSM_8888, 0, 0, GU_FALSE);
         sceGuClearColor(0xff000000u);
+        sceGuClearStencil(255);
         sceGuClearDepth(65535);
-        sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
+        sceGuClear(GU_COLOR_BUFFER_BIT | GU_STENCIL_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
     }
     return true;
 }
@@ -245,6 +279,8 @@ bool UseDrawBatch()
 struct RaceDrawStats {
     unsigned draws, depthColors, fullBlack, clears, textureCopies;
     unsigned beforeBlack, blackAlpha, blackBlend, neutralRgbDraws, depthProbeDraws;
+    unsigned colorDraws, texturedColorDraws, visibleColorBounds;
+    unsigned colorMasked, depthFormat, alphaRejected;
 };
 RaceDrawStats raceDrawStats{};
 
@@ -292,6 +328,15 @@ unsigned CountColorSamples(const uint32_t* color, ScreenRect area = {0, 0, kWidt
         for (int x = area.left + std::min(4, (area.right - area.left) / 2); x < area.right; x += 8)
             colored += (color[y * kStride + x] & 0xffffffu) != 0;
     return colored;
+}
+
+unsigned CountBrightSamples(const uint32_t* color, int width, int height, int stride)
+{
+    unsigned bright = 0;
+    for (int y = 4; y < height; y += 8)
+        for (int x = 4; x < width; x += 8)
+            bright += (color[y * stride + x] & 0xf0f0f0u) == 0xf0f0f0u;
+    return bright;
 }
 
 void ReportRaceDraw(const uint32_t* color, const uint16_t* depth, uint32_t address,
@@ -376,12 +421,28 @@ extern "C" void GXSetBlendMode(GXBlendMode mode, GXBlendFactor source,
     raster.source = source;
     raster.destination = destination;
     raster.logic = logic;
+    const uint32_t blendBits = mode == GX_BM_BLEND ? 1 :
+        mode == GX_BM_LOGIC ? 2 : mode == GX_BM_SUBTRACT ? 0x801 : 0;
+    SetPeModeBits(0xffe3u, (uint32_t(logic) << 12) | (uint32_t(source) << 8) |
+                 (uint32_t(destination) << 5) | blendBits);
 }
 
 extern "C" void GXSetCullMode(GXCullMode mode) { raster.cull = mode; }
-extern "C" void GXSetColorUpdate(GXBool enabled) { raster.colorWrite = enabled != 0; }
-extern "C" void GXSetAlphaUpdate(GXBool enabled) { raster.alphaWrite = enabled != 0; }
-extern "C" void GXSetDither(GXBool enabled) { raster.dither = enabled != 0; }
+extern "C" void GXSetColorUpdate(GXBool enabled)
+{
+    raster.colorWrite = enabled != 0;
+    SetPeModeBits(1u << 3, uint32_t(raster.colorWrite) << 3);
+}
+extern "C" void GXSetAlphaUpdate(GXBool enabled)
+{
+    raster.alphaWrite = enabled != 0;
+    SetPeModeBits(1u << 4, uint32_t(raster.alphaWrite) << 4);
+}
+extern "C" void GXSetDither(GXBool enabled)
+{
+    raster.dither = enabled != 0;
+    SetPeModeBits(1u << 2, uint32_t(raster.dither) << 2);
+}
 
 extern "C" void GXSetAlphaCompare(GXCompare c0, u8 r0, GXAlphaOp op, GXCompare c1, u8 r1)
 {
@@ -533,13 +594,37 @@ extern "C" void GXSetNumTevStages(u8 count) { tevStages = count; }
 
 extern "C" void GXSetTevOp(GXTevStageID stage, GXTevMode mode)
 {
-    if (stage == GX_TEVSTAGE0) tevMode = mode;
+#if defined(MKW_PSP_QA_PERF)
+    if (unsigned(stage) < tevTraceStages.size()) tevTraceStages[stage].preset = mode;
+#endif
+    if (stage == GX_TEVSTAGE0) {
+        tevRegisterCopy.Preset();
+        tevMode = mode;
+        tevKonstModulate = false;
+        tevKonstSubtract = false;
+        tevColorPassThrough = true;
+        tevColorSubtractDouble = false;
+        tevRasterAlpha = mode == GX_DECAL || mode == GX_PASSCLR;
+        tevAlphaPassThrough = true;
+    }
 }
 
 extern "C" void GXSetTevColorIn(GXTevStageID stage, GXTevColorArg a, GXTevColorArg b,
                                 GXTevColorArg c, GXTevColorArg d)
 {
+#if defined(MKW_PSP_QA_PERF)
+    if (unsigned(stage) < tevTraceStages.size()) {
+        tevTraceStages[stage].inputs = (unsigned(a) << 12) | (unsigned(b) << 8) |
+                                      (unsigned(c) << 4) | unsigned(d);
+        tevTraceStages[stage].preset = 0xff;
+    }
+#endif
     if (stage != GX_TEVSTAGE0) return;
+    tevRegisterCopy.ColorInput(a, b, c, d);
+    tevKonstModulate = a == GX_CC_ZERO && b == GX_CC_TEXC &&
+                       c == GX_CC_KONST && d == GX_CC_ZERO;
+    tevKonstSubtract = a == GX_CC_KONST && b == GX_CC_ZERO &&
+                       c == GX_CC_ZERO && d == GX_CC_TEXC;
     // The PSP fixed-function unit covers the common single-stage formulas.
     if (a == GX_CC_ZERO && b == GX_CC_ZERO && d == GX_CC_TEXC) tevMode = GX_REPLACE;
     else if (a == GX_CC_ZERO && b == GX_CC_ZERO && d == GX_CC_RASC) tevMode = GX_PASSCLR;
@@ -549,19 +634,76 @@ extern "C" void GXSetTevColorIn(GXTevStageID stage, GXTevColorArg a, GXTevColorA
 
 // GX reset and material setup both use these entry points. The GU combines
 // color and alpha in a single stage and cannot apply arbitrary TEV formulas.
-extern "C" void GXSetTevAlphaIn(GXTevStageID, GXTevAlphaArg, GXTevAlphaArg, GXTevAlphaArg, GXTevAlphaArg) {}
-extern "C" void GXSetTevColorOp(GXTevStageID, GXTevOp, GXTevBias, GXTevScale, GXBool, GXTevRegID) {}
-extern "C" void GXSetTevAlphaOp(GXTevStageID, GXTevOp, GXTevBias, GXTevScale, GXBool, GXTevRegID) {}
-extern "C" void GXSetTevColor(GXTevRegID, GXColor) {}
-extern "C" void GXSetTevColorS10(GXTevRegID, GXColorS10) {}
-extern "C" void GXSetTevKColor(GXTevKColorID, GXColor) {}
-extern "C" void GXSetTevKColorSel(GXTevStageID, GXTevKColorSel) {}
+extern "C" void GXSetTevAlphaIn(GXTevStageID stage, GXTevAlphaArg a, GXTevAlphaArg b,
+                                GXTevAlphaArg c, GXTevAlphaArg d)
+{
+    if (stage == GX_TEVSTAGE0) {
+        tevRegisterCopy.AlphaInput(a, b, c, d);
+        tevRasterAlpha = a == GX_CA_ZERO && b == GX_CA_ZERO && d == GX_CA_RASA;
+    }
+}
+extern "C" void GXSetTevColorOp(GXTevStageID stage, GXTevOp op, GXTevBias bias,
+                                GXTevScale scale, GXBool clamp, GXTevRegID output)
+{
+    if (stage == GX_TEVSTAGE0) {
+        tevRegisterCopy.ColorOutput(op, bias, scale, clamp, output);
+        tevColorPassThrough = op == GX_TEV_ADD && bias == GX_TB_ZERO &&
+                              scale == GX_CS_SCALE_1 && output == GX_TEVPREV;
+        tevColorSubtractDouble = op == GX_TEV_SUB && bias == GX_TB_ZERO &&
+                                 scale == GX_CS_SCALE_2 && clamp && output == GX_TEVPREV;
+    }
+#if defined(MKW_PSP_QA_PERF)
+    if (unsigned(stage) < tevTraceStages.size())
+        tevTraceStages[stage].operation = (unsigned(op) << 6) | (unsigned(bias) << 4) |
+                                         (unsigned(scale) << 2) | unsigned(output);
+#endif
+}
+extern "C" void GXSetTevAlphaOp(GXTevStageID stage, GXTevOp op, GXTevBias bias,
+                                GXTevScale scale, GXBool clamp, GXTevRegID output)
+{
+    if (stage == GX_TEVSTAGE0) {
+        tevRegisterCopy.AlphaOutput(op, bias, scale, clamp, output);
+        tevAlphaPassThrough = op == GX_TEV_ADD && bias == GX_TB_ZERO &&
+                              scale == GX_CS_SCALE_1 && output == GX_TEVPREV;
+    }
+}
+extern "C" void GXSetTevColor(GXTevRegID reg, GXColor color)
+{
+    tevRegisterCopy.SetRegister(reg, color.r, color.g, color.b, color.a);
+}
+extern "C" void GXSetTevColorS10(GXTevRegID reg, GXColorS10 color)
+{
+    tevRegisterCopy.SetRegister(reg, color.r, color.g, color.b, color.a);
+}
+extern "C" void GXSetTevKColor(GXTevKColorID index, GXColor color)
+{
+    if (unsigned(index) < tevKonstColors.size()) {
+        tevKonstColors[index] = color;
+        tevKnownKonstColors |= 1u << unsigned(index);
+    }
+#if defined(MKW_PSP_QA_PERF)
+    if (unsigned(index) < tevTraceConstants.size()) tevTraceConstants[index] = color;
+#endif
+}
+extern "C" void GXSetTevKColorSel(GXTevStageID stage, GXTevKColorSel selection)
+{
+    if (stage == GX_TEVSTAGE0) tevKonstSelection = selection;
+#if defined(MKW_PSP_QA_PERF)
+    if (unsigned(stage) < tevTraceStages.size()) tevTraceStages[stage].constant = selection;
+#endif
+}
 extern "C" void GXSetTevKAlphaSel(GXTevStageID, GXTevKAlphaSel) {}
 extern "C" void GXSetTevSwapMode(GXTevStageID, GXTevSwapSel, GXTevSwapSel) {}
 extern "C" void GXSetTevSwapModeTable(GXTevSwapSel, GXTevColorChan, GXTevColorChan, GXTevColorChan, GXTevColorChan) {}
 
 extern "C" void GXSetTevOrder(GXTevStageID stage, GXTexCoordID coord, GXTexMapID map, GXChannelID)
 {
+#if defined(MKW_PSP_QA_PERF)
+    if (unsigned(stage) < tevTraceStages.size()) {
+        tevTraceStages[stage].coord = coord;
+        tevTraceStages[stage].map = map;
+    }
+#endif
     if (stage != GX_TEVSTAGE0) return;
     tevTexture = coord == GX_TEXCOORD_NULL || static_cast<unsigned>(map) >= 8 ? GX_TEXMAP_NULL : map;
     PspGx::SelectTexture(tevTexture);
@@ -712,6 +854,9 @@ extern "C" void GXApplyBPReg(u8 reg, u32 value)
         GXSetDither((value >> 2) & 1);
         GXSetColorUpdate((value >> 3) & 1);
         GXSetAlphaUpdate((value >> 4) & 1);
+        // A decoded mode can normalize the blend/logic bits. Preserve the
+        // actual register word as the source for later masked commands.
+        bp[0x41] = value;
         break;
     }
     case 0x42:
@@ -733,6 +878,31 @@ extern "C" void GXApplyBPReg(u8 reg, u32 value)
                         static_cast<GXTevColorArg>((value >> 8) & 15),
                         static_cast<GXTevColorArg>((value >> 4) & 15),
                         static_cast<GXTevColorArg>(value & 15));
+        GXSetTevColorOp(GX_TEVSTAGE0, static_cast<GXTevOp>((value >> 18) & 1),
+                        static_cast<GXTevBias>((value >> 16) & 3),
+                        static_cast<GXTevScale>((value >> 20) & 3),
+                        static_cast<GXBool>((value >> 19) & 1),
+                        static_cast<GXTevRegID>((value >> 22) & 3));
+        break;
+    case 0xc1:
+        GXSetTevAlphaIn(GX_TEVSTAGE0, static_cast<GXTevAlphaArg>((value >> 13) & 7),
+                        static_cast<GXTevAlphaArg>((value >> 10) & 7),
+                        static_cast<GXTevAlphaArg>((value >> 7) & 7),
+                        static_cast<GXTevAlphaArg>((value >> 4) & 7));
+        GXSetTevAlphaOp(GX_TEVSTAGE0, static_cast<GXTevOp>((value >> 18) & 1),
+                        static_cast<GXTevBias>((value >> 16) & 3),
+                        static_cast<GXTevScale>((value >> 20) & 3),
+                        static_cast<GXBool>((value >> 19) & 1),
+                        static_cast<GXTevRegID>((value >> 22) & 3));
+        break;
+    case 0xe0: case 0xe1: case 0xe2: case 0xe3:
+    case 0xe4: case 0xe5: case 0xe6: case 0xe7:
+        if ((reg == 0xe2 || reg == 0xe3) && !(value & 0x800000u))
+            tevRegisterCopy.InvalidateRegister();
+        if (value & 0x800000u) tevKnownKonstColors &= ~(1u << ((reg - 0xe0) / 2));
+        break;
+    case 0xf6:
+        tevKonstSelection = GX_TEV_KCSEL_1;
         break;
     case 0xf4:
         zTextureBias = value;
@@ -759,35 +929,69 @@ bool ShouldTraceRaceFrame()
 }
 #endif
 
-static bool ClearRegion(ScreenRect region, uint32_t rgba, unsigned depth)
+static bool ClearRegion(ScreenRect region, uint32_t rgba, unsigned depth, int buffers)
 {
-    if (region.left >= region.right || region.top >= region.bottom) return true;
+    if (!buffers || region.left >= region.right || region.top >= region.bottom) return true;
     if (!Start()) return false;
 #if defined(MKW_PSP_QA_PERF)
-    if (TraceRaceDraw()) ++raceDrawStats.clears;
+    const bool race = TraceRaceDraw();
+    const bool sample = race && SampleRaceTarget();
+    const uint32_t* color = nullptr;
+    unsigned before = 0;
+    if (race) ++raceDrawStats.clears;
+    if (sample) {
+        const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
+        color = reinterpret_cast<const uint32_t*>(vram + kColor);
+        before = CountColorSamples(color);
+    }
 #endif
     sceGuScissor(region.left, region.top, region.right, region.bottom);
     sceGuPixelMask(0);
     sceGuDepthMask(GU_FALSE);
     sceGuClearColor(rgba);
+    sceGuClearStencil(rgba >> 24);
     sceGuClearDepth(depth);
-    sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
-    return Finish();
+    sceGuClear(buffers);
+    const bool finished = Finish();
+#if defined(MKW_PSP_QA_PERF)
+    if (sample && finished) {
+        char line[224];
+        std::snprintf(line, sizeof(line),
+                     "[psp race clear] frame=%d clear=%u after_copy=%u rect=%d,%d..%d,%d "
+                     "rgba=%08x buffers=%x color_before=%u color_after=%u\n",
+                     g_gxFrameCount, raceDrawStats.clears, raceDrawStats.textureCopies,
+                     region.left, region.top, region.right, region.bottom, rgba,
+                     static_cast<unsigned>(buffers), before, CountColorSamples(color));
+        std::fputs(line, stderr);
+    }
+#endif
+    return finished;
 }
 
 bool Clear(uint32_t rgba, unsigned depth)
 {
-    return ClearRegion({0, 0, kWidth, kHeight}, rgba, depth);
+    return ClearRegion({0, 0, kWidth, kHeight}, rgba, depth,
+                       GU_COLOR_BUFFER_BIT | GU_STENCIL_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
+}
+
+static bool ClearAfterCopy(ScreenRect region)
+{
+    // GXCopyTex and GXCopyDisp force depth writes for the clear, while
+    // preserving the pixel engine's color and alpha write enables.
+    const int buffers = GU_DEPTH_BUFFER_BIT |
+        (raster.colorWrite ? GU_COLOR_BUFFER_BIT : 0) |
+        (raster.alphaWrite && raster.pixelFormat == GX_PF_RGBA6_Z24 ? GU_STENCIL_BUFFER_BIT : 0);
+    return ClearRegion(region, copyClearColor, copyClearDepth, buffers);
 }
 
 bool ClearAfterDisplayCopy()
 {
-    return ClearRegion(ToScreen(copySource), copyClearColor, copyClearDepth);
+    return ClearAfterCopy(ToScreen(copySource));
 }
 
 bool ClearAfterTextureCopy(unsigned left, unsigned top, unsigned width, unsigned height)
 {
-    return ClearRegion(ToScreen({left, top, width, height}), copyClearColor, copyClearDepth);
+    return ClearAfterCopy(ToScreen({left, top, width, height}));
 }
 
 void BindTexture(TextureView view)
@@ -802,6 +1006,9 @@ void FlushDrawBatch()
 
 bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
 {
+#if defined(MKW_PSP_QA_PERF)
+    const bool suppliedTexCoords = textured;
+#endif
     const bool points = primitive == Primitive::Points;
     const bool lines = primitive == Primitive::Lines;
     const bool expand = points || lines;
@@ -831,7 +1038,16 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
     }
     PSP_FINE_TIME_SCOPE(nativeDraw);
     const size_t outputCount = expand ? vertices.size() / step * 6 : vertices.size();
-    if (textured) RefreshTexture();
+    const bool haveKonst = tevStages == 1 &&
+        tevKonstSelection >= GX_TEV_KCSEL_K0 && tevKonstSelection <= GX_TEV_KCSEL_K3 &&
+        (tevKnownKonstColors & (1u << (tevKonstSelection - GX_TEV_KCSEL_K0)));
+    uint32_t konstRgb = 0;
+    if (haveKonst) {
+        const auto color = tevKonstColors[tevKonstSelection - GX_TEV_KCSEL_K0];
+        konstRgb = uint32_t(color.r) | (uint32_t(color.g) << 8) | (uint32_t(color.b) << 16);
+    }
+    const bool threshold = haveKonst && tevKonstSubtract && tevColorSubtractDouble;
+    if (textured) RefreshTexture(threshold ? konstRgb : kNoTextureThreshold);
     const bool batch = UseDrawBatch();
     if (!Start(batch ? outputCount * sizeof(DrawVertex) : 0)) return false;
     const int modes[] = {GU_POINTS, GU_LINES, GU_LINE_STRIP, GU_TRIANGLES,
@@ -841,10 +1057,15 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
     const float scaleT = textureScaleT ? float(textureScaleT) / texture.sampleStep : texture.height;
     const bool sampleDepth = !raster.earlyDepth &&
         (zTextureOperation == GX_ZT_REPLACE || zTextureOperation == GX_ZT_ADD);
+    const bool useKonst = textured && texture.pixels && haveKonst && tevKonstModulate &&
+        tevColorPassThrough;
+    const bool useThreshold = textured && texture.pixels && threshold;
 #if defined(MKW_PSP_QA_PERF)
     const bool probeVertexRgb = textured && texture.pixels && tevMode == GX_MODULATE &&
         raster.colorWrite && raster.depthTest && ProbeRaceVertexRgb();
 #endif
+    // A Z texture may still supply depth while TEV takes colour from a register.
+    const auto registerColor = tevRegisterCopy.Resolve(tevStages);
     const auto convert = [&](const Vertex& v) {
         const float s = v.s * scaleS + (manualTextureScale && biasS ? 0.5f : 0);
         const float t = v.t * scaleT + (manualTextureScale && biasT ? 0.5f : 0);
@@ -870,7 +1091,9 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
                 uint32_t(depth * 16777216.0f + 0.5f) : 0;
             depth = ((previous + sample + zTextureBias) & 0xffffff) / 16777216.0f;
         }
-        uint32_t rgba = v.rgba;
+        uint32_t rgba = registerColor.value_or(v.rgba);
+        if (useKonst) rgba = (rgba & 0xff000000u) | konstRgb;
+        if (useThreshold) rgba |= 0x00ffffffu;
 #if defined(MKW_PSP_QA_PERF)
         // Isolate vertex RGB from texture RGB while preserving source alpha,
         // depth, coverage, and the same texture combine mode.
@@ -923,9 +1146,8 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
     } else {
         for (size_t i = 0; i < vertices.size(); ++i) target[i] = convert(vertices[i]);
     }
-    if (textured && texture.pixels) {
+    if (textured && texture.pixels && !registerColor) {
         sceGuEnable(GU_TEXTURE_2D);
-        sceGuTexMode(GU_PSM_8888, 0, 0, GU_FALSE);
         sceGuTexImage(0, texture.stride, texture.rows, texture.stride, texture.pixels);
         sceGuTexWrap(texture.clampS ? GU_CLAMP : GU_REPEAT, texture.clampT ? GU_CLAMP : GU_REPEAT);
         const int filter = texture.linear ? GU_LINEAR : GU_NEAREST;
@@ -937,8 +1159,11 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
             function = GU_TFX_BLEND;
             sceGuTexEnvColor(0xffffffffu);
         }
-        sceGuTexFunc(function, GU_TCC_RGBA);
-        sceGuTexFlush();
+        // A single TEV stage may combine texture RGB with the raster alpha.
+        // GU_TCC_RGB keeps that alpha for MODULATE and REPLACE.
+        const bool rasterAlpha = tevStages == 1 && tevRasterAlpha && tevAlphaPassThrough &&
+            (function == GU_TFX_MODULATE || function == GU_TFX_REPLACE);
+        sceGuTexFunc(function, rasterAlpha ? GU_TCC_RGB : GU_TCC_RGBA);
     } else {
         sceGuDisable(GU_TEXTURE_2D);
     }
@@ -998,6 +1223,8 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
 #if defined(MKW_PSP_QA_PERF)
     const bool probeDepth = raster.depthTest && !depthOnly && raster.colorWrite &&
         raster.pixelFormat != GX_PF_Z24 && ProbeRaceDepthCompare();
+    const uint32_t* compositeColor = nullptr;
+    unsigned brightBefore = 0;
     if (probeDepth) {
         rasterStateApplied = false;
         // Let color through without altering depth for the subsequent draws.
@@ -1006,9 +1233,48 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
     }
     if (TraceRaceDraw()) {
         ++raceDrawStats.draws;
+        if (g_gxFrameCount == 590 && raceDrawStats.textureCopies >= 4 &&
+            raceDrawStats.textureCopies <= 10 && raceDrawStats.draws <= 16) {
+            char line[224];
+            std::snprintf(line, sizeof(line),
+                          "[psp race postfx] draw=%u after_copy=%u texture=%ux%u stages=%u "
+                          "blend=%u:%u:%u vertex=%08x coords=%u map=%x threshold=%u\n",
+                          raceDrawStats.draws, raceDrawStats.textureCopies,
+                          textured && texture.pixels ? texture.width : 0,
+                          textured && texture.pixels ? texture.height : 0, tevStages,
+                          unsigned(raster.blend), unsigned(raster.source),
+                          unsigned(raster.destination), target[0].rgba,
+                          unsigned(suppliedTexCoords), tevTexture, unsigned(useThreshold));
+            std::fputs(line, stderr);
+            for (unsigned i = 0; i < std::min<size_t>(tevStages, tevTraceStages.size()); ++i) {
+                const auto& stage = tevTraceStages[i];
+                const auto color = tevTraceConstants[i];
+                std::snprintf(line, sizeof(line),
+                              "[psp race postfx tev] stage=%u inputs=%04x op_bias_scale_out=%02x "
+                              "preset=%02x konst=%02x konst_reg=%02x%02x%02x%02x coord=%x map=%x\n",
+                              i, stage.inputs, stage.operation, stage.preset, stage.constant,
+                              color.r, color.g, color.b, color.a, stage.coord, stage.map);
+                std::fputs(line, stderr);
+            }
+        }
+        raceDrawStats.colorMasked += !raster.colorWrite;
+        raceDrawStats.depthFormat += raster.pixelFormat == GX_PF_Z24;
+        raceDrawStats.alphaRejected += depthOnly;
+        if (!depthOnly && raster.colorWrite && raster.pixelFormat != GX_PF_Z24) {
+            ++raceDrawStats.colorDraws;
+            raceDrawStats.texturedColorDraws += textured && texture.pixels;
+            raceDrawStats.visibleColorBounds += left < right && top < bottom;
+        }
         raceDrawStats.depthProbeDraws += probeDepth;
         raceDrawStats.neutralRgbDraws += probeVertexRgb;
         raceDrawStats.depthColors += raster.colorWrite && raster.depthWrite && !depthOnly;
+        if (!batch && raceDrawStats.textureCopies >= 3 && SampleRaceTarget() &&
+            !depthOnly && raster.colorWrite && right - left >= kWidth * 0.85f &&
+            bottom - top >= kHeight * 0.85f) {
+            const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
+            compositeColor = reinterpret_cast<const uint32_t*>(vram + kColor);
+            brightBefore = CountBrightSamples(compositeColor, kWidth, kHeight, kStride);
+        }
         const bool blackQuad = !textured && !depthOnly && raster.colorWrite &&
             (target[0].rgba & 0xffffffu) == 0 && left <= 1 && top <= 1 &&
             right >= kWidth - 1 && bottom >= kHeight - 1;
@@ -1045,6 +1311,24 @@ bool Draw(Primitive primitive, std::span<const Vertex> vertices, bool textured)
     }
 #endif
     if (!batch && !Finish()) return false;
+#if defined(MKW_PSP_QA_PERF)
+    if (compositeColor) {
+        char line[256];
+        std::snprintf(line, sizeof(line),
+                      "[psp race composite] frame=%d draw=%u after_copy=%u bright=%u->%u "
+                      "texture=%ux%u bright_texels=%u rgba=%08x blend=%u:%u:%u tev=%u stages=%u\n",
+                      g_gxFrameCount, raceDrawStats.draws, raceDrawStats.textureCopies,
+                      brightBefore, CountBrightSamples(compositeColor, kWidth, kHeight, kStride),
+                      textured && texture.pixels ? texture.width : 0,
+                      textured && texture.pixels ? texture.height : 0,
+                      textured && texture.pixels ? CountBrightSamples(texture.pixels, texture.width,
+                                                                     texture.height, texture.stride) : 0,
+                      target[0].rgba,
+                      unsigned(raster.blend), unsigned(raster.source), unsigned(raster.destination),
+                      unsigned(tevMode), tevStages);
+        std::fputs(line, stderr);
+    }
+#endif
 #if defined(MKW_PSP_BOOT_TRACE)
     if (displayCopies == 119 && (displayDraws <= 4 || displayDraws % 20 == 0 || fullScreenDraw == displayDraws)) {
         const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
@@ -1090,12 +1374,21 @@ bool CopyTexture(uint32_t guestAddress, unsigned left, unsigned top,
         ++raceDrawStats.textureCopies;
         if (SampleRaceTarget()) {
             const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
-            char line[160];
+            char line[384];
             std::snprintf(line, sizeof(line),
-                          "[psp race tex copy] frame=%d copy=%u color_samples=%u source=%u,%u %ux%u format=%x dst=%08x\n",
+                          "[psp race tex copy] frame=%d copy=%u color_samples=%u bright=%u source=%u,%u %ux%u "
+                          "format=%x dst=%08x draws=%u color_draws=%u textured_color=%u visible_color_bounds=%u "
+                          "color_masked=%u depth_format=%u alpha_rejected=%u bp41=%06x bp43=%06x\n",
                           g_gxFrameCount, raceDrawStats.textureCopies,
                           CountColorSamples(reinterpret_cast<const uint32_t*>(vram + kColor), source),
-                          left, top, sourceWidth, sourceHeight, format, guestAddress);
+                          CountBrightSamples(reinterpret_cast<const uint32_t*>(vram + kColor) +
+                                                 source.top * kStride + source.left,
+                                             source.right - source.left, source.bottom - source.top, kStride),
+                          left, top, sourceWidth, sourceHeight, format, guestAddress,
+                          raceDrawStats.draws, raceDrawStats.colorDraws,
+                          raceDrawStats.texturedColorDraws, raceDrawStats.visibleColorBounds,
+                          raceDrawStats.colorMasked, raceDrawStats.depthFormat,
+                          raceDrawStats.alphaRejected, bp[0x41], bp[0x43]);
             std::fputs(line, stderr);
         }
     }

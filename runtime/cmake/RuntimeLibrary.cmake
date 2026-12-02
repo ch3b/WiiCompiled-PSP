@@ -57,7 +57,7 @@ function(mkw_configure_object_target target)
         "${MKW_AURORA_DIR}/include")
     target_compile_definitions(${target} PRIVATE
         TARGET_PC)
-    set_target_properties(${target} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    set_target_properties(${target} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 endfunction()
 
 # scope is PRIVATE for a compiled target and INTERFACE for the imported archive.

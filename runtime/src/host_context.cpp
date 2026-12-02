@@ -14,17 +14,21 @@
 #include <memory>
 #include <new>
 #if defined(MKW_PSP_BOOT_SAMPLER)
+#include <array>
+#include <cstring>
+#include <pspthreadman.h>
 #include "guest_abi/psp_boot_trace_points.h"
 extern "C" int g_gxFrameCount;
-extern "C" void PspTraceFiberTrampoline(uint32_t entry, uint32_t arg) noexcept
-{
-    if (g_gxFrameCount == 0)
-        PspTraceBootEpilogue(PspBootTracePoint::HostFiberTrampoline, entry, arg);
+extern "C" {
+volatile uint32_t g_pspFiberSwitchPhase = 0;
 }
 #endif
 
 extern "C" void mkw_psp_co_switch(void** sourceSp, void* targetSp);
 extern "C" void* mkw_psp_co_init(void* stackTop, void (*entry)(void*), void* argument);
+#if defined(MKW_PSP_BOOT_SAMPLER)
+extern "C" void mkw_psp_co_probe_entry(void*);
+#endif
 extern "C" bool PspReleaseIdleCodeBank() noexcept __attribute__((weak));
 #elif defined(__APPLE__) && defined(__aarch64__)
 #include <sys/mman.h>
@@ -100,11 +104,49 @@ struct Context {
 
 // All guest fibers run cooperatively on the scheduler's PSP thread.
 Context* current = nullptr;
+
+#if defined(MKW_PSP_BOOT_SAMPLER)
+struct EntryProbe {
+    void* schedulerStack = nullptr;
+    uint32_t result = 0;
+    bool testKernelCall = false;
+};
+
+void ProbeFiberEntry(void* argument)
+{
+    auto& probe = *static_cast<EntryProbe*>(argument);
+    probe.result = 1;
+    if (probe.testKernelCall) {
+        probe.result = sceKernelGetSystemTimeLow();
+    }
+    void* probeStack = nullptr;
+    mkw_psp_co_switch(&probeStack, probe.schedulerStack);
+    std::abort();
+}
+#endif
 }
 
 bool InitializeScheduler(Handle* scheduler)
 {
     if (!scheduler || current) return false;
+#if defined(MKW_PSP_BOOT_SAMPLER)
+    // Check the plain Allegrex handoff on reserved stack space without
+    // callbacks, library calls or kernel APIs on the temporary stack.
+    alignas(16) std::byte probeStack[512];
+    void* originalStack = nullptr;
+    volatile uint32_t reached = 0;
+    auto* frame = static_cast<uint32_t*>(mkw_psp_co_init(
+        probeStack + sizeof(probeStack), mkw_psp_co_probe_entry, nullptr));
+    frame[0] = reinterpret_cast<uintptr_t>(&originalStack);
+    frame[1] = reinterpret_cast<uintptr_t>(&reached);
+    frame[10] = reinterpret_cast<uintptr_t>(&mkw_psp_co_probe_entry);
+    PspTraceBootEpilogue(PspBootTracePoint::HostFiberProbeStart,
+                        reinterpret_cast<uintptr_t>(frame), frame[10]);
+    mkw_psp_co_switch(&originalStack, frame);
+    PspTraceBootEpilogue(PspBootTracePoint::HostFiberProbeReturned,
+                        reinterpret_cast<uintptr_t>(originalStack), reached);
+    if (reached != 1) return false;
+#endif
     current = new (std::nothrow) Context();
     *scheduler = current;
     return current != nullptr;
@@ -151,10 +193,47 @@ void Switch(Handle target)
 #if defined(MKW_PSP_BOOT_SAMPLER)
     if (g_gxFrameCount == 0) {
         // Offsets in the Allegrex context frame saved by co_switch.S.
-        const auto* words = static_cast<const uint32_t*>(next->savedStack);
+        auto* words = static_cast<uint32_t*>(next->savedStack);
         PspTraceBootEpilogue(PspBootTracePoint::HostFiberSavedStack,
                             reinterpret_cast<uintptr_t>(words), words[10]);
         PspTraceBootEpilogue(PspBootTracePoint::HostFiberSavedRegisters, words[9], words[11]);
+        static bool testedHeapStack = false;
+        if (!testedHeapStack && next->stack) {
+            testedHeapStack = true;
+            // Use the exact stack of the first guest fiber. Restore its
+            // saved entry point and arguments before the real handoff.
+            std::array<uint32_t, 24> savedFrame;
+            std::memcpy(savedFrame.data(), words, sizeof(savedFrame));
+            void* originalStack = nullptr;
+            volatile uint32_t reached = 0;
+            words[0] = reinterpret_cast<uintptr_t>(&originalStack);
+            words[1] = reinterpret_cast<uintptr_t>(&reached);
+            words[10] = reinterpret_cast<uintptr_t>(&mkw_psp_co_probe_entry);
+            PspTraceBootEpilogue(PspBootTracePoint::HostFiberProbeStart,
+                                reinterpret_cast<uintptr_t>(words), words[10]);
+            mkw_psp_co_switch(&originalStack, words);
+            std::memcpy(words, savedFrame.data(), sizeof(savedFrame));
+            PspTraceBootEpilogue(PspBootTracePoint::HostFiberProbeReturned,
+                                reinterpret_cast<uintptr_t>(originalStack), reached);
+            if (reached != 1) std::abort();
+
+            // Keep the original trampoline return PC and substitute only the
+            // entry and argument, so this exercises the real C-call path.
+            for (const bool testKernelCall : {false, true}) {
+                EntryProbe probe{nullptr, 0, testKernelCall};
+                words[0] = reinterpret_cast<uintptr_t>(&ProbeFiberEntry);
+                words[1] = reinterpret_cast<uintptr_t>(&probe);
+                PspTraceBootEpilogue(testKernelCall ? PspBootTracePoint::HostFiberKernelProbeStart
+                                                   : PspBootTracePoint::HostFiberEntryProbeStart,
+                                    words[10], words[0]);
+                mkw_psp_co_switch(&probe.schedulerStack, words);
+                std::memcpy(words, savedFrame.data(), sizeof(savedFrame));
+                PspTraceBootEpilogue(testKernelCall ? PspBootTracePoint::HostFiberKernelProbeReturned
+                                                   : PspBootTracePoint::HostFiberEntryProbeReturned,
+                                    words[0], probe.result);
+                if (!testKernelCall && probe.result != 1) std::abort();
+            }
+        }
     }
 #endif
     current = next;

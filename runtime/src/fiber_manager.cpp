@@ -9,6 +9,7 @@
 #if defined(MKW_PSP_BOOT_SAMPLER)
 #include "guest_abi/psp_boot_trace_points.h"
 extern "C" int g_gxFrameCount;
+extern "C" volatile uint32_t g_pspFiberSwitchPhase;
 #endif
 
 extern "C" void OSExitThread_HLE_801aa0f0(CpuContext* ctx);
@@ -644,11 +645,13 @@ void GuestFiberManager::FiberProc(void* param)
 {
     uint32_t guestThreadAddr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(param));
 #if defined(MKW_PSP_BOOT_SAMPLER)
-    const auto traceEntry = [guestThreadAddr](PspBootTracePoint point, uint32_t value) {
+    const auto traceEntry = [](PspBootTracePoint point) {
+        // The sampler owns file I/O on its kernel-managed stack.
         if (g_gxFrameCount == 0)
-            PspTraceBootEpilogue(point, guestThreadAddr, value);
+            g_pspFiberSwitchPhase = 8 + static_cast<uint32_t>(point) -
+                static_cast<uint32_t>(PspBootTracePoint::GuestFiberEntry);
     };
-    traceEntry(PspBootTracePoint::GuestFiberEntry, 0);
+    traceEntry(PspBootTracePoint::GuestFiberEntry);
 #endif
 
     // Get our fiber info
@@ -672,7 +675,7 @@ void GuestFiberManager::FiberProc(void* param)
         std::abort();
     }
 #if defined(MKW_PSP_BOOT_SAMPLER)
-    traceEntry(PspBootTracePoint::GuestFiberLookup, entryPoint);
+    traceEntry(PspBootTracePoint::GuestFiberLookup);
 #endif
     
     // Get the CPU context
@@ -701,7 +704,7 @@ void GuestFiberManager::FiberProc(void* param)
     cpu->pc = entryPoint;
     cpu->srr0 = entryPoint;
 #if defined(MKW_PSP_BOOT_SAMPLER)
-    traceEntry(PspBootTracePoint::GuestFiberContext, cpu->gpr[1]);
+    traceEntry(PspBootTracePoint::GuestFiberContext);
 #endif
     
     // Create a CpuContextScope for this fiber
@@ -711,7 +714,7 @@ void GuestFiberManager::FiberProc(void* param)
     CpuContextScope scope(cpu);
     OS__RestoreInterrupts_801a65d4((cpu->srr1 & 0x8000u) != 0 ? 1 : 0);
 #if defined(MKW_PSP_BOOT_SAMPLER)
-    traceEntry(PspBootTracePoint::GuestFiberInterrupts, cpu->srr1);
+    traceEntry(PspBootTracePoint::GuestFiberInterrupts);
 #endif
     PurgePendingFibers();
     
@@ -751,7 +754,7 @@ void GuestFiberManager::FiberProc(void* param)
     const auto* info = TranslatedFunctionRegistry::FindByAddressPtr(entryPoint);
     if (info) {
 #if defined(MKW_PSP_BOOT_SAMPLER)
-        traceEntry(PspBootTracePoint::GuestFiberDispatch, entryPoint);
+        traceEntry(PspBootTracePoint::GuestFiberDispatch);
 #endif
         InvokeIndirectCpu(entryPoint, cpu);
     } else {

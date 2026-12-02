@@ -19,6 +19,9 @@ enum class PspBootTracePoint : uint32_t {
     HostFiberSavedStack, HostFiberSavedRegisters, HostFiberTrampoline, HostFiberResume,
     GuestFiberEntry, GuestFiberLookup, GuestFiberContext, GuestFiberInterrupts,
     GuestFiberDispatch,
+    HostFiberProbeStart, HostFiberProbeReturned,
+    HostFiberEntryProbeStart, HostFiberEntryProbeReturned,
+    HostFiberKernelProbeStart, HostFiberKernelProbeReturned,
     Count
 };
 

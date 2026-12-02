@@ -179,9 +179,11 @@ extern "C" void GX__CopyTex_8016fd74(uint32_t da, uint32_t c) {
 #endif
         throw std::runtime_error("Unsupported PSP GX texture copy or invalid destination");
     }
-    GxNotifyDisplayListMemoryWrite(da,
-        GXGetTexBufferSize(copy.dstWidth, copy.dstHeight, copy.dstFormat, GX_FALSE, 0));
-    GXInvalidateTexAll();
+    const auto size = GXGetTexBufferSize(copy.dstWidth, copy.dstHeight,
+                                         copy.dstFormat, GX_FALSE, 0);
+    GxNotifyDisplayListMemoryWrite(da, size);
+    PspGx::MarkCopiedTexture(Memory::GetPointer(da, size), size);
+    InvalidateEfbCopyDestinationsForRange(da, size);
     if (c && !PspGx::ClearAfterTextureCopy(copy.srcLeft, copy.srcTop,
                                           copy.srcWidth, copy.srcHeight))
         throw std::runtime_error("PSP GX render target could not be cleared");

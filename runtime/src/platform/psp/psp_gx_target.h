@@ -28,8 +28,11 @@ struct TextureView {
 };
 void BindTexture(TextureView texture);
 void FlushDrawBatch();
-void RefreshTexture();
+constexpr uint32_t kNoTextureThreshold = 0xffffffffu;
+void RefreshTexture(uint32_t rgbThreshold = kNoTextureThreshold);
+void MarkCopiedTexture(const uint8_t* source, uint32_t size);
 void ClearDecodedTextureCache();
+bool TrimDecodedTextureCache();
 void InvalidateTextureRange(const uint8_t* start, uint32_t size);
 void SelectTexture(unsigned map);
 void SetChannelColor(unsigned address, unsigned channel, uint32_t value);

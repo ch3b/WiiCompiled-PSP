@@ -1,0 +1,80 @@
+#!/bin/bash
+set -euo pipefail
+if [[ $# != 5 ]]; then
+  printf 'Usage: %s beginner_course.szs mdf_kart-lg.szs Common.szs menu-pack-directory output-directory\n' "$0" >&2
+  printf 'Optional: PSP_KART_ROSTER=/path/to/roster.txt for extra driver/vehicle archives with Kinoko.\n' >&2
+  exit 2
+fi
+source_dir=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$source_dir/../../.." && pwd)
+export PSPDEV="${PSPDEV:-$root/build-psp/pspdev}"
+export PATH="$PSPDEV/bin:$PATH"
+mkdir -p "$5"
+dest=$(cd "$5" && pwd)
+for pack in cup driver kart licence mii start; do
+  cp "$4/$pack.ui" "$dest/$pack.ui"
+done
+
+platform="$root/runtime/src/platform/psp"
+"${CXX:-c++}" -std=c++20 -O2 -I"$platform" -I"$root/runtime/include" -I"$root/aurora-main/include" \
+  "$source_dir/decode-texture.cpp" "$platform/psp_gx_texture.cpp" -o "$dest/decode-texture"
+cxx=(psp-g++ -std=c++20 -O2 -Wall -Wextra -DMKW_PSP_NATIVE_BOOT=1 -DMKW_PSP_NATIVE_DRIVE=1
+     -I"$platform" -I"$(psp-config --pspsdk-path)/include")
+if [[ ${PSP_RACE_BENCH:-0} == 1 ]]; then
+  cxx+=(-DMKW_PSP_RACE_BENCH=1)
+fi
+physics="$source_dir/driving.cpp"
+extra_libs=
+extra_sources=()
+art_options=()
+manifest=(EBOOT.PBP course.psp {cup,driver,kart,licence,mii,start}.ui)
+if [[ -n ${KINOKO_SOURCE:-} ]]; then
+  : "${KINOKO_PSP_LIB:?Set KINOKO_PSP_LIB to the PSP physics library}"
+  cxx+=(-std=c++23 -fshort-wchar -DREVOLUTION -DMKW_PSP_KINOKO=1
+        -isystem "$KINOKO_SOURCE/include" -isystem "$KINOKO_SOURCE/source")
+  physics="$source_dir/kinoko-drive.cpp"
+  extra_sources+=("$source_dir/grand-prix-items.cpp")
+  extra_libs="$KINOKO_PSP_LIB"
+  art_options+=(--stock-pose)
+  hud_options=()
+  if [[ -n ${PSP_KART_ROSTER:-} ]]; then
+    art_options+=(--kart-roster "$PSP_KART_ROSTER")
+    hud_options+=(--kart-roster "$PSP_KART_ROSTER")
+  fi
+  if [[ -n ${PSP_MARIO_KART_ARCHIVE:-} ]]; then
+    art_options+=(--kart-variant 0 1 "$PSP_MARIO_KART_ARCHIVE")
+  fi
+  if [[ -n ${PSP_KART_ROSTER:-} || -n ${PSP_MARIO_KART_ARCHIVE:-} ]]; then
+    hud_options+=(--mario-icon)
+  fi
+  if [[ ${PSP_FULL_ROAD:-1} == 1 ]]; then art_options+=(--full-road); fi
+  mkdir -p "$dest/Race/Course"
+  cp "$KINOKO_SOURCE/LICENSE" "$dest/KINOKO-LICENSE"
+  "${PYTHON:-python3}" "$source_dir/pack-physics-archives.py" "$3" "$1" "$dest/Race"
+  race_ui_dir=${RACE_UI_DIR:-$(dirname "$1")/../../Scene/UI}
+  "${PYTHON:-python3}" "$source_dir/pack-race-hud.py" "$race_ui_dir/Race_E.szs" "$race_ui_dir/Race.szs" "$race_ui_dir/Font.szs" "$1" "$dest/race.ui" "${hud_options[@]}"
+  "${PYTHON:-python3}" "$source_dir/pack-race-pause.py" "$race_ui_dir/Race.szs" "$race_ui_dir/Race_E.szs" "$race_ui_dir/Font.szs" "$dest/pause.ui"
+  # The driving build targets Luigi Circuit. Reuse the validated closed route
+  # for the native rival in both the launcher and the benchmark package.
+  "${PYTHON:-python3}" "$source_dir/pack-bench-route.py" "$1" "$dest/rival.route" 0 4 3 1
+  manifest+=(KINOKO-LICENSE Race/Common.szs Race/Course/beginner_course.szs race.ui pause.ui rival.route)
+else
+  if [[ -n ${PSP_KART_ROSTER:-} ]]; then
+    printf 'PSP_KART_ROSTER requires KINOKO_SOURCE and KINOKO_PSP_LIB.\n' >&2
+    exit 2
+  fi
+  "${PYTHON:-python3}" "$source_dir/pack-collision.py" "$1" "$dest/collision.psp" "$3"
+  manifest+=(collision.psp)
+fi
+"${PYTHON:-python3}" "$source_dir/pack-course.py" "$1" "$dest/decode-texture" "$dest/course.psp" --kart "$2" "${art_options[@]}"
+objects=()
+for unit in "$source_dir/"{drive-main,preview}.cpp "$physics" "${extra_sources[@]}" "$source_dir/../native-menu/native-boot.cpp" \
+            "$platform/"{psp_native_cup_state,psp_native_cup_page}.cpp; do
+  name=$(basename "${unit%.cpp}").o
+  "${cxx[@]}" -c "$unit" -o "$dest/$name"
+  objects+=("$name")
+done
+make -C "$dest" -f "$root/projects/psp/Makefile" TARGET=luigi-drive "OBJS=${objects[*]}" \
+  "PSP_EBOOT_TITLE=${PSP_EBOOT_TITLE:-WiiCompiled PSP - Luigi Driving}" \
+  "LIBS=$extra_libs -lpspgum -lpspgu -lpspvfpu -lpspdisplay -lpspge -lpspctrl -lpsppower -lstdc++ -lm"
+(cd "$dest" && shasum -a 256 "${manifest[@]}" > package.sha256)

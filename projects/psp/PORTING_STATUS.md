@@ -1258,3 +1258,816 @@ and a later store; both bank tests pass. Also rebuilt the matched
 hardware diagnostic banks with the same fix under
 `build-psp/psp-fiber-reloc-fix/UPDATE`. That triplet is staged
 locally while the current physical fiber-handoff log is pending.
+
+Queued the raster-alpha renderer with the corrected bank records
+under `build-psp/race-raster-alpha-reloc-fixed`. It uses the prior
+alpha EBOOT and map, with the rebuilt banks prelinked to that map.
+This retry waits for the corrected control to finish so both
+render paths can be measured without concurrent emulators.
+
+Staged a full-menu regression replay with the corrected bank
+packer, using the same native picture and quad setup EBOOT and
+resident map as `menu-quad-format-save`. This run will preserve
+normal menu rendering and compare the existing presentation
+windows. It is queued behind the alpha comparison in
+`build-psp/menu-quad-reloc-fixed`.
+
+Archived the fresh physical fiber log. It prints a valid PSP stack
+address and the expected trampoline PC, then stops before the
+trampoline checkpoint. The saved FCSR is 0x01801e04, compared
+with 0x01800e00 in PPSSPP. The new hardware candidate clears
+latched exception cause bits on fiber initialization and restore,
+preserving mode, enables and sticky flags. This is a hypothesis
+test, not proof of the physical fault. The relink also uses the
+corrected bank packer output.
+
+The corrected race control reached scanout 616. The screenshot
+`build-psp/race-reloc-fix/post-fade.png` shows broken intro text
+over a black course, so the bank fix does not solve rendering.
+
+The corrected control completed through scanout 631, with the
+same dark scene after the fade (35 sampled color pixels at GX
+frame 630). The FCSR candidate then passed PPSSPP guest fiber
+dispatch and first framebuffer presentation. Installed and
+verified the matching three files on the physical card, with
+the previous package and log backed up. EBOOT SHA-256
+`1819d909b4a0554df5345f5f341421e8b29f8bf9427c943f65769b63988ec323`.
+The alpha replay resumed afterward. Physical verification is
+pending.
+
+Built a menu vertex candidate that projects an entirely in-frustum
+quad's shared vertices once while retaining the two original
+triangles and the clipping fallback. The host GX clipping test
+passed with TARGET_PC. Its package uses the corrected banks and
+is queued behind the matching full-menu baseline.
+
+Raster-alpha frame 591 sampled zero RGB in the full scene copy.
+Of 2,087 preceding draws, five enabled color writes and none of
+those used a texture. A diagnostic build now counts mask, Z24
+format and alpha rejection separately. Also staged a candidate
+for a concrete state bug: direct GX setters update the native
+raster flags while the BP shadow used for masked display-list
+writes can retain old bits. The candidate synchronizes the
+0x41 blend, dither, RGB and alpha bits with the setters and
+preserves the raw merged word after a BP command. This needs
+race and menu verification.
+
+After repacking the banks, raster-alpha reached scanout 616.
+Its screenshot is byte-identical to the corrected control's
+screenshot. At GX 615 the EFB still samples 35 colored pixels,
+and the full scene copy is black after 1,968 draws, with only
+five color-capable draws and zero textured color draws. This
+rules out the tested single-stage alpha change as a solution.
+The color-mask diagnostic and BP shadow candidate are built
+and queued consecutively after the full-menu timing comparison.
+
+The raster-alpha replay completed through scanout 631 with no
+course setup regression. At GX frame 630 the 35 color and 266
+depth samples still match the corrected control. The full-menu
+regression replay started after it.
+
+The corrected-bank full-menu baseline reached shown 150, with
+2.498 FPS at shown 90–120 versus 2.494 before the relocation
+fix. This window crossed PPSSPP's hourly timestamp wrap. The
+timing reporter now handles 59→00 rollover, verified using both
+a one-second fixture and the live log.
+
+The corrected-bank full-menu baseline completed through presentation
+195. The later 150–195 window is 1.312 FPS versus 1.313 before the
+bank fix. Both timing windows therefore reproduced baseline
+performance. The isolated quad projection candidate is now running.
+
+The physical FCSR candidate cleared the saved cause bits as intended
+(0x01800e04), but still stopped after logging the saved stack and
+return PC, before the trampoline checkpoint. This rules out stale
+cause bits alone. Keep the archived
+`build-psp/psp-fiber-fcsr/physical-latest.log` and distinguish
+raw stack switching from failure in the first C logger on the
+new stack. The menu quad candidate measured 2.494 FPS at shown
+90–120 versus 2.498 control; the vertex object also enabled
+GXEnd timing absent in the earlier control, so the tiny difference
+is not a clean projection-only measurement.
+
+Built a diagnostic that switches to a small reserved stack and
+back before initializing the guest scheduler, using the same
+Allegrex save/restore routine and an assembly-only entry. The
+probe records its result after returning to the original stack,
+so a first C logger on the alternate stack cannot mask the result.
+It is queued for PPSSPP boot smoke before hardware installation.
+The quad projection candidate finished at 1.313 FPS in the later
+window against 1.312 control, with no demonstrated menu gain.
+
+The assembly round-trip reached its sentinel and first frame in
+PPSSPP. Installed the exact probe triplet on the Memory Stick,
+with the previous build and hardware log backed up. EBOOT
+SHA-256 `af1aa8ef91d116a9159a3b99734c7f7c4d69d45fc75d1bb78301a77ad0770360`.
+The physical assembly result is pending.
+
+Race color-mask control reached scanout 592. At the full-scene
+copy of GX frame 591, 2,082 of 2,087 draws were explicitly RGB
+masked. None were forced depth-only by the pixel format or
+constant alpha rejection. BP41 was 0x0034a1. The BP shadow
+candidate is replaying next with the same counters.
+
+The BP41 shadow fix restored color writes on all 2,087 draws
+at GX frame 591, including 1,043 textured color draws. The
+scene copy recorded 104 nonzero color samples. Course visibility
+after the fade and driving remain unverified.
+
+The hardware trace build adds seven assembly checkpoints at the
+fiber switch and samples them from a separate PSP thread. The
+last hardware log ends after saving the target SP, return PC,
+GP and FCSR, before the trampoline log. An abrupt shutdown may
+occur before the sampler records a checkpoint. The matched
+trace build is staged in `build-psp/psp-fiber-stages/UPDATE`.
+
+The fiber-stage triplet passed the PPSSPP smoke test: sampler
+observed stage 7 and frames=1. All three staged hashes match.
+The Memory Stick was absent, so hardware deployment is pending.
+
+The PE shadow replay completed scanout 616. The screenshot at
+615 still shows a black track and garbled intro text. In GX 615,
+the full-scene copy had 146 nonzero color samples, but the final
+EFB had 35, unchanged from the old control. The next QA replay
+logs each clear rectangle and color coverage before and after it
+to distinguish a clear from a subsequent draw or composite.
+
+The copy-clear control is running under `build-psp/race-clear-trace`.
+A matched follow-up `race-clear-mask` is built and queued after it.
+The candidate keeps the SDK's forced depth clear and preserves the
+RGB/alpha write enables, with the GU stencil clear value sourced from
+the requested alpha. The control still uses unconditional RGB/depth
+clear. Compare full-frame color samples at each corresponding clear,
+then compare course scanout and the menu route before adopting it.
+
+The matched fast-menu control confirmed the destructive clear. In GX
+frame 591, the full-scene copy had 104 nonzero RGB samples while BP41
+was 0x0034a5 (RGB writes disabled). The unconditional clear reduced
+coverage from 104 to 0. The mask candidate should retain those samples
+at this exact checkpoint. The candidate also captures scanout 616.
+
+The copy-mask candidate passed the exact failure checkpoint. At GX
+591, scene copy 3 held 1,674 nonzero RGB samples. The following
+depth-only clear retained all 1,674. The control discarded all 104
+of its samples. Six subsequent depth-only clears in that frame
+also retained RGB. The post-fade image remains the visual gate.
+
+Luigi Circuit rendered in PPSSPP at scanout 595 after the clear-mask
+fix. The screenshot `build-psp/race-clear-mask/intro-fade.png` shows
+the road, scenery and course geometry during the fade, with texture
+and text artifacts still visible. Scanout had 1,716 nonzero samples,
+up from 735 in the control. The longer replay is running through
+scanout 781 and will capture earlier checkpoints. Driving controls,
+AI, full-rate menu performance and physical PSP remain unverified.
+
+Built a PSP texture-cache candidate that invalidates only the guest
+destination range after EFB texture copies. Unrelated decoded atlases
+can survive, with the same 256 KiB memory cap and explicit GX global
+invalidation still supported. The supported encode formats all have
+matching tile extents in GXGetTexBufferSize. Replay is queued after
+the longer clear-mask run. Compare decode counts, cache misses, GPU
+wait, EFB coverage and the screenshot at scanout 616.
+
+The longer clear-mask replay reached scanout 616. The screenshot
+shows a nearly white course pass with garbled text, despite
+preserving scene color during the earlier fade. At GX 615 the full
+scene copy had 1,496 nonzero samples and the final EFB had 1,824.
+Capture the later camera/grid checkpoints before concluding that
+the white fill persists. If it does, trace the full-screen draws
+after texture copy 10 with blend mode, bound texture, and RGB
+coverage before and after the draw.
+
+A separate RGBA8 EFB encoder candidate reuses sample row/column
+coordinates across each tile and writes each output byte once.
+Host differential checks passed 520 byte-exact comparisons for
+RGBA8 and Z24X8, including the course scene resolution, both host
+pixel orders, odd tile boundaries, and padded source rows. A PSP
+incremental link is underway under `build-psp/race-copy-encoder`.
+
+Scanout 631 reproduced the near-white image. GX 630 clear logs
+show the post-copy clears are black and preserve color when RGB
+writes are disabled. The white fill therefore remains unexplained.
+Built a matched QA renderer under `build-psp/race-composite-trace`
+that counts exact white pixels before and after large post-copy
+draws and logs their texture size, blend factors and TEV stages.
+The live race will continue to later camera checkpoints first.
+
+Scanout 661 still showed the near-white intro. Ended that replay
+after the capture and prioritized the composite trace over the
+queued texture-cache comparison. The composite build is running
+to scanout 616.
+
+Reanalyzed the current three-frame bank trace (37,423 entries).
+A 12-slot LRU model estimated 4,084 misses and 874.55 MiB read.
+Keeping 18 selected routines resident (6,124 bytes of measured
+body text) reduced that model to 1,948 misses and 394.09 MiB.
+The candidate linked with all 18 bodies present and the same
+bank cache limits. Artifacts: `build-psp/race-bank-residency-current`.
+These are modeled results. In-game misses, timing and the largest
+free block still need an A/B replay after the visual diagnosis.
+
+The composite replay reached 616 and identified a large 152×114
+texture draw after copy 10. It uses screen blending (inverse
+destination color, plus destination). The exact-white probe read
+zero before and after, which is insufficient for the washout:
+screen sampling found many RGB 251–254 pixels. The follow-up
+counts RGB >=240 and also samples the bound texture, to distinguish
+an already-bright source texture from the blend operation.
+Artifacts and replay: `build-psp/race-brightness-trace`.
+
+The brightness replay exited at GX 600 before the post-fade
+checkpoint. Bank 105 requested 229,172 bytes, 308 bytes more than
+the largest free block of 228,864, with 2,132,276 bytes pinned
+by 11 active banks. At frames 591–594 the suspected full-screen
+pass changed no near-white samples, and its source had none.
+That leaves the later washout unproven. The 18-routine residency
+candidate is now replaying to GX 615/scanout 616, holding the
+same cache limit so its effect on peak pressure can be measured.
+
+The resident-code variant passed scanout 601, beyond the earlier
+bank allocation failure. Later race and timings are pending.
+The separate brightness diagnostic now has a bank layout that
+splits only bank 105 into 109,836 and 119,336 bytes. Verified
+29,312 translated section assignments against the control.
+The matched package is built under `build-psp/race-bank105-split`.
+
+The 18-routine variant completed scanout 616. In the 15
+presentations ending at shown 90, bank loads fell from 6,532
+to 4,345 versus the clear-mask control, and bank time fell
+from 27.75 to 18.19 s. Wall time for shown 75–90 fell from
+96.44 to 77.09 s. The matching render trace still reports
+2,039 nonzero scanout samples and a peak of 255. The gain
+is for the race intro, with menu frame rate and physical PSP
+still unverified. The split-bank brightness trace is now live.
+
+Added an opt-in `text-glyphs` probe for the three callees of
+the measured menu text handler at 0x805CEE08 (11.65 s inclusive
+in the previous menu run). Generation matches all three call
+sites and the PSP shard compiled. An isolated menu link/replay
+will identify which part of glyph drawing to port or optimize.
+
+Installed the verified seven-stage hardware triplet after the
+Memory Stick reappeared. EBOOT SHA-256
+`5b73b8a61acac72839668dbe764b1df8e1203875ce89ecfc0aa554e11fcfcb06`.
+All three hashes were verified after copying and synced. The
+previous files are backed up, with the backup path recorded in
+`build-psp/psp-fiber-stages/card-backup.txt`. Await physical boot.
+
+The split-bank trace located the washout. At GX 591, the
+152×114 texture used by the final screen blend already contained
+266 bright samples. The draw raised bright EFB coverage from 42
+to 1,824. At GX 590 the same pass did this even though the
+full-scene copy was black. The incorrect pixels originate in
+one of the preceding post-processing passes. A follow-up logs
+the TEV inputs, operation and constants for those draws only,
+at GX 590.
+
+At scanout 616, the split-bank brightness trace confirmed the
+screen blend raises bright samples 44→1,824 from an already
+bright 152×114 texture. The GX 590 post-processing trace
+identified missing TEV color operations: draw 7 uses subtract
+and scale 2, several earlier passes use weighted 8-stage
+sampling, and the fullscreen draw 14 uses texture × K0
+(RGB 0x8a8060). The current GU approximation used white
+vertex RGB and dropped this last tint. A matched candidate
+implements this single-stage texture × constant formula and
+is building under `build-psp/race-konst-rgb`. It does not yet
+implement the multi-stage or threshold formulas.
+
+The separate menu glyph probe linked after giving its timer
+a unique symbol. Its full-rate replay remains pending.
+
+Built a second candidate for the traced clamped single-stage
+threshold, RGB = clamp(2 × (texture − K0)). The PSP applies it
+during decode, uses the same cache memory cap, and keys the
+decoded variant by the threshold. The source alpha is unchanged.
+The threshold precedes the GU texture filter, an approximation
+when the draw uses linear filtering. Its replay is queued after
+the tint-only run. Both use the single-bank split layout.
+
+The tint replay verified that the final screen blend now uses
+RGB 0x8a8060. At GX 594 near-white coverage after that draw fell
+from 1,824 in the control to 53 (41 before the draw). The bound
+source still has 266 near-white samples, so the earlier bloom
+problem persists. The post-fade visual check and threshold
+comparison are pending.
+
+The tint-only post-fade capture passed at scanout 616. The road,
+scenery and statue are visible again, with a pale color cast and
+garbled text. Artifact: `build-psp/race-konst-rgb/frame-616.png`.
+At GX 615 the final composite had 50 rather than 1,824 near-white
+samples. The threshold-only addition is replaying next. A separate
+package combining it with the measured 18-routine residency change
+is staged under `build-psp/race-threshold-resident` for later race
+checkpoints. Treat that combined build as unverified.
+
+The threshold candidate reached scanout 616. Final source
+brightness stayed at 266 samples and the composite count was
+51 versus 50 for tint-only. No brightness improvement was
+demonstrated. The next diagnostic checks whether the threshold
+matched, the texcoord/map selection in the first scratch draw,
+and bright coverage at each copy. It is queued behind the
+full-rate menu glyph profile, which is now running.
+
+The full-rate glyph probe identifies 0x805CF598 as the active
+glyph draw path. From guest frame 150 to 263 it consumed 7.003 s
+over 20,864 calls, compared with 1.123 s for text setup. No
+0x805CF680 samples appeared in that window. Built an opt-in
+shard transform that combines its seven individual FIFO words
+and existing tail into one 32-byte write. The same generated
+reads, register updates and byte order remain. The PSP package
+is linking under `build-psp/menu-glyph-fifo`; compare the same
+text counters and presentation windows before adopting it.
+
+The first post-processing input replay exited at NAND setup.
+Its staged bootstrap resource crossed 33 filesystem links,
+one beyond the previous working package. Updated QA staging
+to link directly to resolved asset paths and repaired the
+local package without touching the isolated NAND data. A
+40-stage fixture now keeps direct links. The repaired race
+replay is queued after the live full-rate glyph FIFO A/B.
+
+The glyph FIFO A/B completed presentation 195. Matching
+20,864 glyph calls took 7.003→6.990 s. Real wall FPS was
+2.443→2.471 at shown 90–120 and 1.302→1.303 at 150–195.
+This shows no meaningful speedup. Keep it experimental.
+The next menu probe times Picture::DrawSelf's material
+and draw callees. The repaired race input trace is live
+with the same code triplet and direct bootstrap links.
+
+The picture profile reached presentation 195. By guest frame
+296, Material::SetupGX (0x80081210) accounted for 23.79 s of
+31.35 s in Picture::DrawSelf. Quad submission was 4.53 s.
+An opt-in specialization preserves the runtime call options
+and sends eight common TEV setter types through the existing
+PSP-native wrappers directly. This bypasses guest dispatch
+for those setters while preserving arguments and C-side checks.
+The changed shard is compiling under `menu-material-direct`.
+
+The bloom texture bind trace confirmed a 304×228 RGBA8
+scene capture could not allocate its 512 KiB padded decode
+buffer. The draw fell through with no texture. Added a
+bounded same-frame list of copied texture ranges and limited
+their decoded size to the existing 256 KiB budget. The failing
+capture now requests 128 KiB at half resolution; regular
+textures retain their existing sampling rules. The candidate
+is linking under `race-transient-texture`, queued after the
+live matched menu material comparison.
+
+The eight-setter native menu candidate completed presentation
+195. Matching material calls 4,096–19,456 took 18.82→11.03 s
+(41% less). Presented FPS went 2.414→2.607 at shown 90–120
+and 1.295→1.501 at 150–195. Full visual and hardware parity
+are still pending. Extended the opt-in candidate to the other
+17 matching PSP GX wrappers for the next comparison.
+
+The transient texture candidate fixed the missing allocation
+in PPSSPP. GX 590 draw 6 bound the 304×228 capture at 152×114.
+The following copy had zero near-white samples (70 in control);
+the final composite texture had zero (266 in control). The live
+replay will take later course captures without restarting.
+
+Also corrected the PSP GXLoadTexObjPreLoaded call signature
+to accept the guest region argument and use the third argument
+as the texture map, matching the shared runtime implementation.
+It builds under `race-preloaded-texture`. Current gameplay has
+not been verified with this change. A separate combined package
+adds the measured resident-code selection for later testing.
+
+The fresh seven-stage hardware log confirms the assembly
+round-trip on the scheduler's reserved stack and then stops
+before the first guest-fiber trampoline log. Its last sampled
+stage 5 precedes the real handoff and is left over from the
+reserved-stack probe, so it cannot localize the crash further.
+Archived at `psp-fiber-stages/physical-latest.log`.
+
+Installed a matched follow-up that probes the exact heap-backed
+guest stack before entering the guest trampoline. The first
+emulator attempt restored only three words after the round-trip;
+the probe saved registers into the overlapping frame. Restoring
+all 96 bytes resolved the test regression. The final build passed
+both probes and frame 1 in PPSSPP. All three card files were
+verified and synced, with the old build and log backed up.
+EBOOT SHA-256 `cb7395e86821f7332a40e7ced4b77af8e7d96e0c2eff73e33ec3d72d5d4cc64a`.
+
+The race transient-capture fix reached scanout 616. The road is
+clearly visible, but lighting and text are still incorrect.
+The same replay remains live to reach the later race checkpoints.
+
+The transient-capture replay reached scanout 661 with a changed
+course camera angle and the track still visible. Colors remain
+too pale and the intro labels remain garbled. The same process
+continues toward scanout 721 and 781. The latest physical build
+is on the mounted card and has no new boot log yet.
+
+The long race replay is still advancing after the bounded
+instruction trace stopped at frame 663. Continued scanout
+and bank counters are the liveness checks. Added a PSP
+fixed-vertex conversion candidate that replaces per-component
+division by the exact reciprocal for the 5-bit GX fraction.
+Host comparison passed all 4,194,304 signed/unsigned 16-bit
+cases. Its incremental PSP build is under
+`build-psp/psp-gx-fixed-vertex`; runtime timing is pending.
+
+The fixed-vertex PSP candidate linked and staged. The live
+course reached scanout 691. Confirmed that PPSSPP v1.20.4
+answers a version query on its existing local debugger port.
+Its documented button and analog events can drive the regular
+PSP controller path when the grid is visible. An empty input
+request did not answer within four seconds, so allow longer
+than a course frame before treating input as unavailable.
+
+The long race run ended around GX 693. The macOS crash
+report faults inside PPSSPP's Vulkan allocation path
+(`VmaBlockVector::AllocatePage` → `vmaCreateImage`), with
+no guest panic or PSP power-down in the log. Saved it as
+`race-transient-texture/host-vulkan-crash.ips`. The queued
+long test uses the combined resident/texture/vertex PSP build
+and OpenGL for this PPSSPP run only, after the matched Vulkan
+menu comparison completes. There is no new physical boot log.
+
+The 25-wrapper material specialization completed presentation 195.
+Versus control, matching material calls 4,096–19,456 took
+18.82→4.01 s (79% less). Wall FPS improved from 3.685→4.124
+at shown 30–45, 2.414→2.854 at 90–120, and 1.295→1.758
+at 150–195. All tests used the same Vulkan mode and menu route;
+manual selection and hardware timing are pending.
+
+The installed PPSSPP binary treated the OpenGL launch flag as
+a path and stayed on Vulkan. Restarted with only its backend
+setting temporarily overridden and verified Apple M5 OpenGL
+in the log. The runner restores the previous Vulkan value at
+exit. The combined race replay is live.
+
+Reused the native GX call specialization for the measured
+glyph path (0x805CF598), targeting texture bind and GXBegin.
+Verified the refactor reproduces the exact material candidate
+source. The glyph shard is compiling for a subsequent matched
+comparison; no glyph timing gain is claimed.
+
+The OpenGL race exited at GX 596 with a guest bank allocation
+error. Bank 11 requested 229,124 bytes, but the largest free
+block was 66,048 and ten active banks pinned 1,860,152 bytes.
+The runner restored the Vulkan preference. Added a fallback
+that flushes outstanding draws, releases decoded texture
+storage while retaining guest bindings, and retries the bank
+allocation once. The candidate is building for an OpenGL
+retry. The glyph direct package also linked, ready for a later
+full-rate Vulkan menu comparison.
+
+The texture reclamation replay reclaimed the cache at the
+former failure, passed scanout 596, and reached 601 in OpenGL.
+It remains live toward later checkpoints. Also built a fallback
+layout capped at 144 KiB of instructions (253 banks). An offline
+comparison on the 27,825 entries that map to exact symbols
+estimated 409→331 MiB of instruction loads at 12 LRU slots,
+with misses increasing 2,250→2,564. Modeling excludes pinned
+leases, relocation bytes and unmatched entries. Keep that
+layout as a separate candidate for runtime memory/timing tests.
+
+The OpenGL reclamation replay reached and captured scanout 616.
+The course contrast is stronger than the prior Vulkan capture,
+with visible road, grass and scenery. Text and some geometry
+are still visibly wrong. The starting grid is still unverified.
+
+The first menu layout-prep link used older benchmark texture
+objects, without the new trim entry point. Made the bank
+fallback conditional on that PSP service being linked, while
+keeping the fallback enabled in matched current PSP builds.
+The menu benchmark now links and is staged. It will break down
+the 14.58 s layout-preparation scope from the prior profile.
+
+The OpenGL replay passed 661 with the same installed memory
+reclamation candidate and no new reclaim since GX 595. Added
+a separate PSP GE command candidate that initializes the
+constant 8888 texture mode once and removes the explicit
+flush after sceGuTexImage. Disassembled the installed PSPSDK
+to verify sceGuTexImage itself flushes. The new package links;
+visual parity and timing are pending.
+
+The regular PSP shard build now accepts `MKW_PSP_NATIVE_MENU_GX=1`
+for the previously replayed picture and material transforms. Both
+target shards compiled with the installed PSP toolchain. The option
+is off by default pending a combined runtime comparison.
+
+The OpenGL replay reached scanout 705, beyond the earlier
+Vulkan host image-allocation crash near 693. The replay is
+still running. Verify the grid and driving input separately.
+
+Scanout 721 capture shows the moving Luigi statue flyover.
+The course renders in PPSSPP with visible texture and text
+defects. An extended monitor is running to retain the same
+process beyond the original scanout 781 cutoff for grid testing.
+
+The OpenGL replay ended in a host CoreAudio thread SIGSEGV
+after guest matrix frame 728. Archived the log and macOS
+report under `race-bank-trim-textures/`. Restarted the same
+OpenGL game package with SDL dummy host audio to isolate the
+failure. Confirmed the emulator controller endpoint responds;
+in-game acceleration and steering still need verification.
+
+The dummy-audio replay has started and is presenting menu
+frames. The sampled SDL audio thread sleeps in the dummy
+driver path instead of rendering through CoreAudio. Added
+`--phases` to `report-menu-fps.py` to compare existing timing
+windows. Luigi flyover presentations 105–165 averaged
+0.195 FPS on the prior OpenGL run. The largest measured
+costs per presentation were scene draw 2054 ms, GX list
+1220 ms within draw, and code-bank loading 1193 ms.
+Phase timers overlap and should be compared individually.
+
+The dummy-audio replay reached the race again. Prepared a
+separate GX display-list candidate that enumerates active
+vertex attributes once per primitive and decodes them in
+the original order, avoiding a full descriptor scan for
+every vertex. The changed object compiled with the PSP
+toolchain. Timing and frame comparison are pending.
+
+The active-attribute candidate linked and staged at
+`build-psp/psp-gx-active-attributes/package`. The first link
+exposed a trace-only configuration error in the boot logger.
+It now reads the fiber stage only in builds with the sampler
+enabled. The trace-only package link passes.
+
+Built the matched active-attribute control under
+`build-psp/psp-gx-active-attributes/control-package`. The
+live replay uses older bank and memory objects. This control
+and the new candidate have byte-identical bank, memory,
+translation and boot input objects, so they can isolate the
+vertex change once the live race run finishes.
+
+Rechecked selective residency against the complete dummy-audio
+bank-entry captures for GX 615–617. Removing the 12 most frequent
+entries in the 12-slot LRU model slightly increased read volume.
+Picking eight entries by marginal modeled reads reduced volume
+by only 4.91 MiB per frame (134.32 to 129.41 MiB at GX 615)
+for 12,944 resident text bytes. This model excludes pinning and
+runtime heap pressure. Test the already-staged 144 KiB layout
+before adding more resident code on this evidence.
+
+Relinked the 144 KiB layout as `race-banks-144k/matched-package`
+using the same PSP service objects and resident choices as
+the refreshed control. The two builds have identical guest
+memory objects. Exact symbol mapping covers all 35,843
+captured entry transitions across GX 615–617. With 12 simulated
+LRU slots, GX 615 reads 123.6 MiB instead of 134.3 MiB while
+misses rise from 670 to 842. The runtime test must weigh read
+savings against extra relocations, cache flushes and pinning.
+
+The host GX texture regression now covers the 304×228 copy
+binding at 152×114, cache trimming and rebinding, and a
+next-frame invalidated bind at the original size. Texture
+and clipping checks pass with `TARGET_PC`, as do the two
+bank packaging tests.
+
+The same OpenGL package with dummy host audio passed the prior
+CoreAudio crash point around GX 728. Scanout 735 shows the
+camera continuing past the Luigi statue, with the same visible
+graphics defects. The emulator is still running and capturing
+frames. The starting grid and driving remain unverified.
+
+With dummy audio, PPSSPP later exited in SDL2's host
+`CVDisplayLink` thread after scanout 736. The preceding failure
+was in CoreAudio. Archived this run and macOS crash report.
+Restarted the same package with fast guest memory access disabled
+to check for a bad guest address using checked accesses. This is an
+emulator diagnostic setting. The race grid remains unverified.
+
+Texture decode/cache and vertex clipping host tests also pass
+under AddressSanitizer and UndefinedBehaviorSanitizer. These
+checks exercise CPU-side code. The checked PPSSPP run is needed
+for the emulator crash and race progression.
+
+The checked-memory control self-powered down at race scanout
+593 with a guest bank allocation failure. Bank 11 needed
+229,124 bytes while the largest free block was 228,352 after
+reclaim. The log reported no invalid memory access before the
+failure. Started the matched 144 KiB candidate with the same
+OpenGL, dummy audio and checked-memory settings to test whether
+the smaller allocations get through that pressure point.
+
+The checked 144 KiB replay passed scanout 594, clearing the
+229 KiB bank allocation failure that ended the checked control
+at 593. In the fast-menu run at shown=30, it retained 4.32 MB
+of bank buffers versus 6.02 MB for the checked control, while
+loads during that interval rose from 288 to 823. The fast-menu
+run is a boot and memory check. The full menu and race speed
+still need separate runtime measurements.
+
+The 144 KiB checked replay reached scanout 616 and rendered
+the flyover. PPSSPP saved a checkpoint to an empty slot and
+continued running. Archived the state, preview and package
+hashes in `race-banks-144k/flyover-checkpoint`. Restore only
+with the matching package. Resume from disk is unverified.
+At shown=75, bank memory fell from 4.74 MB to 3.47 MB relative
+to the earlier dummy-audio run, while bank work increased from
+32.27 s to 44.57 s. The older run had fast memory enabled, so
+the comparison does not isolate the layout's effect on time.
+
+Rechecked the archived 144 KiB checkpoint and matching package
+SHA-256 hashes. The live checked run continued past scanout 631
+with free kernel memory at 753,664 bytes and largest block at
+524,288 at shown=105. The first flyover timing window was
+0.178 FPS versus 0.185 FPS for the older fast-memory replay;
+bank time increased from 1.277 to 2.017 s per frame. These runs
+have different emulator memory settings.
+
+Saved and archived a second PPSSPP checkpoint after scanout
+691. The first checkpoint remains available. The game resumed
+after saving and is still progressing through the flyover.
+
+The live 144 KiB run reached scanout 706 despite repeated
+recoverable allocator warnings at guest routine 80074770.
+Added a QA-only diagnostic for the final decoded-texture
+allocation failure, limited to one record per frame. It
+reports the requested bytes and the existing capacity. The
+PSP object compiles. The live replay predates this probe.
+
+The checked 144 KiB replay reached scanout 750, clearing the
+earlier SDL display-thread crash window at 736. It is still
+running. Linked a separate 144 KiB QA package under
+`race-banks-144k/texture-probe/package` with the texture
+failure record and one allocator bank dump per GX frame.
+The live replay continues on the original package.
+
+Scanout 780 still shows the course flyover. In presentations
+240–255, the live 144 KiB run spent 29.0 s in GX display-list
+work and 30.3 s loading code banks over 15 frames. These
+overlapping timings support testing the staged vertex change
+as well as further bank layout work. The emulator remains live.
+
+The staged Luigi Circuit course has three linked opening
+camera records (11 → 12 → 13) whose duration fields are 220,
+257 and 294. The observed camera change near GX 820 is
+consistent with the first 220-frame segment after race entry.
+If the remaining two use the same cadence, the flyover can
+continue to roughly GX 1360 before the grid. Frame 885 is
+still visibly in the second camera segment.
+
+The layout-prep menu replay reached shown=195 while the race
+continued in a separate PPSSPP process. The new nested probe
+attributes almost all layout preparation time to
+`Layout::CalculateMtx` (8007A970), 13.68 of 13.71 seconds
+over the first 2,176 calls. Capture nested pane traversal and
+exclusive time inside that routine before rewriting it.
+Concurrent wall FPS is unsuitable as a regression baseline.
+
+The layout calculation wrapper reads the root pane and tail
+calls its virtual calculation. Built and started a menu probe
+that times that dispatch, child calls in `Pane::CalculateMtx`,
+and its fixed matrix helper sites. The live race is unaffected
+by the build and remains a separate process.
+
+The nested pane probe passed through shown=195. Near the
+end of the captured window root layout calculation totaled
+16.23 s. The directly timed pane matrix concat and rotation
+helpers accounted for approximately 8.55 s and 3.42 s,
+respectively. The recursive pane totals overlap and should
+not be added. Extended the existing native concat shortcut
+to equal-sign zero sums with normal or zero multiplicands.
+The bitwise host matrix regression and PSP object build pass.
+Runtime timing of the shortcut is pending.
+
+Linked and launched the menu matrix zero-shortcut comparison
+under the same Vulkan concurrent-probe settings as its control.
+The bank, translation and guest memory input objects match
+byte-for-byte. The signed-zero shortcut also matches the
+library result bitwise in all four host rounding modes.
+
+The zero-shortcut replay reached the same menu checkpoint.
+At 114,688 identical concat calls, inclusive time fell from
+8.144 s to 3.319 s (59%). Root layout calculation at 2,176
+calls fell from 15.474 s to 10.720 s (31%). Concurrent wall
+FPS changed from 4.033 to 4.203, 2.738 to 2.905, and 1.708
+to 1.869 over the usual three windows. Treat wall figures
+as provisional until an isolated replay and visual/input
+checks. The live race reached scanout 1006.
+
+The pane rotation input probe linked and ran while the race
+continued. Its first 16,384 calls all passed positive zero.
+The existing rotation routine still calls two translated trig
+helpers and the rotation matrix writer. Test an exact zero-angle
+route against the original matrix bytes and live-out registers,
+including signed zero, before changing the dispatch.
+
+The completed menu rotation probe counted 86,016 positive-zero
+angles and no negative or nonzero angles through shown=195.
+A narrow experiment now replaces only the two trig kernels'
+float-to-integer conversions on exact zero, retaining their
+original stack, condition register and output paths. Built the
+changed PSP shard. The full wrapper still needs a differential
+audit before any broader shortcut.
+
+Matched rotation control and candidate both packed 194 banks
+with identical relocation counts. The zero-conversion change
+cut 81,920 rotation calls from 3.111 s to 2.930 s (5.8%).
+Concurrent menu wall FPS was essentially unchanged at the
+study's resolution (control 4.221/2.900/1.855, candidate
+4.218/2.948/1.871). Keep this experimental. The race replay
+reached scanout 1081 and shows a new flyover angle.
+
+Physical run of the heap-backed stack probe reported sentinel 1
+for both stack round trips, then stopped before the C fiber entry
+log at frames=0. Archived the hardware log under
+`psp-fiber-heap-probe/physical-latest.log`. The follow-up removes
+synchronous file logging on that stack during entry. The sampler
+reports stage 6 at the assembly entry, 7 immediately before the
+C call, 8 at C entry and 12 before the translated dispatch.
+PPSSPP observed stage 12 and frame 1. The three matched files
+were copied and verified on the Memory Stick, with the previous
+build and log backed up under `psp-fiber-sampled-entry`.
+Physical verification is pending.
+
+The opt-in unit-product matrix probe reached shown=195, with
+concat time of 2.567 s at 114,688 calls versus 3.319 s for the
+signed-zero-only build. Both ran concurrently with the race
+replay. An isolated FPS and visual comparison is still needed.
+
+Saved a third flyover checkpoint after scanout 1111, in
+PPSSPP slot 4, and archived it with the same package hashes.
+The replay resumed after saving. The hardware log still
+matches the prior run, so the updated hardware diagnostic
+has no fresh result yet.
+
+The unit-product and signed-zero-only menu replays had
+identical draw, update and submission counts through all
+13 sampled windows. Wall FPS changed 4.203→4.258,
+2.905→2.993 and 1.869→1.888. Both ran beside the race.
+Started sequential glyph-dispatch control and candidate
+replays under matched settings to measure the text path.
+
+The physical sampled-entry build still stops immediately
+after both assembly round trips succeed. No sampler record
+after the real handoff was persisted. Moving the entry
+logging to the sampler did not resolve the hardware shutdown.
+The assembly probe replaces the saved return PC and bypasses
+the real entry trampoline. Test the normal trampoline with
+a returning sentinel C callback before drawing conclusions
+about the real guest thread. Archived the new result at
+`psp-fiber-sampled-entry/physical-latest.log`.
+
+The next hardware package runs two additional checks through
+the unmodified assembly trampoline on the real heap-backed
+stack. The first calls C and switches back with a sentinel.
+The second calls a PSP kernel timer before returning. Each
+start and result is logged from the original stack. PPSSPP
+passed both and rendered frame 1.
+
+Direct GX dispatch in menu glyph drawing reduced 24,576
+profiled calls from 8.947 s to 8.029 s (10.3%). Concurrent
+wall FPS barely changed (4.106/2.854/1.761 to
+4.159/2.860/1.765). The race reached scanout 1141.
+
+The physical PSP passed both new checks. The normal trampoline
+called the C sentinel and returned 1, then used the PSP
+kernel timer and returned 0x00f04943 on the real heap-backed
+stack. The log ended after that return and before a sampled
+real-thread checkpoint. This rules out a general inability
+to enter C or call that kernel API on the alternate stack.
+The failure is specific to the real entry or its next work.
+Archived in `psp-fiber-c-entry-probe/physical-latest.log`.
+
+Compiled a native GE change that installs the texture image,
+wrap and filter once per open command list while the decoded
+binding stays valid. Rebinding invalidates the installation
+even when the buffer address is reused. A matched menu A/B
+is running with batching enabled in both packages. The
+existing test compiler disables framebuffer probes that
+require immediate draw completion.
+
+The previous long race process closed cleanly after scanout
+1186, with no guest panic in the log. Queued a restore from
+archived slot 4 on the identical 144 KiB package once the GE
+test finishes. Restore and further grid progress are pending.
+
+The isolated GE texture-state A/B matched native draw counts at
+shown 165, 180 and 195. Frames 150–195 ran at 1.915 FPS control
+and 1.910 FPS candidate. Scene draw remained 419 ms per frame
+and native draw 28 ms, inclusive. Removed the unhelpful change.
+Prioritize replacing the translated picture and text traversal
+with PSP-native rendering from original layout data. Cache static
+geometry and update changed pane state, then test selection, Back,
+and scene transitions before enabling it.
+
+Verified slot 4 restored on the matched package under OpenGL.
+Guest matrix work advanced past GX 1122, and a fresh window
+capture confirmed the course flyover is rendering. The grid
+and controls remain unverified, with texture and text corruption
+visible in `race-banks-144k/resumed-live.png`. Keep the same
+process running to avoid replaying the opening. The next menu
+slice starts at `Picture::DrawSelf` (8007B220), where two virtual
+calls remain around the native vertex-format and quad paths.
+Resolve these targets and their measured costs before replacing
+the path, and preserve per-pane material and alpha behavior.
+
+Found the existing complete picture probe under
+`build-psp/menu-picture-material`. Both indirect calls resolved
+consistently over roughly 19,500 samples to the pane matrix setup
+(80079770, 1.81 s) and material setup (80081210, 23.79 s).
+The material specialization already addresses much of the second
+cost. The opt-in native menu shard now also calls the two native
+GX matrix setters directly from 80079770 while preserving matrix
+concatenation and the existing runtime call options. Original
+generated shard compiled successfully. Combined build is in
+`build-psp/menu-picture-native-gx`; FPS and visual parity are
+pending. Resumed race passed guest matrix frame 1134.

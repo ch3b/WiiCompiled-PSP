@@ -1,0 +1,86 @@
+#pragma once
+
+#include "driving.h"
+#include "grand-prix-items.h"
+#include "race-bench-route.h"
+
+namespace Kinoko::EGG {
+class ExpHeap;
+class SceneManager;
+}
+namespace Kinoko::Host {
+class SceneCreatorDynamic;
+}
+
+namespace Kinoko::Kart {
+class KartObject;
+}
+
+struct KinokoView {
+    ScePspFVector3 eye{}, target{};
+    float fov = 55;
+};
+
+struct RaceBanner {
+    unsigned id = 0, frame = 0; // 1 through 5 are the localized race cues.
+};
+
+class KinokoDrive {
+public:
+    KinokoDrive() = default;
+    KinokoDrive(const KinokoDrive&) = delete;
+    KinokoDrive& operator=(const KinokoDrive&) = delete;
+    ~KinokoDrive();
+    bool Load(const float* origin, float heading, const PspRaceRequest& request, int rivalDriver = -1);
+    void Step(const SceCtrlData& input);
+    const DriveState& State() const { return state_; }
+    KinokoView View(bool rear = false) const;
+    ScePspFMatrix4 Model(unsigned player = 0) const;
+    ScePspFMatrix4 Wheel(unsigned index, unsigned player = 0) const;
+    float WheelSpin(unsigned index, unsigned player) const { return wheels_[player].spin[index]; }
+    unsigned RaceTimeMs() const { return raceTimeMs_; }
+    unsigned DriverFrame() const;
+    const char* LoadError() const { return loadError_; }
+    const GrandPrixItems& CourseItems() const { return courseItems_; }
+    bool GrandPrix() const { return grandPrix_; }
+    unsigned Items() const { return mushrooms_; }
+    RaceBanner Banner() const { return banner_; }
+    unsigned Lap() const { return lap_; }
+    float FrontSteer(unsigned player) const;
+    bool HasRival() const { return hasRival_; }
+    const DriveState& RivalState() const { return rivalState_; }
+    unsigned Place() const { return place_; }
+#if MKW_PSP_RACE_BENCH
+    int CountdownRemaining() const;
+    void LogLaunchFrame(int preStepCountdown, bool throttle) const;
+#endif
+
+private:
+    struct WheelMotion {
+        float minSpeed = 0, maxSpeed = 0;
+        float target = 0, speed = 0, steerDegrees = 0;
+        float spin[4]{};
+    };
+    bool LoadWheelMotion();
+    void UpdateWheels(const Kinoko::Kart::KartObject& kart, unsigned player);
+    void ReadState();
+    const char* loadError_ = "physics-load-failed";
+    Kinoko::EGG::ExpHeap* heap_ = nullptr;
+    Kinoko::Host::SceneCreatorDynamic* creator_ = nullptr;
+    Kinoko::EGG::SceneManager* scene_ = nullptr;
+    DriveState state_{};
+    DriveState rivalState_{};
+    RaceBenchRoute rivalRoute_;
+    GrandPrixItems courseItems_;
+    RaceBanner banner_{};
+    WheelMotion wheels_[2]{};
+    unsigned raceTimeMs_ = 0, lap_ = 1, mushrooms_ = 0;
+    unsigned place_ = 1;
+    int driftSide_ = 0, driftPoseTicks_ = 0;
+    bool grandPrix_ = false;
+    bool hasRival_ = false;
+    bool rivalRespawning_ = false;
+    unsigned nextRivalLogMs_ = 0;
+    bool wasRespawning_ = false, fcsrSaved_ = false;
+    uint32_t originalFcsr_ = 0;
+};

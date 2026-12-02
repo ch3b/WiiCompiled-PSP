@@ -1,0 +1,13 @@
+diff --git a/source/game/system/RaceManager.cc b/source/game/system/RaceManager.cc
+index 9123ace..37b3672 100644
+--- a/source/game/system/RaceManager.cc
++++ b/source/game/system/RaceManager.cc
+@@ -151,7 +151,7 @@ void RaceManager::Player::init() {
+ 
+ /// @addr{0x80535304}
+ void RaceManager::Player::calc() {
+-    if (m_index != 0 && m_raceTimer.valid) {
++    if (m_raceTimer.valid) {
+         return;
+     }
+     auto *courseMap = CourseMap::Instance();

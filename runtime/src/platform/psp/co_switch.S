@@ -1,11 +1,19 @@
 /* PSP Allegrex o32, single-float ABI. A switch obeys a normal call's
  * preservation rules, plus FCSR so guest rounding state follows each fiber. */
 .set noreorder
+.macro boot_phase phase
+#ifdef MKW_PSP_BOOT_SAMPLER
+    lui $t1,%hi(g_pspFiberSwitchPhase)
+    li $t2,\phase
+    sw $t2,%lo(g_pspFiberSwitchPhase)($t1)
+#endif
+.endm
 .text
 .align 2
 .globl mkw_psp_co_switch
 .ent mkw_psp_co_switch
 mkw_psp_co_switch:
+    boot_phase 1 /* entered on source stack */
     addiu $sp,$sp,-96
     sw $s0,0($sp)
     sw $s1,4($sp)
@@ -33,7 +41,9 @@ mkw_psp_co_switch:
     swc1 $f30,88($sp)
     swc1 $f31,92($sp)
     sw $sp,0($a0)
+    boot_phase 2 /* source state saved */
     move $sp,$a1
+    boot_phase 3 /* alternate stack installed */
     lw $s0,0($sp)
     lw $s1,4($sp)
     lw $s2,8($sp)
@@ -58,7 +68,12 @@ mkw_psp_co_switch:
     lwc1 $f29,84($sp)
     lwc1 $f30,88($sp)
     lwc1 $f31,92($sp)
+    /* Restore controls and accumulated flags without replaying a stale
+     * exception cause from the previous execution of this fiber. */
+    ins $t0,$zero,12,6
+    boot_phase 4 /* alternate registers restored */
     ctc1 $t0,$31
+    boot_phase 5 /* FCSR restored, about to jump */
     jr $ra
      addiu $sp,$sp,96
 .end mkw_psp_co_switch
@@ -80,18 +95,29 @@ mkw_psp_co_init:
     addiu $t0,$t0,%lo(.Lentry)
     sw $t0,40($v0)
     cfc1 $t0,$31
+    ins $t0,$zero,12,6
     jr $ra
      sw $t0,44($v0)
 .end mkw_psp_co_init
 
 .Lentry:
+    boot_phase 6 /* reached new fiber entry before any C call */
     addiu $sp,$sp,-16 /* o32 outgoing argument area */
-#ifdef MKW_PSP_BOOT_SAMPLER
-    move $a0,$s0
-    jal PspTraceFiberTrampoline
-     move $a1,$s1
-#endif
+    boot_phase 7 /* about to call the C entry on the alternate stack */
     move $t9,$s0
     jalr $t9
      move $a0,$s1
     break 0 /* Guest scheduler must switch away instead of returning. */
+
+#ifdef MKW_PSP_BOOT_SAMPLER
+.globl mkw_psp_co_probe_entry
+.ent mkw_psp_co_probe_entry
+mkw_psp_co_probe_entry:
+    li $t0,1
+    sw $t0,0($s1)
+    lw $a1,0($s0)
+    addiu $sp,$sp,-16
+    j mkw_psp_co_switch
+     move $a0,$sp
+.end mkw_psp_co_probe_entry
+#endif

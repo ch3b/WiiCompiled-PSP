@@ -3,7 +3,9 @@
 #include <dolphin/gx/GXTexture.h>
 #include <array>
 #include <cassert>
+#include <vector>
 
+int g_gxFrameCount = 0;
 static PspGx::TextureView bound{};
 void PspGx::BindTexture(TextureView view) { bound = view; }
 
@@ -58,4 +60,21 @@ int main()
     GXInvalidateTexAll();
     PspGx::RefreshTexture();
     assert(bound.pixels && bound.pixels[0] == 0x80808080u);
+
+    std::vector<uint8_t> copy(PspGx::TextureBytes(GX_TF_RGBA8, 304, 228), 0xff);
+    PspGx::MarkCopiedTexture(copy.data(), static_cast<uint32_t>(copy.size()));
+    GXInitTexObj(&texture, copy.data(), 304, 228, GX_TF_RGBA8, GX_CLAMP, GX_CLAMP, GX_FALSE);
+    GXLoadTexObj(&texture, GX_TEXMAP0);
+    PspGx::RefreshTexture();
+    assert(bound.pixels && bound.pixels[0] == 0xffffffffu);
+    assert(bound.width == 152 && bound.height == 114 && bound.sampleStep == 2);
+
+    assert(PspGx::TrimDecodedTextureCache());
+    PspGx::RefreshTexture();
+    assert(bound.pixels && bound.pixels[0] == 0xffffffffu && bound.sampleStep == 2);
+
+    ++g_gxFrameCount;
+    PspGx::InvalidateTextureRange(copy.data(), 1);
+    PspGx::RefreshTexture();
+    assert(bound.pixels && bound.width == 304 && bound.height == 228 && bound.sampleStep == 1);
 }

@@ -99,6 +99,43 @@ void write_be16(uint8_t*& dst, uint16_t value) noexcept {
   *dst++ = static_cast<uint8_t>(value);
 }
 
+uint32_t sample_coordinate(uint32_t coordinate, uint32_t guestSize, uint32_t hostSize) noexcept {
+  const auto clamped = std::min(coordinate, guestSize - 1);
+  return static_cast<uint32_t>(((uint64_t(clamped) * 2 + 1) * hostSize) / (uint64_t(guestSize) * 2));
+}
+
+void encode_rgba8(uint8_t* dst, uint32_t blocksX, uint32_t blocksY,
+                  const uint8_t* hostPixels, uint32_t hostWidth, uint32_t hostHeight,
+                  uint32_t hostBytesPerRow, HostPixelOrder order,
+                  uint32_t guestWidth, uint32_t guestHeight) noexcept {
+  const unsigned red = order == HostPixelOrder::BGRA ? 2 : 0;
+  const unsigned blue = 2 - red;
+  for (uint32_t blockY = 0; blockY < blocksY; ++blockY) {
+    std::array<const uint8_t*, 4> rows;
+    for (uint32_t y = 0; y < 4; ++y) {
+      const auto sourceY = sample_coordinate(blockY * 4 + y, guestHeight, hostHeight);
+      rows[y] = hostPixels + size_t(sourceY) * hostBytesPerRow;
+    }
+    for (uint32_t blockX = 0; blockX < blocksX; ++blockX) {
+      std::array<size_t, 4> columns;
+      for (uint32_t x = 0; x < 4; ++x)
+        columns[x] = size_t(sample_coordinate(blockX * 4 + x, guestWidth, hostWidth)) * 4;
+      auto* ar = dst;
+      auto* gb = dst + 32;
+      for (const auto* row : rows) {
+        for (size_t offset : columns) {
+          const auto* pixel = row + offset;
+          *ar++ = pixel[3];
+          *ar++ = pixel[red];
+          *gb++ = pixel[1];
+          *gb++ = pixel[blue];
+        }
+      }
+      dst += 64;
+    }
+  }
+}
+
 } // namespace
 
 bool supports_format(GXTexFmt format) noexcept {
@@ -131,29 +168,18 @@ bool encode(void* dstValue, size_t dstSize, GXTexFmt format, uint32_t guestWidth
   }
 
   auto* dst = static_cast<uint8_t*>(dstValue);
-  std::memset(dst, 0, required);
   const uint32_t blocksX = (guestWidth + block.width - 1) / block.width;
   const uint32_t blocksY = (guestHeight + block.height - 1) / block.height;
+  if (layout == Layout::RGBA8) {
+    encode_rgba8(dst, blocksX, blocksY, hostPixels, hostWidth, hostHeight, hostBytesPerRow,
+                 order, guestWidth, guestHeight);
+    return true;
+  }
+  std::memset(dst, 0, required);
 
   for (uint32_t blockY = 0; blockY < blocksY; ++blockY) {
     for (uint32_t blockX = 0; blockX < blocksX; ++blockX) {
       uint8_t* blockDst = dst + (static_cast<size_t>(blockY) * blocksX + blockX) * block.bytes;
-      if (layout == Layout::RGBA8) {
-        uint8_t* ar = blockDst;
-        uint8_t* gb = blockDst + 32;
-        for (uint32_t y = 0; y < 4; ++y) {
-          for (uint32_t x = 0; x < 4; ++x) {
-            const Pixel pixel = read_pixel(hostPixels, hostWidth, hostHeight, hostBytesPerRow, order, blockX * 4 + x,
-                                           blockY * 4 + y, guestWidth, guestHeight);
-            *ar++ = pixel.a;
-            *ar++ = pixel.r;
-            *gb++ = pixel.g;
-            *gb++ = pixel.b;
-          }
-        }
-        continue;
-      }
-
       uint8_t* out = blockDst;
       for (uint32_t y = 0; y < block.height; ++y) {
         if (layout == Layout::I4) {

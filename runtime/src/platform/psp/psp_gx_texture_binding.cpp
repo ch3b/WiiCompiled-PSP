@@ -18,8 +18,8 @@
 #include "memory.h"
 #include "psp_menu_atlas_samples.h"
 #include <cstdio>
-extern "C" int g_gxFrameCount;
 #endif
+extern "C" int g_gxFrameCount;
 
 namespace {
 struct Texture {
@@ -45,6 +45,8 @@ struct DecodedKey {
     unsigned paletteIndex = 0;
     const uint8_t* paletteSource = nullptr;
     unsigned paletteFormat = 0, paletteCount = 0;
+    uint32_t rgbThreshold = PspGx::kNoTextureThreshold;
+    unsigned sampleStep = 1;
 };
 
 struct DecodedTexture {
@@ -189,6 +191,14 @@ size_t decodedTextureBytes = 0;
 uint64_t decodedTextureClock = 0;
 unsigned selectedMap = 0;
 bool dirty = false;
+uint32_t boundThreshold = PspGx::kNoTextureThreshold;
+struct CopiedTexture {
+    const uint8_t* source = nullptr;
+    uint32_t size = 0;
+};
+std::array<CopiedTexture, 16> copiedTextures{};
+int copiedFrame = -1;
+size_t nextCopiedTexture = 0;
 
 DecodedKey MakeDecodedKey(const Texture& texture, const Palette& palette)
 {
@@ -205,7 +215,8 @@ bool SameKey(const DecodedKey& a, const DecodedKey& b)
     return a.source == b.source && a.width == b.width && a.height == b.height &&
            a.format == b.format && a.paletteIndex == b.paletteIndex &&
            a.paletteSource == b.paletteSource && a.paletteFormat == b.paletteFormat &&
-           a.paletteCount == b.paletteCount;
+           a.paletteCount == b.paletteCount && a.rgbThreshold == b.rgbThreshold &&
+           a.sampleStep == b.sampleStep;
 }
 
 bool RangesOverlap(const uint8_t* a, size_t aBytes, const uint8_t* b, size_t bBytes)
@@ -416,14 +427,38 @@ void PspGx::SelectTexture(unsigned map)
     }
 }
 
-void PspGx::RefreshTexture()
+void PspGx::MarkCopiedTexture(const uint8_t* source, uint32_t size)
 {
-    if (!dirty) return;
+    if (copiedFrame != g_gxFrameCount) {
+        copiedTextures = {};
+        copiedFrame = g_gxFrameCount;
+        nextCopiedTexture = 0;
+    }
+    copiedTextures[nextCopiedTexture++ % copiedTextures.size()] = {source, size};
+}
+
+void PspGx::RefreshTexture(uint32_t rgbThreshold)
+{
+    if (!dirty && boundThreshold == rgbThreshold) return;
     dirty = false;
+    boundThreshold = rgbThreshold;
     PspGx::BindTexture({});
     if (selectedMap >= bound.size()) return;
     const auto& tex = bound[selectedMap];
     const auto bytes = PspGx::TextureBytes(tex.format, tex.width, tex.height);
+#if defined(MKW_PSP_QA_PERF)
+    const auto traceResult = [&](const char* result) {
+        if (g_gxFrameCount != 590 || selectedMap != 0) return;
+        char line[160];
+        std::snprintf(line, sizeof(line),
+                      "[psp race texture bind] map=%u format=%x source=%p size=%ux%u "
+                      "encoded=%zu result=%s\n",
+                      selectedMap, tex.format, static_cast<const void*>(tex.source), tex.width,
+                      tex.height, bytes, result);
+        std::fputs(line, stderr);
+    };
+    traceResult("refresh");
+#endif
     if (!tex.source || !bytes) return;
 
     Palette palette{};
@@ -435,14 +470,27 @@ void PspGx::RefreshTexture()
 
     // GX font sheets can be 1024 pixels wide. Scale to a PSP texture
     // without allocating an intermediate full-resolution RGBA sheet.
-    const unsigned sampleStep = std::max(tex.width, tex.height) > 512 ? 4 : 1;
+    unsigned sampleStep = std::max(tex.width, tex.height) > 512 ? 4 : 1;
+    if (copiedFrame == g_gxFrameCount &&
+        std::any_of(copiedTextures.begin(), copiedTextures.end(), [&](const CopiedTexture& copy) {
+            return copy.source == tex.source && copy.size >= bytes;
+        })) {
+        // The power-of-two padding for a scene copy can be larger than the
+        // source itself. Fit transient captures into the normal texture budget.
+        while (size_t(std::bit_ceil((tex.width + sampleStep - 1) / sampleStep)) *
+               std::bit_ceil((tex.height + sampleStep - 1) / sampleStep) *
+               sizeof(uint32_t) > kDecodedTextureBudget)
+            sampleStep *= 2;
+    }
     const unsigned width = (tex.width + sampleStep - 1) / sampleStep;
     const unsigned height = (tex.height + sampleStep - 1) / sampleStep;
     const unsigned stride = std::max(4u, std::bit_ceil(width));
     const unsigned rows = std::bit_ceil(height);
     const size_t outputWords = size_t(stride) * rows;
     const size_t outputBytes = outputWords * sizeof(uint32_t);
-    const auto key = MakeDecodedKey(tex, palette);
+    auto key = MakeDecodedKey(tex, palette);
+    key.rgbThreshold = rgbThreshold;
+    key.sampleStep = sampleStep;
     const auto budget = DecodedTextureBudget();
     if (decodedTextureBytes > budget) {
 #if defined(MKW_PSP_RUNTIME)
@@ -539,6 +587,19 @@ void PspGx::RefreshTexture()
     try {
         destination->resize(outputWords);
     } catch (const std::bad_alloc&) {
+#if defined(MKW_PSP_QA_PERF)
+        static int lastFailureFrame = -1;
+        if (lastFailureFrame != g_gxFrameCount) {
+            lastFailureFrame = g_gxFrameCount;
+            char line[192];
+            std::snprintf(line, sizeof(line),
+                          "[psp texture allocation] frame=%d map=%u format=%x size=%ux%u "
+                          "step=%u bytes=%zu capacity=%zu\n",
+                          g_gxFrameCount, selectedMap, tex.format, tex.width, tex.height,
+                          sampleStep, outputBytes, destination->capacity() * sizeof(uint32_t));
+            std::fputs(line, stderr);
+        }
+#endif
         if (cached) ClearDecodedTexture(*cached);
         PspGx::BindTexture({});
         return;
@@ -552,8 +613,26 @@ void PspGx::RefreshTexture()
                                        sampleStep);
     }
     if (!decoded) {
+#if defined(MKW_PSP_QA_PERF)
+        traceResult("decoder rejected texture");
+#endif
         if (cached) ClearDecodedTexture(*cached);
         return;
+    }
+    if (rgbThreshold != kNoTextureThreshold) {
+        const auto threshold = [rgbThreshold](uint32_t pixel, unsigned shift) {
+            const int sample = (pixel >> shift) & 255u;
+            const int cutoff = (rgbThreshold >> shift) & 255u;
+            return uint32_t(std::clamp(2 * (sample - cutoff), 0, 255)) << shift;
+        };
+        for (unsigned y = 0; y < height; ++y) {
+            auto* row = destination->data() + y * stride;
+            for (unsigned x = 0; x < width; ++x) {
+                const uint32_t pixel = row[x];
+                row[x] = (pixel & 0xff000000u) | threshold(pixel, 0) |
+                         threshold(pixel, 8) | threshold(pixel, 16);
+            }
+        }
     }
     ExtendTextureEdges(*destination, width, height, stride, rows);
     // Decoded entries are immutable until evicted or invalidated. Publish
@@ -577,20 +656,27 @@ void PspGx::RefreshTexture()
     BindDecodedTexture(*destination, width, height, stride, rows, sampleStep, tex);
 }
 
-void PspGx::ClearDecodedTextureCache()
+bool PspGx::TrimDecodedTextureCache()
 {
+    if (!decodedTextureBytes && !pixels.capacity()) return false;
 #if defined(MKW_PSP_RUNTIME)
     PspGx::FlushDrawBatch();
 #endif
-    // Menu texture conversions are useful while navigating, but retaining
-    // them competes with course/model allocations once race loading begins.
     PspGx::BindTexture({});
     for (auto& entry : decodedTextures) ClearDecodedTexture(entry);
     std::vector<uint32_t>().swap(pixels);
+    dirty = true;
+    PSP_TEXTURE_CACHE_BYTES(0);
+    return true;
+}
+
+void PspGx::ClearDecodedTextureCache()
+{
+    TrimDecodedTextureCache();
     bound = {};
     selectedMap = 0;
+    boundThreshold = kNoTextureThreshold;
     dirty = false;
-    PSP_TEXTURE_CACHE_BYTES(0);
 }
 
 extern "C" void GXDestroyTexObj(GXTexObj* object) { *object = {}; }

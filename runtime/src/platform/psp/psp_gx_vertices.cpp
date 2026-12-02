@@ -144,14 +144,22 @@ std::array<float, 4> VertexColor(const Position& v, const float* eye)
     for (unsigned i = 0; i < color.size(); ++i) color[i] = (v.color >> (8*i)) & 255;
     if (!colorChannels) return color;
 
-    auto normal = v.normal;
-    const unsigned matrix = v.matrix & 31;
-    if (matrix + 2 < normalMatrices.size() && normalRowsLoaded[matrix] &&
-        normalRowsLoaded[matrix + 1] && normalRowsLoaded[matrix + 2]) {
-        for (unsigned row = 0; row < 3; ++row)
-            normal[row] = Dot(normalMatrices[matrix + row], v.normal);
+    const auto activeLights = [](uint32_t control) {
+        return (control & 2) ? ((control >> 2) & 15) | ((control >> 7) & 240) : 0;
+    };
+    const unsigned rgbLights = activeLights(colorControl);
+    const unsigned alphaLights = activeLights(alphaControl);
+    Vector3 normal{};
+    if (rgbLights || alphaLights) {
+        normal = v.normal;
+        const unsigned matrix = v.matrix & 31;
+        if (matrix + 2 < normalMatrices.size() && normalRowsLoaded[matrix] &&
+            normalRowsLoaded[matrix + 1] && normalRowsLoaded[matrix + 2]) {
+            for (unsigned row = 0; row < 3; ++row)
+                normal[row] = Dot(normalMatrices[matrix + row], v.normal);
+        }
+        normal = Normalize(normal);
     }
-    normal = Normalize(normal);
     for (unsigned i = 0; i < color.size(); ++i) {
         const uint32_t control = i == 3 ? alphaControl : colorControl;
         const unsigned shift = 24 - 8*i;
@@ -159,7 +167,7 @@ std::array<float, 4> VertexColor(const Position& v, const float* eye)
         float lightSum = 255;
         if (control & 2) {
             lightSum = (control & 64) ? color[i] : (ambientColor >> shift) & 255;
-            const unsigned mask = ((control >> 2) & 15) | ((control >> 7) & 240);
+            const unsigned mask = i == 3 ? alphaLights : rgbLights;
             const unsigned diffuseMode = (control >> 7) & 3;
             for (unsigned light = 0; light < lightRegisters.size(); ++light) {
                 if (!(mask & (1u << light))) continue;
@@ -167,7 +175,8 @@ std::array<float, 4> VertexColor(const Position& v, const float* eye)
                 const auto scalar = [&](unsigned offset) { return std::bit_cast<float>(words[offset]); };
                 const Vector3 delta{scalar(10)-eye[0], scalar(11)-eye[1], scalar(12)-eye[2]};
                 const float distance = std::sqrt(Dot(delta, delta));
-                const auto direction = distance > 0 ? Normalize(delta) : normal;
+                const auto direction = distance > 0 ?
+                    Vector3{delta[0] / distance, delta[1] / distance, delta[2] / distance} : normal;
                 const float facing = Dot(normal, direction);
                 const float diffuse = diffuseMode == GX_DF_SIGN ? facing :
                                       diffuseMode == GX_DF_CLAMP ? std::max(0.0f, facing) : 1.0f;
@@ -274,6 +283,12 @@ bool Finite(const ClipVertex& v)
            std::isfinite(v.z) && std::isfinite(v.w);
 }
 
+bool InsideClipPlanes(const ClipVertex& v)
+{
+    return v.w - 0.00001f >= 0 && v.w + v.x >= 0 && v.w - v.x >= 0 &&
+           v.w + v.y >= 0 && v.w - v.y >= 0 && v.w + v.z >= 0 && -v.z >= 0;
+}
+
 void SubmitVertices(PspGx::Primitive mode, bool force = false)
 {
     if (drawVertices.empty() || (!force && drawVertices.size() < 3072)) return;
@@ -337,11 +352,7 @@ void Triangle(const ClipVertex& firstVertex, const ClipVertex& secondVertex,
 
     // A triangle already inside every plane passes the clipper unchanged.
     // Submit it before allocating and walking the two polygon buffers.
-    const auto inside = [](const ClipVertex& v) {
-        return v.w - 0.00001f >= 0 && v.w + v.x >= 0 && v.w - v.x >= 0 &&
-               v.w + v.y >= 0 && v.w - v.y >= 0 && v.w + v.z >= 0 && -v.z >= 0;
-    };
-    if (inside(firstVertex) && inside(secondVertex) && inside(thirdVertex)) {
+    if (InsideClipPlanes(firstVertex) && InsideClipPlanes(secondVertex) && InsideClipPlanes(thirdVertex)) {
         SubmitTriangle(Project(firstVertex), Project(secondVertex), Project(thirdVertex));
         return;
     }
@@ -684,8 +695,18 @@ extern "C" void GXEnd()
             const auto first = Transform(positions[i]);
             const auto second = Transform(positions[i + 1]);
             const auto third = Transform(positions[i + 2]);
-            Triangle(first, second, third);
-            Triangle(first, third, Transform(positions[i + 3]));
+            const auto fourth = Transform(positions[i + 3]);
+            if (Finite(first) && Finite(second) && Finite(third) && Finite(fourth) &&
+                InsideClipPlanes(first) && InsideClipPlanes(second) &&
+                InsideClipPlanes(third) && InsideClipPlanes(fourth)) {
+                const auto a = Project(first);
+                const auto c = Project(third);
+                SubmitTriangle(a, Project(second), c);
+                SubmitTriangle(a, c, Project(fourth));
+            } else {
+                Triangle(first, second, third);
+                Triangle(first, third, fourth);
+            }
         }
         break;
     case GX_TRIANGLES:

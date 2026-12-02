@@ -1,0 +1,86 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <span>
+
+namespace PspNativeMenu {
+
+enum class MenuScreen { Cup, Drift, Class, Driver, Start, Kart, Licence, Mii, Records, Loading };
+inline constexpr unsigned kDriverRoster[] = {6, 1, 8, 14, 0, 7, 10, 16, 11, 2, 9, 3};
+inline constexpr std::array<uint8_t, 24> kAllDrivers = {
+    6, 12, 8, 13, 1, 14, 4, 5,
+    0, 7, 10, 17, 16, 18, 15, 20,
+    11, 2, 19, 23, 9, 22, 3, 21,
+};
+struct DriverView {
+    std::array<uint8_t, kAllDrivers.size()> ids{};
+    unsigned columns = 2;
+};
+unsigned MakeDriverView(uint32_t available, DriverView& view);
+inline constexpr unsigned kKartMaxRows = 6;
+struct KartTile {
+    uint8_t id = 0xff;
+    std::array<float, 7> bars{};
+};
+struct KartView {
+    std::array<KartTile, 2 * kKartMaxRows> tiles{};
+    unsigned rows = 0;
+    unsigned columns = 0;
+};
+struct LicenceCard {
+    std::array<char, 11> name{};
+    std::array<uint8_t, 4> completed{};
+    bool occupied = false;
+};
+struct CupResult {
+    uint8_t trophy = 0, rank = 0;
+    bool played = false;
+};
+struct MenuExtras {
+    std::array<CupResult, 8> cupResults;
+    KartView kart;
+    DriverView driver;
+    LicenceCard licence;
+    unsigned miiCount = 0, miiTab = 0;
+    unsigned miiPortraits = 0;
+};
+inline constexpr unsigned kClassSwitchAvailable = 1u << 8;
+
+enum class CupAction { None, Confirm, Back };
+
+struct CupInput {
+    bool left, right, up, down, confirm, back;
+};
+
+class CupPage {
+public:
+    void Reset(unsigned initial, unsigned unlocked);
+    CupAction Update(CupInput pressed, uint32_t now);
+    void MoveTo(unsigned next, uint32_t now);
+    unsigned Focus() const { return focus_; }
+    unsigned Unlocked() const { return unlocked_; }
+    float Highlight(unsigned cup, uint32_t now) const;
+
+private:
+    unsigned focus_ = 0, previous_ = 0, unlocked_ = 1;
+    uint32_t changed_ = 0;
+    bool moving_ = false;
+};
+
+inline constexpr unsigned kCupUiWidth = 512, kCupUiHeight = 128;
+inline constexpr unsigned kCupLabelCount = 79, kCupLabelStride = 64;
+inline constexpr unsigned kCupUiTextureOffset = 16 + 96 + kCupLabelCount * kCupLabelStride;
+inline constexpr unsigned kDriftStillOffset = kCupUiTextureOffset + kCupUiWidth * kCupUiHeight * 2;
+inline constexpr unsigned kDriftStillWidth = 128, kDriftStillHeight = 32;
+inline constexpr unsigned kCupUiBytes = kDriftStillOffset + kDriftStillWidth * kDriftStillHeight * 2;
+
+// Verify once when loading. Keep the validated, aligned texture data alive
+// through list completion.
+bool ValidateCupUi(std::span<const uint8_t> resource, MenuScreen screen);
+bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
+                 const CupPage& page, const char* engineClass, unsigned classOptions, const MenuExtras& extras, uint32_t now);
+
+bool DrawNativeMenuFade(std::span<const uint8_t> ui, unsigned shade);
+
+} // namespace PspNativeMenu

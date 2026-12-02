@@ -27,7 +27,38 @@ The executable, resident map, and bank image are a matched set: `EBOOT.PBP`, `St
 
 ## Expert handoff — PPSSPP menu FPS (November 30, 2026)
 
+The most recent matched menu run replaced 25 translated GX dispatch sites in
+`Material::SetupGX` with direct PSP calls. The profiled scope dropped from
+18.82 s to 4.01 s. Wall FPS rose from 3.685 to 4.124 at presentations 30–45,
+2.414 to 2.854 at 90–120, and 1.295 to 1.758 at 150–195. These are
+PPSSPP results. The 15 FPS target and physical PSP timing remain unverified.
+Use `report-menu-fps.py --phases` for inclusive per-frame timings from
+matched logs. Compare phases individually because the timers overlap.
+
+`MKW_PSP_NATIVE_MENU_GX=1` enables the picture and material transforms in the
+regular PSP shard build. Both shards compile. The combined build still needs
+the same menu route and visual comparison. Luigi Circuit now renders the
+opening flyover in PPSSPP, with visible texture and text defects. Starting
+grid, driving input, AI and physical boot remain open. See
+[`PORTING_STATUS.md`](PORTING_STATUS.md) for the latest logs and candidate paths.
+
+After the matrix changes, the 150–195 window still spent about 425 ms per
+presentation inside scene drawing, including 33 ms in native draw submission.
+The next large target is the layout draw dispatch at `0x805E9268`. It took
+24.72 s over 2,176 calls, while preparation took 10.81 s over the same
+call count. Profile individual virtual draw targets in the same menu window
+before assigning time to picture and text routines, since their timers overlap.
+
 **Primary objective: reach 15 newly presented frames per second in PPSSPP on the stable menu pages.** This is a feedback-loop target; preserve normal selection/input and do not count auto-confirm or course-loading time as stable-menu FPS. A 15-frame window must take at most 1.00 s. The broader port goal remains Luigi Circuit with visible grid and controllable driving.
+
+15 FPS is the intermediate menu target. The final target is at least 30 FPS
+on a physical PSP, with a sustained frame budget of 33.3 ms. Move the
+license-to-Grand-Prix menu presentation to native PSP code. Keep the existing
+game selection and race-start interfaces. The CPU handles controls and menu
+state, while the Graphics Engine draws batched 2D quads. Share unchanged
+artwork within the menu and release menu-only allocations at the confirmed
+transition to race resources. Verify the new path against the original menu
+route before enabling it by default.
 
 | Evidence | Result | How to interpret it |
 |---|---:|---|

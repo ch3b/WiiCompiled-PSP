@@ -1,0 +1,346 @@
+diff --git a/source/game/kart/KartObject.cc b/source/game/kart/KartObject.cc
+index abd533c..a3dd812 100644
+--- a/source/game/kart/KartObject.cc
++++ b/source/game/kart/KartObject.cc
+@@ -108,7 +108,7 @@ void KartObject::initImpl() {
+ void KartObject::prepare() {
+     EGG::Vector3f euler_angles_deg, position;
+ 
+-    System::RaceManager::Instance()->findKartStartPoint(position, euler_angles_deg);
++    System::RaceManager::Instance()->findKartStartPoint(position, euler_angles_deg, param()->playerIdx());
+     move()->setInitialPhysicsValues(position, euler_angles_deg);
+ }
+ 
+diff --git a/source/game/kart/KartObjectProxy.cc b/source/game/kart/KartObjectProxy.cc
+index 39264f7..669b64b 100644
+--- a/source/game/kart/KartObjectProxy.cc
++++ b/source/game/kart/KartObjectProxy.cc
+@@ -12,7 +12,7 @@
+ #include "game/kart/KartTire.hh"
+ 
+ #include "game/system/CourseMap.hh"
+-#include "game/system/KPadController.hh"
++#include "game/system/KPadDirector.hh"
+ #include "game/system/RaceManager.hh"
+ #include "game/system/map/MapdataCannonPoint.hh"
+ 
+@@ -307,7 +307,7 @@ const CollisionData &KartObjectProxy::collisionData() const {
+ /// @brief Gets a pointer to the kart's @ref System::KPad subsystem
+ /// @return A const pointer to the kart's @ref System::KPad subsystem
+ const System::KPad *KartObjectProxy::inputs() const {
+-    return System::RaceManager::Instance()->player().inputs();
++    return &System::KPadDirector::Instance()->playerInput(param()->playerIdx());
+ }
+ 
+ /// @addr{0x80590A40}
+diff --git a/source/game/kart/KartState.cc b/source/game/kart/KartState.cc
+index 87d95ba..d48e1df 100644
+--- a/source/game/kart/KartState.cc
++++ b/source/game/kart/KartState.cc
+@@ -31,8 +31,6 @@ static constexpr std::array<StartBoostEntry, 6> START_BOOST_ENTRIES = {{
+ KartState::KartState() {
+     m_status.makeAllZero();
+ 
+-    m_status.changeBit(inputs()->driftIsAuto(), eStatus::AutoDrift);
+-
+     m_airtime = 0;
+     m_cannonPointId = 0;
+     m_startBoostIdx = 0;
+@@ -40,6 +38,7 @@ KartState::KartState() {
+ 
+ /// @addr{0x8059455C}
+ void KartState::init() {
++    m_status.changeBit(inputs()->driftIsAuto(), eStatus::AutoDrift);
+     reset();
+ }
+ 
+diff --git a/source/game/system/KPadDirector.cc b/source/game/system/KPadDirector.cc
+index 7253a9a..bfc3727 100644
+--- a/source/game/system/KPadDirector.cc
++++ b/source/game/system/KPadDirector.cc
+@@ -6,17 +6,26 @@ namespace Kinoko::System {
+ void KPadDirector::calc() {
+     calcPads();
+     m_playerInput.calc();
++    if (m_rivalController) {
++        m_rivalInput.calc();
++    }
+ }
+ 
+ /// @addr{0x805237E8}
+ void KPadDirector::calcPads() {
+     m_ghostController->calc();
+     m_hostController->calc();
++    if (m_rivalController) {
++        m_rivalController->calc();
++    }
+ }
+ 
+ /// @addr{0x80523690}
+ void KPadDirector::reset() {
+     m_playerInput.reset();
++    if (m_rivalController) {
++        m_rivalInput.reset();
++    }
+ }
+ 
+ /// @addr{0x80524580}
+@@ -38,6 +47,11 @@ void KPadDirector::setHostPad(bool driftIsAuto) {
+     m_playerInput.setHostController(m_hostController, driftIsAuto);
+ }
+ 
++void KPadDirector::setRivalPad(bool driftIsAuto) {
++    m_rivalController = EGG::egg_new<KPadHostController>();
++    m_rivalInput.setHostController(m_rivalController, driftIsAuto);
++}
++
+ /// @addr{0x8052313C}
+ KPadDirector *KPadDirector::CreateInstance() {
+     ASSERT(!s_instance);
+diff --git a/source/game/system/KPadDirector.hh b/source/game/system/KPadDirector.hh
+index 8cbc005..3e2fc8b 100644
+--- a/source/game/system/KPadDirector.hh
++++ b/source/game/system/KPadDirector.hh
+@@ -28,16 +28,17 @@ public:
+     void startGhostProxies();
+     void endGhostProxies();
+ 
+-    [[nodiscard]] const KPadPlayer &playerInput() const {
+-        return m_playerInput;
++    [[nodiscard]] const KPadPlayer &playerInput(unsigned index = 0) const {
++        return index == 0 ? m_playerInput : m_rivalInput;
+     }
+ 
+-    [[nodiscard]] KPadHostController *hostController() {
+-        return m_hostController;
++    [[nodiscard]] KPadHostController *hostController(unsigned index = 0) {
++        return index == 0 ? m_hostController : m_rivalController;
+     }
+ 
+     void setGhostPad(const u8 *inputs, bool driftIsAuto);
+     void setHostPad(bool driftIsAuto);
++    void setRivalPad(bool driftIsAuto);
+ 
+     static KPadDirector *CreateInstance();
+     static void DestroyInstance();
+@@ -53,6 +54,8 @@ private:
+     ~KPadDirector() override;
+ 
+     KPadPlayer m_playerInput;
++    KPadPlayer m_rivalInput;
++    KPadHostController *m_rivalController = nullptr;
+     KPadGhostController *m_ghostController;
+     KPadHostController *m_hostController;
+ 
+diff --git a/source/game/system/RaceConfig.cc b/source/game/system/RaceConfig.cc
+index b323386..369ce60 100644
+--- a/source/game/system/RaceConfig.cc
++++ b/source/game/system/RaceConfig.cc
+@@ -22,6 +22,9 @@ void RaceConfig::initRace() {
+     }
+ 
+     initControllers();
++    if (m_raceScenario.playerCount == 2) {
++        KPadDirector::Instance()->setRivalPad(m_raceScenario.players[1].driftIsAuto);
++    }
+ }
+ 
+ /// @addr{0x8052F4E8}
+diff --git a/source/game/system/RaceManager.cc b/source/game/system/RaceManager.cc
+index bdbc236..7100e20 100644
+--- a/source/game/system/RaceManager.cc
++++ b/source/game/system/RaceManager.cc
+@@ -14,19 +14,21 @@ namespace Kinoko::System {
+ /// @addr{0x80532F88}
+ void RaceManager::init() {
+     m_player.init();
++    m_hasRival = RaceConfig::Instance()->raceScenario().playerCount == 2;
++    if (m_hasRival) {
++        m_rival.init();
++    }
+ }
+ 
+ /// @addr{0x805362DC}
+-/// @todo When expanding to other gamemodes, we will need to pass the player index
+-void RaceManager::findKartStartPoint(EGG::Vector3f &pos, EGG::Vector3f &angles) {
+-    u32 placement = 1;
+-    u32 playerCount = 1;
++void RaceManager::findKartStartPoint(EGG::Vector3f &pos, EGG::Vector3f &angles, u8 index) {
++    u8 playerCount = RaceConfig::Instance()->raceScenario().playerCount;
+     u32 startPointIdx = 0;
+ 
+     MapdataStartPoint *kartpoint = CourseMap::Instance()->getStartPoint(startPointIdx);
+ 
+     if (kartpoint) {
+-        kartpoint->findKartStartPoint(pos, angles, placement - 1, playerCount);
++        kartpoint->findKartStartPoint(pos, angles, index, playerCount);
+     } else {
+         pos.setZero();
+         angles = EGG::Vector3f::ex;
+@@ -34,9 +36,10 @@ void RaceManager::findKartStartPoint(EGG::Vector3f &pos, EGG::Vector3f &angles)
+ }
+ 
+ /// @addr{0x80533C6C}
+-void RaceManager::endPlayerRace(u32 /*idx*/) {
+-    // We only have one player, so most of the logic is much simpler
+-    m_stage = Stage::FinishGlobal;
++void RaceManager::endPlayerRace(u32 idx) {
++    if (idx == 0) {
++        m_stage = Stage::FinishGlobal;
++    }
+ }
+ 
+ /// @addr{0x805331B4}
+@@ -45,6 +48,9 @@ void RaceManager::calc() {
+ 
+     m_timerManager.calc();
+     m_player.calc();
++    if (m_hasRival) {
++        m_rival.calc();
++    }
+ 
+     switch (m_stage) {
+     case Stage::Intro:
+@@ -68,8 +74,8 @@ void RaceManager::calc() {
+ }
+ 
+ /// @addr{0x8053621C}
+-MapdataJugemPoint *RaceManager::jugemPoint() const {
+-    s8 jugemId = std::max<s8>(m_player.jugemId(), 0);
++MapdataJugemPoint *RaceManager::jugemPoint(u8 index) const {
++    s8 jugemId = std::max<s8>(player(index).jugemId(), 0);
+     return System::CourseMap::Instance()->getJugemPoint(static_cast<u16>(jugemId));
+ }
+ 
+@@ -101,7 +107,7 @@ RaceManager::~RaceManager() {
+ }
+ 
+ /// @addr{0x80533ED8}
+-RaceManager::Player::Player() {
++RaceManager::Player::Player(u8 index) : m_index(index) {
+     m_checkpointId = 0;
+     m_raceCompletion = 0.0f;
+     m_checkpointFactor = -1.0f;
+@@ -119,7 +125,7 @@ RaceManager::Player::Player() {
+     m_currentLap = 0;
+     m_maxLap = 1;
+     m_drivingWrongWay = false;
+-    m_inputs = &KPadDirector::Instance()->playerInput();
++    m_inputs = &KPadDirector::Instance()->playerInput(index);
+ }
+ 
+ /// @addr{0x80534194}
+@@ -127,7 +133,7 @@ void RaceManager::Player::init() {
+     auto *courseMap = CourseMap::Instance();
+ 
+     if (courseMap->getCheckPointCount() != 0 && courseMap->getCheckPathCount() != 0) {
+-        const EGG::Vector3f &pos = Kart::KartObjectManager::Instance()->object(0)->pos();
++        const EGG::Vector3f &pos = Kart::KartObjectManager::Instance()->object(m_index)->pos();
+         f32 distanceRatio;
+         s16 checkpointId = courseMap->findSector(pos, 0, distanceRatio);
+ 
+@@ -140,8 +146,11 @@ void RaceManager::Player::init() {
+ 
+ /// @addr{0x80535304}
+ void RaceManager::Player::calc() {
++    if (m_index != 0 && m_raceTimer.valid) {
++        return;
++    }
+     auto *courseMap = CourseMap::Instance();
+-    const auto *kart = Kart::KartObjectManager::Instance()->object(0);
++    const auto *kart = Kart::KartObjectManager::Instance()->object(m_index);
+ 
+     if (courseMap->getCheckPointCount() == 0 || courseMap->getCheckPathCount() == 0 ||
+             kart->status().onBit(Kart::eStatus::BeforeRespawn)) {
+@@ -275,7 +284,7 @@ void RaceManager::Player::incrementLap() {
+         return;
+     }
+ 
+-    const auto *kart = Kart::KartObjectManager::Instance()->object(0);
++    const auto *kart = Kart::KartObjectManager::Instance()->object(m_index);
+     u16 addMs = CourseMap::Instance()->getCheckPointEntryOffsetMs(m_checkpointId, kart->pos(),
+             kart->prevPos());
+ 
+@@ -296,7 +305,7 @@ void RaceManager::Player::incrementLap() {
+ /// @addr{0x805347F4}
+ void RaceManager::Player::endRace(const Timer &finishTime) {
+     m_raceTimer = finishTime;
+-    RaceManager::Instance()->endPlayerRace(0);
++    RaceManager::Instance()->endPlayerRace(m_index);
+ }
+ 
+ RaceManager *RaceManager::s_instance = nullptr; ///< @addr{0x809BD730}
+diff --git a/source/game/system/RaceManager.hh b/source/game/system/RaceManager.hh
+index cfc7b36..745ed4f 100644
+--- a/source/game/system/RaceManager.hh
++++ b/source/game/system/RaceManager.hh
+@@ -30,7 +30,7 @@ class RaceManager : EGG::Disposer {
+ public:
+     class Player {
+     public:
+-        Player();
++        explicit Player(u8 index);
+ 
+         virtual ~Player() {}
+ 
+@@ -84,6 +84,7 @@ public:
+         void incrementLap();
+         void endRace(const Timer &finishTime);
+ 
++        u8 m_index;
+         u16 m_checkpointId;
+         f32 m_raceCompletion;
+         f32 m_checkpointFactor; ///< The proportion of a lap for the current checkpoint
+@@ -109,7 +110,7 @@ public:
+ 
+     void init();
+ 
+-    void findKartStartPoint(EGG::Vector3f &pos, EGG::Vector3f &angles);
++    void findKartStartPoint(EGG::Vector3f &pos, EGG::Vector3f &angles, u8 index);
+     void endPlayerRace(u32 idx);
+ 
+     void calc();
+@@ -120,7 +121,7 @@ public:
+                 static_cast<std::underlying_type_t<Stage>>(stage);
+     }
+ 
+-    [[nodiscard]] MapdataJugemPoint *jugemPoint() const;
++    [[nodiscard]] MapdataJugemPoint *jugemPoint(u8 index) const;
+ 
+     /// @beginGetters
+     /// @addr{0x80533090}
+@@ -132,8 +133,8 @@ public:
+         return m_random;
+     }
+ 
+-    [[nodiscard]] const Player &player() const {
+-        return m_player;
++    [[nodiscard]] const Player &player(u8 index = 0) const {
++        return index == 0 ? m_player : m_rival;
+     }
+ 
+     [[nodiscard]] const TimerManager &timerManager() const {
+@@ -164,7 +165,9 @@ private:
+     ~RaceManager() override;
+ 
+     Random m_random;
+-    Player m_player;
++    Player m_player{0};
++    Player m_rival{1};
++    bool m_hasRival = false;
+     TimerManager m_timerManager;
+     Stage m_stage;
+     u16 m_introTimer;
+diff --git a/source/game/kart/KartMove.cc b/source/game/kart/KartMove.cc
+index 5459f45..aea3a07 100644
+--- a/source/game/kart/KartMove.cc
++++ b/source/game/kart/KartMove.cc
+@@ -347,7 +350,7 @@ void KartMove::calc() {
+ void KartMove::calcRespawnStart() {
+     constexpr float RESPAWN_HEIGHT = 700.0f;
+ 
+-    const auto *jugemPoint = System::RaceManager::Instance()->jugemPoint();
++    const auto *jugemPoint = System::RaceManager::Instance()->jugemPoint(param()->playerIdx());
+     const EGG::Vector3f &jugemPos = jugemPoint->pos();
+     const EGG::Vector3f &jugemRot = jugemPoint->rot();
+ 

@@ -1,0 +1,486 @@
+#include "psp_native_cup_page.h"
+
+#include <pspgu.h>
+
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <string_view>
+
+namespace PspNativeMenu {
+namespace {
+
+constexpr unsigned kLabelOffset = 112;
+constexpr uint32_t kWhite = 0xffffffff, kBlack = 0xff131313;
+struct Quad {
+    float x, y, w, h, u, v, uw, vh;
+    uint32_t color;
+};
+struct Vertex {
+    float u, v;
+    uint32_t color;
+    float x, y, z;
+};
+
+class Batch {
+public:
+    void Sprite(float x, float y, float w, float h, float u, float v, float uw, float vh,
+                uint32_t color = kWhite)
+    {
+        if (size_ < items_.size()) items_[size_++] = {x, y, w, h, u, v, uw, vh, color};
+    }
+
+    bool Draw(const void* texels, unsigned width = kCupUiWidth, unsigned height = kCupUiHeight)
+    {
+        if (!size_) return true;
+        auto* start = static_cast<Vertex*>(sceGuGetMemory(size_ * 2 * sizeof(Vertex)));
+        if (!start) return false;
+        auto* vertex = start;
+        for (size_t i = 0; i < size_; ++i) {
+            const auto& s = items_[i];
+            *vertex++ = {s.u, s.v, s.color, s.x, s.y, 0};
+            *vertex++ = {s.u + s.uw, s.v + s.vh, s.color, s.x + s.w, s.y + s.h, 0};
+        }
+        if (texels) {
+            sceGuEnable(GU_TEXTURE_2D);
+            sceGuTexMode(GU_PSM_4444, 0, 0, GU_FALSE);
+            sceGuTexImage(0, width, height, width, texels);
+            sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+            const auto filter = width == kCupUiWidth ? GU_NEAREST : GU_LINEAR;
+            sceGuTexFilter(filter, filter);
+            sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+            sceGuTexFlush();
+        } else {
+            sceGuDisable(GU_TEXTURE_2D);
+        }
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF |
+                                  GU_TRANSFORM_2D, size_ * 2, nullptr, start);
+        size_ = 0;
+        return true;
+    }
+
+private:
+    std::array<Quad, 320> items_;
+    size_t size_ = 0;
+};
+
+std::string_view Label(std::span<const uint8_t> ui, unsigned index)
+{
+    const auto* start = reinterpret_cast<const char*>(ui.data() + kLabelOffset + index * kCupLabelStride);
+    const auto* end = static_cast<const char*>(std::memchr(start, 0, kCupLabelStride));
+    return {start, end ? size_t(end - start) : kCupLabelStride};
+}
+
+void Text(Batch& batch, std::span<const uint8_t> ui, std::string_view text,
+          float x, float y, float scale, uint32_t color, bool centered = false)
+{
+    const auto glyph = [](unsigned char ch) -> unsigned { return ch >= 32 && ch <= 126 ? ch - 32 : 31; };
+    if (centered)
+        for (unsigned char ch : text) x -= ui[16 + glyph(ch)] * scale * 0.5f;
+    for (unsigned char ch : text) {
+        const unsigned i = glyph(ch);
+        if (i) batch.Sprite(x, y, 16 * scale, 16 * scale, (i % 32) * 16, (i / 32) * 16,
+                            16, 16, color);
+        x += ui[16 + i] * scale;
+    }
+}
+
+void DrawChrome(Batch& batch, std::span<const uint8_t> ui, unsigned titleIndex)
+{
+    batch.Sprite(0, 0, 128, 38, 0, 48, 8, 40);
+    batch.Sprite(128, 0, 116, 38, 8, 48, 116, 40);
+    batch.Sprite(244, 0, 236, 38, 124, 48, 8, 40);
+    batch.Sprite(365, 0, 115, 24, 264, 48, 128, 30);
+    batch.Sprite(132, 233, 348, 17, 152, 91, 96, 1);
+    batch.Sprite(0, 227, 109, 45, 132, 88, 8, -40);
+    batch.Sprite(109, 227, 83, 45, 140, 88, 116, -40);
+    batch.Sprite(192, 227, 288, 45, 256, 88, 8, -40);
+    batch.Sprite(379, 248, 101, 24, 392, 48, -128, 30);
+    batch.Sprite(25, 234, 105, 24, 0, 91, 104, 25);
+    const auto title = Label(ui, titleIndex);
+    Text(batch, ui, title, 24, 13, 1.05f, kBlack);
+    Text(batch, ui, title, 26, 13, 1.05f, kBlack);
+    Text(batch, ui, title, 25, 14, 1.05f, kBlack);
+    Text(batch, ui, title, 25, 12, 1.05f, kWhite);
+    batch.Sprite(43, 239, 16, 14, 112, 91, 32, 32);
+    Text(batch, ui, Label(ui, 1), 65, 237, 1.0f, kBlack);
+}
+
+void DrawSelectionBorder(Batch& batch, float left, float top, float width, float height)
+{
+    batch.Sprite(left, top, width, 3, 400, 48, 48, 1);
+    batch.Sprite(left, top + height - 3, width, 3, 400, 71, 48, 1);
+    batch.Sprite(left, top + 3, 3, height - 6, 400, 49, 1, 22);
+    batch.Sprite(left + width - 3, top + 3, 3, height - 6, 447, 49, 1, 22);
+}
+
+void DrawFocusGlint(Batch& batch, float left, float top, float width, uint32_t now)
+{
+    constexpr uint32_t period = 2600000, sweep = 900000;
+    const uint32_t phase = now % period;
+    if (phase >= sweep) return;
+    const float t = float(phase) / sweep;
+    const float span = width * 0.38f;
+    const float x = left + (width - span) * t;
+    const auto opacity = static_cast<uint32_t>(175 * (1.0f - (2 * t - 1) * (2 * t - 1)));
+    batch.Sprite(x, top, span, 8, 0, 120, 96, 8, 0xffffffu | opacity << 24);
+}
+
+void DrawClass(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
+               unsigned options, uint32_t now)
+{
+    const bool mirror = page.Unlocked() & 8;
+    for (unsigned option = 0; option < (mirror ? 4u : 3u); ++option) {
+        const float highlight = page.Highlight(option, now);
+        const float halfWidth = 179 + 20 * highlight;
+        const float left = 240 - halfWidth;
+        const float top = 49 + option * (mirror ? 44 : 55);
+        const float height = (mirror ? 35 : 40) + 3 * highlight;
+        DrawSelectionBorder(batch, left, top, 2 * halfWidth, height);
+        if (option == page.Focus()) DrawFocusGlint(batch, left, top, 2 * halfWidth, now);
+        batch.Sprite(left + 23, top + 5, 30, 29, 144 + option * 28, 96, 28, 28);
+        const unsigned label = 50 + 3 * option;
+        Text(batch, ui, Label(ui, label), 352 + 8 * highlight, top + 2, 1.25f, kWhite, true);
+        const unsigned subtitle = options & (1u << option) ? 57 : label + 1;
+        Text(batch, ui, Label(ui, subtitle), 352 + 8 * highlight, top + 20, 0.82f, kWhite, true);
+    }
+    const unsigned selected = page.Focus();
+    const unsigned description = options & (1u << selected) ? 62 + selected : 52 + 3 * selected;
+    Text(batch, ui, Label(ui, description), 305, 234, 0.88f, kWhite, true);
+    if (options & kClassSwitchAvailable) Text(batch, ui, "START  Switch", 382, 24, 0.82f, kWhite, true);
+}
+
+void DrawDriver(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
+                const DriverView& driver, uint32_t now)
+{
+    const bool narrow = driver.columns == 4;
+    const unsigned count = narrow ? driver.ids.size() : std::size(kDriverRoster);
+    for (unsigned tile = 0; tile < count; ++tile) {
+        const unsigned id = driver.ids[tile];
+        const float highlight = page.Highlight(tile, now);
+        const float center = (narrow ? 169 : 235) + (tile % driver.columns) * (narrow ? 80 : 149);
+        const float top = 38 + (tile / driver.columns) * 32.4f;
+        const float halfWidth = (narrow ? 36.0f : 57.5f) + 4 * highlight;
+        const float left = center - halfWidth;
+        const float height = 26 + 4 * highlight;
+        DrawSelectionBorder(batch, left, top, 2 * halfWidth, height);
+        if (tile == page.Focus()) {
+            batch.Sprite(left + 3, top + 3, 2 * halfWidth - 6, height - 6,
+                         400, 48, 48, 24, 0x735d9c9c);
+            DrawFocusGlint(batch, left, top, 2 * halfWidth, now);
+        }
+        const float size = 26 + 3 * highlight;
+        if (id < kAllDrivers.size()) {
+            batch.Sprite(center - size * 0.5f, top + (height - size) * 0.5f, size, size,
+                         144 + id % 12 * 30, 96 + id / 12 * 16, 24, 16);
+        } else {
+            Text(batch, ui, "?", center, top + 4, 1.0f, kWhite, true);
+        }
+    }
+    batch.Sprite(18, 197, 145, 19, 152, 91, 96, 1, 0xffa6a8aa);
+    Text(batch, ui, Label(ui, 2 + driver.ids[page.Focus()]), 90, 198, 1.02f, kWhite, true);
+}
+
+void DrawKart(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
+              const KartView& kart, uint32_t now)
+{
+    const auto& selected = kart.tiles[page.Focus()];
+    for (unsigned stat = 0; stat < selected.bars.size(); ++stat) {
+        const float y = 53 + 18 * stat;
+        Text(batch, ui, Label(ui, 2 + stat), 12, y, 0.85f, kWhite);
+        batch.Sprite(12, y + 11, 94, 6, 266, 80, 96, 8);
+        const float filled = 94 * selected.bars[stat];
+        if (filled > 0) batch.Sprite(13, y + 13, filled * 0.97f, 3, 368, 80, 8, 8, 0xff65d9ff);
+    }
+    batch.Sprite(13, 195, 172, 24, 152, 91, 96, 1, 0xffaaaaaa);
+    Text(batch, ui, Label(ui, 9 + selected.id), 99, 199, 0.95f, kWhite, true);
+    const unsigned visible = kart.rows;
+    const float tileHeight = visible <= 3 ? 53 : 29;
+    const float center = kart.columns == 1 ? 351 : 294;
+    const float pitch = kart.columns == 1 ? 0 : 117;
+    for (unsigned row = 0; row < visible; ++row) {
+        for (unsigned col = 0; col < kart.columns; ++col) {
+            const unsigned index = row * kart.columns + col;
+            const unsigned id = kart.tiles[index].id;
+            const float highlight = page.Highlight(index, now);
+            const float half = (kart.columns == 1 ? 103 : 53) + 3 * highlight;
+            const float x = center + col * pitch;
+            const float top = 38 + row * (tileHeight + 3);
+            const float left = x - half;
+            DrawSelectionBorder(batch, left, top, 2 * half, tileHeight);
+            if (index == page.Focus()) DrawFocusGlint(batch, left, top, 2 * half, now);
+            if (id >= 36) {
+                Text(batch, ui, "?", x, top + 5, 1.2f, kWhite, true);
+                continue;
+            }
+
+            const float iconW = visible <= 3 ? 78 : 45;
+            const float iconH = visible <= 3 ? 37 : 21;
+            batch.Sprite(x - 0.5f * iconW, top + 1, iconW, iconH,
+                         144 + id % 18 * 20, 96 + id / 18 * 16, 20, 16);
+            Text(batch, ui, Label(ui, 9 + id), x, top + iconH, 0.73f, kWhite, true);
+        }
+    }
+}
+
+void DrawLicence(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
+                 const MenuExtras& extras, uint32_t now)
+{
+    {
+        const auto& card = extras.licence;
+        constexpr unsigned slot = 0;
+        const float glow = page.Highlight(slot, now);
+        const float left = 40 - 3 * glow;
+        const float top = 44 - 2 * glow;
+        const float width = 190 + 6 * glow;
+        const float height = 86 + 4 * glow;
+        const uint32_t color = slot == page.Focus() ? kWhite : 0xffaab9c6;
+        if (!card.occupied) {
+            batch.Sprite(left + 5, top + 5, width - 10, height - 10, 511, 95, 1, 1, 0xff24211b);
+            DrawSelectionBorder(batch, left, top, width, height);
+            Text(batch, ui, Label(ui, 2), left + width / 2, top + 33, 1.35f, kWhite, true);
+        } else {
+            batch.Sprite(left, top, width, height, 266, 80, 184, 48, color);
+            const auto name = card.name[0] ? std::string_view(card.name.data()) : "Player";
+            Text(batch, ui, name, left + width * 0.66f, top + 5, 1.0f, kWhite, true);
+            for (unsigned cup = 0; cup < 8; ++cup)
+                batch.Sprite(left + width * (0.39f + 0.069f * cup), top + 35, 9, 9,
+                             144 + 14 * cup, 98, 14, 14);
+            constexpr std::string_view classes[] = {"50cc", "100cc", "150cc", "Mirror"};
+            for (unsigned engine = 0; engine < 4; ++engine) {
+                const float y = top + 41 + engine * 9.2f;
+                Text(batch, ui, classes[engine], left + width * 0.20f, y, 0.60f, kWhite, true);
+                for (unsigned cup = 0; cup < 8; ++cup) {
+                    if (!(card.completed[engine] & (1u << cup))) continue;
+                    batch.Sprite(left + width * (0.403f + 0.069f * cup), y + 4,
+                                 5, 4, 511, 95, 1, 1, 0xff58c9ff);
+                }
+            }
+        }
+        if (slot == page.Focus()) DrawFocusGlint(batch, left + 6, top + 2, width - 12, now);
+    }
+    const float optionScale = 36 + 6 * page.Highlight(4, now);
+    batch.Sprite(424 - optionScale / 2, 30 - optionScale / 2, optionScale, optionScale,
+                 452, 48, 44, 40);
+    Text(batch, ui, Label(ui, 3), 385, 30, 0.84f, kWhite, true);
+}
+
+void DrawMii(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
+             const MenuExtras& extras, uint32_t now)
+{
+    for (unsigned tab = 0; tab < 2; ++tab) {
+        const float left = 49 + 143 * tab;
+        batch.Sprite(left, 48, 108, 26, 511, 95, 1, 1,
+                     tab == extras.miiTab ? 0xff655022 : 0xff303030);
+        DrawSelectionBorder(batch, left, 48, 108, 26);
+        if (page.Focus() == 10 + tab) DrawFocusGlint(batch, left, 48, 108, now);
+        Text(batch, ui, Label(ui, 2 + tab), left + 54, 54, 0.95f, kWhite, true);
+    }
+    for (unsigned index = 0; index < extras.miiCount; ++index) {
+        const float glow = page.Highlight(index, now);
+        const float x = 100 + 70 * (index % 5);
+        const float y = 112 + 57 * (index / 5);
+        const float size = 44 + 7 * glow;
+        const float left = x - size / 2, top = y - size / 2;
+        batch.Sprite(left, top, size, size, 511, 95, 1, 1, 0xff40372a);
+        DrawSelectionBorder(batch, left, top, size, size);
+        if (index == page.Focus()) DrawFocusGlint(batch, left, top, size, now);
+        const bool decoded = extras.miiPortraits & (1u << index);
+        batch.Sprite(left + 4, top + 4, size - 8, size - 8,
+                     decoded ? 144 + index * 32 : 452, decoded ? 96 : 48,
+                     decoded ? 32 : 44, decoded ? 32 : 40);
+        if (!decoded) {
+            const char number[] = {char('0' + (index + 1) / 10), char('0' + (index + 1) % 10), 0};
+            Text(batch, ui, number + (index < 9), x + size * 0.26f, top + size - 14,
+                 0.75f, kWhite, true);
+        }
+    }
+    if (!extras.miiCount)
+        Text(batch, ui, "No Miis", 235, 130, 1.05f, kWhite, true);
+}
+
+struct DriftPanel {
+    float left, top, width, height;
+};
+
+DriftPanel Panel(unsigned option, float highlight)
+{
+    const float halfWidth = 124 + 14 * highlight;
+    return {319 - halfWidth, 53 + option * 83.0f, 2 * halfWidth, 70 + 4 * highlight};
+}
+
+bool DrawDriftStills(Batch& batch, const uint8_t* pixels, const CupPage& page, uint32_t now)
+{
+    for (unsigned option = 0; option < 2; ++option) {
+        const float highlight = page.Highlight(option, now);
+        const auto [left, top, width, height] = Panel(option, highlight);
+        const auto shade = static_cast<uint32_t>(105 + 81 * highlight);
+        const auto color = 0xff000000u | shade * 0x010101u;
+        batch.Sprite(left + 3, top + 3, width - 6, height - 6,
+                     64 * option + 0.5f, 0.5f, 63.0f, 31.0f, color);
+    }
+    return batch.Draw(pixels, kDriftStillWidth, kDriftStillHeight);
+}
+
+void DrawDrift(Batch& batch, std::span<const uint8_t> ui, const CupPage& page, uint32_t now)
+{
+    for (unsigned option = 0; option < 2; ++option) {
+        const float highlight = page.Highlight(option, now);
+        const auto [left, top, width, height] = Panel(option, highlight);
+        DrawSelectionBorder(batch, left, top, width, height);
+        if (option == page.Focus()) DrawFocusGlint(batch, left, top, width, now);
+        Text(batch, ui, Label(ui, 43 + option), 319, top + height - 24,
+             1.24f + 0.15f * highlight, kWhite, true);
+    }
+    Text(batch, ui, Label(ui, 45), 430, 25, 0.95f,
+         page.Focus() == 2 ? 0xff7de4ff : kWhite, true);
+    Text(batch, ui, Label(ui, 46 + page.Focus()), 305, 234, 0.88f, kWhite, true);
+}
+
+} // namespace
+
+bool ValidateCupUi(std::span<const uint8_t> resource, MenuScreen screen)
+{
+    const char* magic = screen == MenuScreen::Driver ? "WCDRVU10" :
+                        screen == MenuScreen::Kart ? "WCKRTU10" :
+                        screen == MenuScreen::Licence ? "WCLICUI9" :
+                        screen == MenuScreen::Mii ? "WCMIIUI9" :
+                        screen == MenuScreen::Start ? "WCOKGU10" : "WCCUPUI9";
+    const bool legacyStart = resource.size() == kCupUiBytes && screen == MenuScreen::Start &&
+                             !std::memcmp(resource.data(), "WCOKGUI9", 8);
+    if (resource.size() != kCupUiBytes || (reinterpret_cast<uintptr_t>(resource.data()) & 15) ||
+        (!legacyStart && std::memcmp(resource.data(), magic, 8))) return false;
+    for (unsigned glyph = 0; glyph < 95; ++glyph)
+        if (!resource[16 + glyph] || resource[16 + glyph] > 32) return false;
+    for (unsigned label = 0; label < kCupLabelCount; ++label)
+        if (!std::memchr(resource.data() + kLabelOffset + label * kCupLabelStride, 0, kCupLabelStride)) return false;
+    return true;
+}
+
+bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
+                 const CupPage& page, const char* engineClass, unsigned classOptions, const MenuExtras& extras, uint32_t now)
+{
+    if (ui.size() != kCupUiBytes) return false;
+    const auto* pixels = ui.data() + kCupUiTextureOffset;
+    sceGuScissor(0, 0, 480, 272);
+    sceGuEnable(GU_SCISSOR_TEST);
+    sceGuDisable(GU_ALPHA_TEST);
+    sceGuDisable(GU_COLOR_TEST);
+    sceGuDisable(GU_COLOR_LOGIC_OP);
+    sceGuDisable(GU_CULL_FACE);
+    sceGuDisable(GU_DEPTH_TEST);
+    sceGuDisable(GU_STENCIL_TEST);
+    sceGuDisable(GU_DITHER);
+    sceGuPixelMask(0);
+    sceGuEnable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+
+    constexpr float gridX = 226, gridY = 44, columnWidth = 62, rowHeight = 49;
+    Batch batch;
+    if (screen == MenuScreen::Loading) {
+        DrawChrome(batch, ui, 0);
+        Text(batch, ui, "Loading race...", 240, 119, 1.42f, kWhite, true);
+        return batch.Draw(pixels);
+    }
+    if (screen == MenuScreen::Records) {
+        DrawChrome(batch, ui, 3);
+        Text(batch, ui, "Grand Prix records", 240, 27, 1.28f, kWhite, true);
+        DrawLicence(batch, ui, page, extras, now);
+        return batch.Draw(pixels);
+    }
+    if (screen == MenuScreen::Mii) {
+        DrawChrome(batch, ui, 0);
+        DrawMii(batch, ui, page, extras, now);
+        return batch.Draw(pixels);
+    }
+    if (screen == MenuScreen::Licence) {
+        DrawChrome(batch, ui, 0);
+        DrawLicence(batch, ui, page, extras, now);
+        return batch.Draw(pixels);
+    }
+    if (screen == MenuScreen::Kart) {
+        DrawChrome(batch, ui, 0);
+        DrawKart(batch, ui, page, extras.kart, now);
+        return batch.Draw(pixels);
+    }
+    if (screen == MenuScreen::Driver) {
+        DrawChrome(batch, ui, 0);
+        DrawDriver(batch, ui, page, extras.driver, now);
+        return batch.Draw(pixels);
+    }
+    if (screen == MenuScreen::Class) {
+        DrawChrome(batch, ui, 49);
+        DrawClass(batch, ui, page, classOptions, now);
+        return batch.Draw(pixels);
+    }
+    if (screen == MenuScreen::Drift) {
+        if (!DrawDriftStills(batch, ui.data() + kDriftStillOffset, page, now)) return false;
+        DrawChrome(batch, ui, 42);
+        DrawDrift(batch, ui, page, now);
+        return batch.Draw(pixels);
+    }
+    DrawChrome(batch, ui, 0);
+    for (unsigned cup = 0; cup < 8; ++cup) {
+        const float x = gridX + (cup % 4) * columnWidth;
+        const float y = gridY + (cup / 4) * rowHeight;
+        const float highlight = page.Highlight(cup, now);
+        const float emphasis = highlight * 4;
+        batch.Sprite(x - 23 - emphasis, y - 1, 46 + 2 * emphasis, 24,
+                     400, 48, 48, 24);
+        if (cup == page.Focus())
+            DrawFocusGlint(batch, x - 23 - emphasis, y - 1, 46 + 2 * emphasis, now);
+        const unsigned icon = page.Unlocked() & (1u << cup) ? cup : 8;
+        const float radius = 18 * (1.0f + highlight * 0.24f);
+        const float u = icon == 8 ? 448 : 256 + icon * 32;
+        const float v = icon == 8 ? 48 : 96;
+        batch.Sprite(x - radius, y - radius - highlight * 2.88f,
+                     2 * radius, 2 * radius, u, v, 32, 32);
+    }
+
+    const unsigned label = 2 + page.Focus() * 5;
+    const float x = gridX + (page.Focus() % 4) * columnWidth;
+    const float y = gridY + 12 + (page.Focus() / 4) * rowHeight;
+    Text(batch, ui, Label(ui, label), x + 1, y + 1, 0.98f, kBlack, true);
+    Text(batch, ui, Label(ui, label), x, y, 0.98f, kWhite, true);
+    for (unsigned course = 0; course < 4; ++course)
+        Text(batch, ui, Label(ui, label + 1 + course), 320, 119 + course * 29,
+             1.0f, kWhite, true);
+    char status[40];
+    const auto result = extras.cupResults[page.Focus()];
+    constexpr const char* trophies[] = {"Gold", "Silver", "Bronze", "?"};
+    constexpr const char* ranks[] = {"***", "**", "*", "A", "B", "C", "D", "E", "F"};
+    const auto trophy = result.played ? trophies[result.trophy & 3] : "?";
+    const auto rank = result.played && result.rank < std::size(ranks) ? ranks[result.rank] : "?";
+    std::snprintf(status, sizeof(status), "%s  Trophy: %s  Rank: %s", engineClass, trophy, rank);
+    Text(batch, ui, status, 248, 235, 0.88f, kBlack);
+    Text(batch, ui, status, 247, 234, 0.88f, kWhite);
+    if (screen == MenuScreen::Start) {
+        const bool authored = !std::memcmp(ui.data(), "WCOKGU10", 8);
+        batch.Sprite(0, 0, 480, 272, 511, 95, 1, 1, 0x65000000);
+        if (!authored) batch.Sprite(301, 135, 164, 24, 400, 48, 48, 24, 0xff757575);
+        if (!batch.Draw(pixels)) return false;
+
+        batch.Sprite(0, 20, 480, 12, 0, 24, 128, 8);
+        batch.Sprite(0, 243, 480, 12, 0, 32, 128, -8);
+        // The authored frame is 441×171 in layout units.
+        const float frameHeight = authored ? 192.0f * 171 / 441 : 65.0f;
+        batch.Sprite(284, 143.5f - frameHeight * .5f, 192, frameHeight, 0, 0, 128, 24);
+        if (!batch.Draw(ui.data() + kDriftStillOffset, 128, 32)) return false;
+
+        if (!authored) batch.Sprite(311, 135, 140, 14, 386, 80, 64, 14, 0xb8ffffff);
+        Text(batch, ui, Label(ui, 77), 22, 5, 1.0f, kWhite);
+        DrawFocusGlint(batch, 301, 115, 161, now);
+        Text(batch, ui, Label(ui, 78), 380, 129, 1.46f, kWhite, true);
+    }
+    return batch.Draw(pixels);
+}
+
+bool DrawNativeMenuFade(std::span<const uint8_t> ui, unsigned shade)
+{
+    if (!shade) return true;
+    Batch batch;
+    batch.Sprite(0, 0, 480, 272, 511, 95, 1, 1, shade << 24);
+    return batch.Draw(ui.data() + kCupUiTextureOffset);
+}
+
+} // namespace PspNativeMenu

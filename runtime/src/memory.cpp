@@ -92,6 +92,9 @@ extern "C" void PspTraceBootEpilogue(PspBootTracePoint phase, uint32_t address, 
         "host fiber trampoline", "host fiber resumed",
         "guest fiber entry", "guest fiber lookup", "guest fiber context loaded",
         "guest fiber interrupts restored", "guest fiber dispatch",
+        "host fiber assembly probe start", "host fiber assembly probe returned",
+        "host fiber C entry probe start", "host fiber C entry probe returned",
+        "host fiber kernel timer probe start", "host fiber kernel timer probe returned",
     };
     static_assert(std::size(names) == static_cast<uint32_t>(PspBootTracePoint::Count));
     const auto index = static_cast<uint32_t>(phase);
