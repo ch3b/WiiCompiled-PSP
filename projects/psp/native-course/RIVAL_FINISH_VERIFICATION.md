@@ -78,6 +78,17 @@ The PAL caller for both contact routines is `Kart::Player::ApplyPhysics` (`80596
 
 In native Kinoko, `source/game/field/ObjectCollisionKart.cc` already owns vehicle-specific hulls and pose/scale transforms. Its current transform can be skipped when there is no nearby course object, so exposing the cached hull alone would risk stale geometry for racer contact. `source/game/kart/KartParam.hh` exposes vehicle weight, and `source/game/kart/KartDynamics.cc` has linear and angular force accumulators. The missing native contracts are the reference's eligible-pair iterator, the per-kart contact accumulator and its application phase, and which accepted contact produces an effects cue. The candidate interface to review with Race FX is a read-only cue associated with the two stable racer indices after simulation accepts contact. The source audit has not established the cue's payload or suppression cadence.
 
+### Private 50cc reference capture and native probe
+
+The private WiiCompiled host ran normal-menu 50cc Mushroom Cup on Luigi Circuit with Mario, Standard Kart M and Automatic drift. LLDB observed entry and return for `80785D8C`, `8056F7F0` and `80597D4C`. It ran on the desktop reference process only and used a private NAND and configuration. The debugger and concurrent desktop reference prevent an FPS comparison.
+
+- `build-psp/ai-lane/contact-reference/contact-grid.jsonl` contains 90 completed iterator calls with null returns and 90 completed force calls. The sampled 12-byte field at player offset 72 was zero before and after each force call. This is a no-candidate baseline.
+- `build-psp/ai-lane/contact-reference/contact-pairs.jsonl` contains 90 completed iterator calls with 13 non-null returns, 14 completed pair checks and 76 completed force calls. The first pair call enabled the other breakpoints, which explains the extra pair. The same force field stayed zero. A candidate or pair-check entry is not proof of accepted contact. These snapshots retain raw guest identities and fields. They do not establish mapped stable racer IDs, per-kart velocities or an impact cue.
+
+Use the private scripts `capture_contact.py` and `capture_pair.py` in that run directory with LLDB on the existing Apple Silicon reference binary. Load the former for the grid baseline and the latter before GO for the first candidate window. Launch with `--trace-gameplay` and select the normal GP menu. The reference process exited after capture.
+
+The private native EBOOT in `build-psp/ai-lane/contact-native-run` gates logging on `qa-contact-trace`. The probe refreshes the existing hulls from live poses independent of course-object proximity. It records stable slots 0 and 1, positions, velocities, external velocities, overlap and separation before and after a normal simulation tick. It introduces no force response or effects. Running it in PPSSPP is pending an assigned window. Reference bytes and native tick snapshots do not yet provide a matched side rub, rear tap, or near miss.
+
 ## Reproduce
 
 Build `build-kinoko.sh` against a private Kinoko checkout, then run `build-drive.sh` with `PSP_RACE_BENCH=1`, the local Mario archive in `PSP_MARIO_KART_ARCHIVE`, and the normal Luigi, course, Common and menu pack inputs described in the [native course README](README.md). The cooked `EBOOT.PBP` SHA-256 in this run is `bc4a8ea4ef51743ab58af5264def39d0ba27186a6ae012873827a2b83cd9b6d1`. The `rival.route` SHA-256 is `c5901fc99b3a9e6f9083b05f1e64399fbe04a1a8bbe7023e59fcfe0b8c4a370f`.
