@@ -213,6 +213,11 @@ public:
                     [rows](auto view) { return ValidateClassView(view, rows); });
     }
 
+    bool LoadDriver()
+    {
+        return Load("driver.view", kDriverViewBytes, ValidateDriverView);
+    }
+
     std::span<const uint8_t> Data() const { return view_; }
 
 private:
@@ -236,6 +241,7 @@ private:
     static_assert(ModeViewBytes(MenuScreen::Main) % sizeof(Block) == 0);
     static_assert(ModeViewBytes(MenuScreen::SinglePlayer) % sizeof(Block) == 0);
     static_assert(ClassViewBytes(3) % sizeof(Block) == 0 && ClassViewBytes(4) % sizeof(Block) == 0);
+    static_assert(kDriverViewBytes % sizeof(Block) == 0);
     std::unique_ptr<Block[]> data_;
     std::span<const uint8_t> view_;
 };
@@ -415,6 +421,7 @@ public:
         extras_.cupResults = Profile().cups[request_.engine];
         page_.Reset(initial, available);
         extras_.modeView = {};
+        extras_.driverView = screen == MenuScreen::Driver ? driverView_.Data() : std::span<const uint8_t>{};
         if (screen == MenuScreen::Drift) {
             Log("drift-movie", movie_.Open("drift.movie"));
         } else if (IsModePage(screen)) {
@@ -612,7 +619,12 @@ private:
 
     bool EnterDriver()
     {
+        if (!driverViewChecked_ && !extras_.licenceView.empty() && extras_.licenceView[7] == '2') {
+            driverViewChecked_ = true;
+            Log("driver-view", driverView_.LoadDriver());
+        }
         auto buttons = MakeDriverView(LicenceDrivers(), extras_.driver);
+        if (!driverView_.Data().empty()) Log("driver-columns", extras_.driver.columns);
         if (roster_.restricted) {
             const auto drivers = RaceDrivers(request_.engine);
             for (unsigned i = 0; i < extras_.driver.ids.size(); ++i) {
@@ -785,14 +797,11 @@ private:
             break;
         case MenuScreen::Driver: {
             const unsigned columns = extras_.driver.columns;
-            if (roster_.restricted) {
-                MoveGrid(columns, extras_.driver.ids.size() / columns,
-                         int(right) - int(left), int(down) - int(up), now);
+            if (roster_.restricted || columns != 2) {
+                MoveGrid(columns, 6, int(right) - int(left), int(down) - int(up), now);
                 break;
             }
-            if (columns == 2 && (left || right)) page_.MoveTo(current ^ 1, now);
-            if (columns == 4 && left && current % columns) page_.MoveTo(current - 1, now);
-            if (columns == 4 && right && current % columns + 1 < columns) page_.MoveTo(current + 1, now);
+            if (left || right) page_.MoveTo(current ^ 1, now);
             if (up && current >= columns) page_.MoveTo(current - columns, now);
             if (down) page_.MoveTo(current + columns, now);
             break;
@@ -886,9 +895,9 @@ private:
     CourseRoster roster_;
     MenuExtras extras_;
     MenuMovie movie_;
-    ModeView mainView_, singleView_, classView_;
+    ModeView mainView_, singleView_, classView_, driverView_;
     unsigned classRows_ = 0;
-    bool modeChecked_ = false;
+    bool modeChecked_ = false, driverViewChecked_ = false;
     CupPage page_;
     PspRaceRequest request_;
     MenuScreen screen_{}, pack_{};
