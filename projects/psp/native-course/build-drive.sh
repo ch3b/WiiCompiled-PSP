@@ -5,12 +5,17 @@ if [[ $# != 5 ]]; then
   printf 'Optional: PSP_KART_ROSTER=/path/to/roster.txt for extra driver/vehicle archives with Kinoko.\n' >&2
   printf 'Use PSP_KART_BANK=1 to build the full stock roster, or use both options for a subset.\n' >&2
   printf 'Use PSP_QA_DIRECT_COURSE=1 with Kinoko for private direct course QA.\n' >&2
+  printf 'Set PSP_QA_EXTRA_COURSES to truck_course, old_koopa_64 or both for direct-only course packs.\n' >&2
   exit 2
 fi
 source_dir=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$source_dir/../../.." && pwd)
 export PSPDEV="${PSPDEV:-$root/build-psp/pspdev}"
 export PATH="$PSPDEV/bin:$PATH"
+if [[ -n ${PSP_QA_EXTRA_COURSES:-} && ${PSP_QA_DIRECT_COURSE:-0} != 1 ]]; then
+  printf 'PSP_QA_EXTRA_COURSES requires PSP_QA_DIRECT_COURSE=1.\n' >&2
+  exit 2
+fi
 mkdir -p "$5"
 dest=$(cd "$5" && pwd)
 for pack in cup driver kart licence mii start; do
@@ -93,29 +98,43 @@ else
   manifest+=(collision.psp)
 fi
 "${PYTHON:-python3}" "$source_dir/pack-course.py" "$1" "$dest/decode-texture" "$dest/course.psp" --kart "$2" "${art_options[@]}"
-if [[ -n ${KINOKO_SOURCE:-} && ${PSP_GRAND_PRIX_CUP:-1} == 1 ]]; then
+if [[ -n ${KINOKO_SOURCE:-} ]]; then
   if [[ ${PSP_KART_BANK:-0} == 1 ]]; then
     successor_options=(--banked-scenery "${scenery_options[@]}")
   else
     successor_options=(--kart "$2" "${art_options[@]}")
   fi
-  for track in ${PSP_GP_SUCCESSORS:-farm}; do
-    original="$(dirname "$1")/${track}_course.szs"
-    track_dest="$dest/courses/$track"
+  pack_track() {
+    local track="$1" stem="$2"
+    local original="$(dirname "$course_archive")/$stem.szs" track_dest="$dest/courses/$track"
+    shift 2
     mkdir -p "$track_dest"
-    case "$track" in
-      farm) route=(0 1 2 5 6) ;;
-      kinoko) route=(0 1 3 4 5) ;;
-      factory) route=(0 1 2 4 9 10 15 14) ;;
-      *) printf 'Unknown Grand Prix successor: %s\n' "$track" >&2; exit 2 ;;
-    esac
-    "${PYTHON:-python3}" "$source_dir/pack-physics-archives.py" "$3" "$original" "$dest/Race"
+    "${PYTHON:-python3}" "$source_dir/pack-physics-archives.py" "$common_archive" "$original" "$dest/Race"
     "${PYTHON:-python3}" "$source_dir/pack-race-hud.py" "$race_ui_dir/Race_E.szs" "$race_ui_dir/Race.szs" \
       "$race_ui_dir/Font.szs" "$original" "$track_dest/race.ui" "${hud_options[@]}"
-    "${PYTHON:-python3}" "$source_dir/pack-bench-route.py" "$original" "$track_dest/rival.route" "${route[@]}"
+    "${PYTHON:-python3}" "$source_dir/pack-bench-route.py" "$original" "$track_dest/rival.route" "$@"
     "${PYTHON:-python3}" "$source_dir/pack-course.py" "$original" "$dest/decode-texture" \
       "$track_dest/course.psp" "${successor_options[@]}"
-    manifest+=("Race/Course/${track}_course.szs" "courses/$track/"{course.psp,race.ui,rival.route})
+    manifest+=("Race/Course/$stem.szs" "courses/$track/"{course.psp,race.ui,rival.route})
+  }
+  course_archive="$1"
+  common_archive="$3"
+  if [[ ${PSP_GRAND_PRIX_CUP:-1} == 1 ]]; then
+    for track in ${PSP_GP_SUCCESSORS:-farm}; do
+      case "$track" in
+        farm) pack_track farm farm_course 0 1 2 5 6 ;;
+        kinoko) pack_track kinoko kinoko_course 0 1 3 4 5 ;;
+        factory) pack_track factory factory_course 0 1 2 4 9 10 15 14 ;;
+        *) printf 'Unknown Grand Prix successor: %s\n' "$track" >&2; exit 2 ;;
+      esac
+    done
+  fi
+  for track in ${PSP_QA_EXTRA_COURSES:-}; do
+    case "$track" in
+      truck_course) pack_track truck_course truck_course 0 8 7 1 2 4 6 10 ;;
+      old_koopa_64) pack_track old_koopa_64 old_koopa_64 0 2 1 ;;
+      *) printf 'Unknown direct-only course: %s\n' "$track" >&2; exit 2 ;;
+    esac
   done
 fi
 objects=()
