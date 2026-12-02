@@ -3,6 +3,7 @@
 #include <pspgu.h>
 
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string_view>
@@ -12,6 +13,20 @@ namespace {
 
 constexpr unsigned kLabelOffset = 112;
 constexpr uint32_t kWhite = 0xffffffff, kBlack = 0xff131313;
+struct LicenceSlotLayout {
+    float x, y, scaleX, scaleY, parentX, parentY, frameX, frameY;
+};
+struct LicencePaneLayout {
+    float x, y, width, height;
+};
+struct LicenceLayout {
+    float canvasWidth, canvasHeight, imageWidth, frameWidth, frameHeight, active, inactive;
+    std::array<LicenceSlotLayout, 4> slots;
+    LicencePaneLayout newLabel, player, classLabel, options;
+    LicencePaneLayout optionIcon, optionCapsule, optionLabel;
+    std::array<float, 3> newAdvance;
+};
+static_assert(sizeof(LicenceLayout) + 8 <= kLicenceViewHeader);
 struct Quad {
     float x, y, w, h, u, v, uw, vh;
     uint32_t color;
@@ -30,7 +45,8 @@ public:
         if (size_ < items_.size()) items_[size_++] = {x, y, w, h, u, v, uw, vh, color};
     }
 
-    bool Draw(const void* texels, unsigned width = kCupUiWidth, unsigned height = kCupUiHeight)
+    bool Draw(const void* texels, unsigned width = kCupUiWidth, unsigned height = kCupUiHeight,
+              bool linear = false)
     {
         if (!size_) return true;
         auto* start = static_cast<Vertex*>(sceGuGetMemory(size_ * 2 * sizeof(Vertex)));
@@ -46,7 +62,7 @@ public:
             sceGuTexMode(GU_PSM_4444, 0, 0, GU_FALSE);
             sceGuTexImage(0, width, height, width, texels);
             sceGuTexWrap(GU_CLAMP, GU_CLAMP);
-            const auto filter = width == kCupUiWidth ? GU_NEAREST : GU_LINEAR;
+            const auto filter = width == kCupUiWidth && !linear ? GU_NEAREST : GU_LINEAR;
             sceGuTexFilter(filter, filter);
             sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
             sceGuTexFlush();
@@ -71,37 +87,52 @@ std::string_view Label(std::span<const uint8_t> ui, unsigned index)
     return {start, end ? size_t(end - start) : kCupLabelStride};
 }
 
+unsigned Glyph(unsigned char ch)
+{
+    return ch >= 32 && ch <= 126 ? ch - 32 : 31;
+}
+
+float TextWidth(std::span<const uint8_t> ui, std::string_view text, float scale)
+{
+    float width = 0;
+    for (unsigned char ch : text) width += ui[16 + Glyph(ch)] * scale;
+    return width;
+}
+
 void Text(Batch& batch, std::span<const uint8_t> ui, std::string_view text,
           float x, float y, float scale, uint32_t color, bool centered = false)
 {
-    const auto glyph = [](unsigned char ch) -> unsigned { return ch >= 32 && ch <= 126 ? ch - 32 : 31; };
-    if (centered)
-        for (unsigned char ch : text) x -= ui[16 + glyph(ch)] * scale * 0.5f;
+    if (centered) x -= TextWidth(ui, text, scale) * .5f;
     for (unsigned char ch : text) {
-        const unsigned i = glyph(ch);
+        const unsigned i = Glyph(ch);
         if (i) batch.Sprite(x, y, 16 * scale, 16 * scale, (i % 32) * 16, (i / 32) * 16,
                             16, 16, color);
         x += ui[16 + i] * scale;
     }
 }
 
-void DrawChrome(Batch& batch, std::span<const uint8_t> ui, unsigned titleIndex)
+void DrawChrome(Batch& batch, std::span<const uint8_t> ui, unsigned titleIndex, bool licence = false)
 {
     batch.Sprite(0, 0, 128, 38, 0, 48, 8, 40);
     batch.Sprite(128, 0, 116, 38, 8, 48, 116, 40);
     batch.Sprite(244, 0, 236, 38, 124, 48, 8, 40);
     batch.Sprite(365, 0, 115, 24, 264, 48, 128, 30);
-    batch.Sprite(132, 233, 348, 17, 152, 91, 96, 1);
+    if (!licence) batch.Sprite(132, 233, 348, 17, 152, 91, 96, 1);
     batch.Sprite(0, 227, 109, 45, 132, 88, 8, -40);
     batch.Sprite(109, 227, 83, 45, 140, 88, 116, -40);
     batch.Sprite(192, 227, 288, 45, 256, 88, 8, -40);
     batch.Sprite(379, 248, 101, 24, 392, 48, -128, 30);
     batch.Sprite(25, 234, 105, 24, 0, 91, 104, 25);
     const auto title = Label(ui, titleIndex);
-    Text(batch, ui, title, 24, 13, 1.05f, kBlack);
-    Text(batch, ui, title, 26, 13, 1.05f, kBlack);
-    Text(batch, ui, title, 25, 14, 1.05f, kBlack);
-    Text(batch, ui, title, 25, 12, 1.05f, kWhite);
+    if (licence) {
+        // The text pane in obi_top_text.brlyt maps opaque glyphs to RGB 123.
+        Text(batch, ui, title, 25, 12, 1.05f, 0xff7b7b7b);
+    } else {
+        Text(batch, ui, title, 24, 13, 1.05f, kBlack);
+        Text(batch, ui, title, 26, 13, 1.05f, kBlack);
+        Text(batch, ui, title, 25, 14, 1.05f, kBlack);
+        Text(batch, ui, title, 25, 12, 1.05f, kWhite);
+    }
     batch.Sprite(43, 239, 16, 14, 112, 91, 32, 32);
     Text(batch, ui, Label(ui, 1), 65, 237, 1.0f, kBlack);
 }
@@ -265,6 +296,84 @@ void DrawLicence(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
     Text(batch, ui, Label(ui, 3), 385, 30, 0.84f, kWhite, true);
 }
 
+bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
+                         const MenuExtras& extras, uint32_t now)
+{
+    const auto* view = extras.licenceView.data();
+    const auto* background = view + kLicenceViewHeader;
+    const auto* art = background + kLicenceTextureBytes;
+    LicenceLayout layout;
+    std::memcpy(&layout, view + 8, sizeof(layout));
+    batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
+    if (!batch.Draw(background, kLicenceViewWidth, kLicenceViewHeight, true)) return false;
+
+    DrawChrome(batch, ui, 0, true);
+    if (!batch.Draw(ui.data() + kCupUiTextureOffset)) return false;
+
+    const float anchorX = 480 / layout.canvasWidth;
+    const float imageX = 480 / layout.imageWidth;
+    const float imageY = 272 / layout.canvasHeight;
+    const auto cardPosition = [&](unsigned slot) {
+        const auto& control = layout.slots[slot];
+        const float focus = page.Highlight(slot, now);
+        const float scale = layout.inactive + (layout.active - layout.inactive) * focus;
+        const float x = 240 + anchorX * control.x +
+                        imageX * control.scaleX * (control.parentX + scale * control.frameX);
+        const float y = 136 - imageY * (control.y + control.scaleY * (control.parentY + scale * control.frameY));
+        return std::array{x, y, imageX * control.scaleX * scale, imageY * control.scaleY * scale};
+    };
+    for (unsigned slot = 0; slot < layout.slots.size(); ++slot) {
+        const auto [x, y, sx, sy] = cardPosition(slot);
+        const float w = layout.frameWidth * sx, h = layout.frameHeight * sy;
+        batch.Sprite(x - w / 2, y - h / 2, w, h, 0, 0, layout.frameWidth, layout.frameHeight);
+        if (extras.licences[slot].occupied) continue;
+        const auto& text = layout.newLabel;
+        const float fontWidth = text.width * sx, fontHeight = text.height * sy;
+        float cursor = x + text.x * sx;
+        for (const auto advance : layout.newAdvance) cursor -= advance * fontWidth / 2;
+        for (unsigned i = 0; i < layout.newAdvance.size(); ++i) {
+            batch.Sprite(cursor, y - text.y * sy - fontHeight / 2, fontWidth, fontHeight,
+                         256 + 16 * i, 128, 16, 16);
+            cursor += layout.newAdvance[i] * fontWidth;
+        }
+    }
+    const float optionX = 240 + layout.options.x * anchorX;
+    const float optionY = 136 - layout.options.y * imageY;
+    const float optionScale = layout.options.width + page.Highlight(4, now) * (1 - layout.options.width);
+    const auto optionSprite = [&](const LicencePaneLayout& pane, unsigned atlasX) {
+        const float sx = imageX * optionScale, sy = imageY * optionScale;
+        batch.Sprite(optionX + (pane.x - pane.width / 2) * sx,
+                     optionY - (pane.y + pane.height / 2) * sy,
+                     pane.width * sx, pane.height * sy, atlasX, 0, 128, 128);
+    };
+    optionSprite(layout.optionIcon, 256);
+    optionSprite(layout.optionCapsule, 384);
+    if (!batch.Draw(art, kLicenceViewWidth, kLicenceViewHeight, true)) return false;
+
+    for (unsigned slot = 0; slot < layout.slots.size(); ++slot) {
+        const auto [x, y, sx, sy] = cardPosition(slot);
+        const auto& card = extras.licences[slot];
+        if (!card.occupied) continue;
+        const auto& label = layout.player;
+        const std::string_view value = card.name[0] ? std::string_view(card.name.data()) : "Player";
+        const float size = label.height * sy / 16;
+        Text(batch, ui, value, x + label.x * sx, y - label.y * sy - 8 * size, size, kWhite, true);
+        constexpr std::string_view classes[] = {"50cc", "100cc", "150cc", "Mirror"};
+        for (unsigned engine = 0; engine < std::size(classes); ++engine) {
+            const auto& text = layout.classLabel;
+            const float size = text.height * sy / 16;
+            Text(batch, ui, classes[engine], x + text.x * sx,
+                 y - text.y * sy + engine * sy * 16.6667f - 8 * size, size, kWhite, true);
+        }
+    }
+    const auto label = Label(ui, 3);
+    const float size = layout.optionLabel.height * optionScale * imageY / 16;
+    const float right = optionX + layout.optionLabel.x * optionScale * imageX;
+    Text(batch, ui, label, right - TextWidth(ui, label, size),
+         optionY - layout.optionLabel.y * optionScale * imageY - 8 * size, size, 0xffd29600);
+    return batch.Draw(ui.data() + kCupUiTextureOffset);
+}
+
 void DrawMii(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
              const MenuExtras& extras, uint32_t now)
 {
@@ -339,6 +448,19 @@ void DrawDrift(Batch& batch, std::span<const uint8_t> ui, const CupPage& page, u
 
 } // namespace
 
+bool ValidateLicenceView(std::span<const uint8_t> view)
+{
+    if (view.size() != kLicenceViewBytes || (reinterpret_cast<uintptr_t>(view.data()) & 15) ||
+        std::memcmp(view.data(), "WCLCV001", 8)) return false;
+    std::array<float, sizeof(LicenceLayout) / sizeof(float)> values;
+    std::memcpy(values.data(), view.data() + 8, sizeof(values));
+    for (const auto value : values)
+        if (!std::isfinite(value) || value < -2048 || value > 2048) return false;
+    return values[0] >= 480 && values[1] >= 272 && values[2] >= 480 &&
+           values[3] == 250 && values[4] == 166 &&
+           values[5] > 0 && values[5] <= 2 && values[6] > 0 && values[6] <= 2;
+}
+
 bool ValidateCupUi(std::span<const uint8_t> resource, MenuScreen screen)
 {
     const char* magic = screen == MenuScreen::Driver ? "WCDRVU10" :
@@ -394,6 +516,7 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
         return batch.Draw(pixels);
     }
     if (screen == MenuScreen::Licence) {
+        if (!extras.licenceView.empty()) return DrawAuthoredLicence(batch, ui, page, extras, now);
         DrawChrome(batch, ui, 0);
         DrawLicence(batch, ui, page, extras, now);
         return batch.Draw(pixels);

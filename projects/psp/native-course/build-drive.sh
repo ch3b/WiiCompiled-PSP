@@ -29,6 +29,10 @@ extra_libs=
 extra_sources=()
 art_options=()
 manifest=(EBOOT.PBP course.psp {cup,driver,kart,licence,mii,start}.ui)
+if [[ -f "$4/licence.view" ]]; then
+  cp "$4/licence.view" "$dest/licence.view"
+  manifest+=(licence.view)
+fi
 if [[ -n ${KINOKO_SOURCE:-} ]]; then
   : "${KINOKO_PSP_LIB:?Set KINOKO_PSP_LIB to the PSP physics library}"
   cxx+=(-std=c++23 -fshort-wchar -DREVOLUTION -DMKW_PSP_KINOKO=1
