@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <vector>
 
 class RaceLakitu {
@@ -20,6 +21,7 @@ class RaceLakitu {
     enum class Part : unsigned { Body, Rod, Hair, Reverse };
     enum class Cue : unsigned { None, WrongWay, Rescue };
     static constexpr unsigned PaletteColors = 64;
+    static constexpr float WiiToPsp = .01f;
 
     struct SourceVertex {
         float u, v;
@@ -96,10 +98,24 @@ public:
             }
         }
         wasInRespawn_ = input.inRespawn;
-        if (cue_ != Cue::None) ++cueFrame_;
+        if (cue_ == Cue::None) return;
+        ++cueFrame_;
+        const Vector forward{input.kartForward.x, input.kartForward.y, input.kartForward.z};
+        if (input.inRespawn || cue_ == Cue::WrongWay) {
+            // 8071F204 makes the actor face opposite the horizontal kart quaternion.
+            facing_ = Horizontal(-forward);
+        }
+        if (input.inRespawn) {
+            // 80724430 tracks the kart root plus 180 units along its quaternion and 100 up.
+            rescueAnchor_ = Vector{kart.position.x, kart.position.y + 100.0f * WiiToPsp, kart.position.z}
+                + forward * (180.0f * WiiToPsp);
+        } else if (cue_ == Cue::WrongWay) {
+            const auto& motion = input.movementForward;
+            trackForward_ = Horizontal(forward + Vector{motion.x, motion.y, motion.z});
+        }
     }
 
-    void Draw(const DriveState& kart, const KinokoView& camera)
+    void Draw(const DriveState& kart)
     {
         if (cue_ == Cue::None || kart.stage != 2) return;
         const bool reverse = cue_ == Cue::WrongWay;
@@ -110,9 +126,8 @@ public:
             !rod_.Sample(rodClip, bodyFrame, rodSkin_, rodJoints_))
             return;
 
-        const auto& origin = Origin(kart, reverse);
-        const float heading = std::atan2(camera.eye.x - origin.x, camera.eye.z - origin.z);
-        const float sine = std::sin(heading), cosine = std::cos(heading);
+        const auto origin = Origin(kart, reverse);
+        const float sine = facing_.x, cosine = facing_.z;
         const Matrix& rodAnchor = bodyJoints_[rodBone_];
         const Matrix board = rodAnchor.multiplyTo(rodJoints_[hookBone_]);
 
@@ -142,7 +157,6 @@ public:
                 } else {
                     pos = Transform(part == Part::Hair ? bodyJoints_[headBone_] : board, pos);
                 }
-                constexpr float WiiToPsp = .01f;
                 vertices[n] = {source.u, source.v, source.rgba,
                     origin.x + (pos.x * cosine + pos.z * sine) * WiiToPsp,
                     origin.y + pos.y * WiiToPsp,
@@ -266,27 +280,39 @@ private:
         return p;
     }
 
-    ScePspFVector3 Origin(const DriveState& kart, bool reverse) const
+    static Vector Horizontal(const Vector& input)
     {
+        const float squared = input.x * input.x + input.z * input.z;
+        if (squared <= std::numeric_limits<float>::epsilon()) return Vector::ez;
+        const float inverse = 1.f / std::sqrt(squared);
+        return {input.x * inverse, 0.f, input.z * inverse};
+    }
+
+    Vector Origin(const DriveState& kart, bool reverse) const
+    {
+        if (!reverse) {
+            // 8072462C freezes the anchor, then rises by 5 + 2*t in Wii units each tick.
+            const auto t = releaseFrame_;
+            const auto rise = float(t * (t + 6)) * WiiToPsp;
+            return rescueAnchor_ + Vector{0.f, rise, 0.f};
+        }
         // PAL 80724880 uses the initialized vectors at 809C2A64,
         // 809C2A7C, 809C2A94 and the translation rate at 808C95B0.
-        Vector offset;
-        if (reverse) {
-            if (leaveFrame_) {
-                offset = {0.0f, std::lerp(2.5f, 20.0f, float(leaveFrame_) / 40), 3.5f};
-            } else if (cueFrame_ <= 40) {
-                offset = {0.0f, std::lerp(20.f, 5.f, float(cueFrame_) / 40), 0.0f};
-            } else {
-                const float t = std::min(float(cueFrame_ - 40) / 40, 1.f);
-                offset = {0.0f, std::lerp(5.f, 2.5f, t), 3.5f * t};
-            }
+        float height, reach;
+        if (leaveFrame_) {
+            height = std::lerp(2.5f, 20.0f, float(leaveFrame_) / 40);
+            reach = 3.5f;
+        } else if (cueFrame_ <= 40) {
+            height = std::lerp(20.f, 5.f, float(cueFrame_) / 40);
+            reach = 0.f;
         } else {
-            // The respawn script tracks the kart plus 100 units in Y and
-            // 180 along its heading, then releases with +5 and +2/frame.
-            offset = {0.0f, 1.f + (releaseFrame_ ? .05f + .02f * releaseFrame_ : 0.f), 1.8f};
+            const float t = std::min(float(cueFrame_ - 40) / 40, 1.f);
+            height = std::lerp(5.f, 2.5f, t);
+            reach = 3.5f * t;
         }
-        return {kart.position.x + std::sin(kart.heading) * offset.z, kart.position.y + offset.y,
-                kart.position.z + std::cos(kart.heading) * offset.z};
+        // MapToWorldSpace, PAL 807230D4, derives the basis from world up and
+        // the sum of the quaternion forward and the physics movement direction.
+        return Vector{kart.position.x, kart.position.y + height, kart.position.z} + trackForward_ * reach;
     }
 
     Batch batches_[7]{};
@@ -299,4 +325,5 @@ private:
     bool wrongEnabled_ = false, wasInRespawn_ = false;
     Cue cue_ = Cue::None;
     unsigned cueFrame_ = 0, releaseFrame_ = 0, leaveFrame_ = 0;
+    Vector rescueAnchor_{}, facing_ = Vector::ez, trackForward_ = Vector::ez;
 };

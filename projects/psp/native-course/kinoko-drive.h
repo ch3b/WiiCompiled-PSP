@@ -28,6 +28,7 @@ struct RaceBanner {
 
 struct KinokoLakituState {
     bool wrongWay = false, inAction = false, beforeRespawn = false, inRespawn = false;
+    ScePspFVector3 kartForward{}, movementForward{};
 };
 
 class KinokoDrive {
