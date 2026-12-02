@@ -36,6 +36,10 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
   extra_sources+=("$source_dir/grand-prix-items.cpp")
   extra_libs="$KINOKO_PSP_LIB"
   art_options+=(--stock-pose)
+  if [[ ${PSP_DRIVER_SKIN:-0} == 1 ]]; then
+    art_options+=(--driver-skin "$dest/driver.psp")
+    manifest+=(driver.psp)
+  fi
   hud_options=()
   if [[ -n ${PSP_KART_ROSTER:-} ]]; then
     art_options+=(--kart-roster "$PSP_KART_ROSTER")

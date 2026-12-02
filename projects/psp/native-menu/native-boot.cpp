@@ -159,7 +159,10 @@ private:
     {
         constexpr unsigned headerBytes = 44, textureBytes = 12, batchBytes = 32;
         uint8_t header[headerBytes];
-        if (std::fread(header, 1, 8, file) != 8 || std::memcmp(header, "WCTRACK6", 8))
+        if (std::fread(header, 1, 8, file) != 8)
+            return;
+        const bool driverSkin = std::memcmp(header, "WCTRACK7", 8) == 0;
+        if (!driverSkin && std::memcmp(header, "WCTRACK6", 8))
             return;
         restricted = true;
         if (std::fread(header + 8, 1, headerBytes - 8, file) != headerBytes - 8)
@@ -169,6 +172,10 @@ private:
                    (uint32_t(header[offset + 2]) << 16) | (uint32_t(header[offset + 3]) << 24);
         };
         const auto bytes = word(8), textures = word(12), batches = word(16), roster = word(24);
+        if (driverSkin && !roster) {
+            restricted = false;
+            return;
+        }
         if (bytes > 12 * 1024 * 1024 || !textures || textures > 128 || batches > 4096 ||
             roster < headerBytes + textureBytes * textures + batchBytes * batches || roster >= bytes ||
             std::fseek(file, 0, SEEK_END) || std::ftell(file) != long(bytes) ||

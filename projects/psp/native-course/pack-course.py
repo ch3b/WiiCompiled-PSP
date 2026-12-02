@@ -183,7 +183,8 @@ def road_triangles(tex, color, pos, keys):
 
 
 def model_batches(brres, sky, images, textures, batches, placement=None,
-                  kart_part=None, driving=False, pose=None, wheel=0, driver_frame=0, full_road=False, item_box=False, kart_slot=0):
+                  kart_part=None, driving=False, pose=None, wheel=0, driver_frame=0, full_road=False,
+                  item_box=False, kart_slot=0, driver_skin=False):
     for model in brres.models:
         if kart_part and model.name != kart_part:
             continue
@@ -220,6 +221,8 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
                 uv[..., 1] *= 0.5
 
             points = geom.vertices.points if pose is None else posed_vertices(geom, pose)
+            corner_bones = (driver_corner_bones(model, geom) if driver_skin else
+                            [None] * len(geom.vertices.face_indices))
             positions = points[geom.vertices.face_indices]
             if placement is not None:
                 position, yaw, scale = placement
@@ -249,15 +252,52 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
                 colors[..., :3] = shadow + (colors[..., :3] - shadow) * light[..., :3]
 
             cell_size = DRIVE_CELL_SIZE if driving else CELL_SIZE
-            for pos, tex, col in zip(positions, uv, colors.astype(np.uint8)):
+            for pos, tex, col, bones in zip(positions, uv, colors.astype(np.uint8), corner_bones):
                 cell = (0, 0) if sky or kart_part or item_box else tuple(np.floor(pos.mean(axis=0)[[0, 2]] / cell_size))
                 if road_keys:
                     for tile, triangle in road_triangles(tex, col, pos, road_keys):
                         batches[tile, flags, *cell, kart_slot].append(triangle)
                 else:
-                    batches[texture_key, flags, *cell, kart_slot].append([
-                        (float(t[0]), float(t[1]), bytes(c), *p) for p, t, c in zip(pos, tex, col)
-                    ])
+                    vertices = [(float(t[0]), float(t[1]), bytes(c), *p) for p, t, c in zip(pos, tex, col)]
+                    if bones is not None:
+                        vertices = [(*vertex, int(bone)) for vertex, bone in zip(vertices, bones)]
+                    batches[texture_key, flags, *cell, kart_slot].append(vertices)
+
+
+def driver_corner_bones(model, geometry):
+    bone_indices = {bone.name: index for index, bone in enumerate(model.bones)}
+    influences = geometry.influences.influences
+    rigid = next(iter(influences.values())) if len(influences) == 1 else None
+    bindings = []
+    for index in range(len(geometry.vertices.points)):
+        weights = (rigid if rigid else influences[index]).bone_weights.values()
+        if len(weights) != 1:
+            raise ValueError(f"{geometry.name}: native driver skin requires one bone per vertex")
+        weight = next(iter(weights))
+        if weight.weight != 1:
+            raise ValueError(f"{geometry.name}: native driver skin requires full-weight bone bindings")
+        bindings.append(bone_indices[weight.bone.name])
+    return np.asarray(bindings, dtype=np.uint8)[geometry.vertices.face_indices]
+
+
+def write_driver_skin(path, course_size, rigs, bones_by_batch):
+    header = struct.Struct("<8s3I")
+    descriptor = struct.Struct("<2I")
+    rig_count = max(rigs) + 1
+    data = bytearray(header.pack(b"WCDRIVE1", course_size, len(bones_by_batch), rig_count))
+    data.extend(bytes(descriptor.size * (rig_count + len(bones_by_batch))))
+
+    def append_binding(index, binding):
+        offset = len(data)
+        data.extend(binding)
+        descriptor.pack_into(data, header.size + descriptor.size * index, offset, len(binding))
+
+    for slot, rig in rigs.items():
+        append_binding(slot, rig)
+    for batch, bones in enumerate(bones_by_batch):
+        if bones is not None:
+            append_binding(rig_count + batch, bones)
+    path.write_bytes(data)
 
 
 def kmp_section(kmp, tag):
@@ -321,10 +361,15 @@ def stock_kart_parts(brres, archive_path):
     return tuple((part, (0, 0, 0), (1, 1, 1)) for part in parts)
 
 
-def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, variants=()):
+def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, variants=(), driver_skin=None):
     if variants and not (kart and stock_pose):
         raise ValueError("kart variants require a stock-pose base kart")
     roster = [(7, 1, kart), *variants] if kart else []
+    rigs = {}
+    if driver_skin:
+        if not roster or not stock_pose:
+            raise ValueError("native driver animation requires --kart and --stock-pose")
+        cook_driver_rig = runpy.run_path(str(Path(__file__).with_name("pack-driver-rig.py")))["cook"]
     if len(roster) > 255 or len({(d, v) for d, v, _ in roster}) != len(roster):
         raise ValueError("kart roster has duplicate pairs or more than 255 entries")
     for driver, vehicle, archive_path in roster:
@@ -390,10 +435,14 @@ def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, 
                 images = {texture.name: decode(texture, decoder, directory)
                           for texture in model.textures}
                 clips = ((None, 0),)
+                cook_skin = driver_skin is not None and name == "driver_model.brres"
                 if stock_pose and name == "driver_model.brres":
                     lod0 = next(mesh for mesh in model.models if mesh.name == "model")
-                    clips = (("drive", 15),) + tuple((clip, frame)
-                        for clip in ("drift_l", "drift_r") for frame in (5, 15, 29))
+                    if cook_skin:
+                        rigs[slot] = cook_driver_rig(bytes(raw), lod0, model.chr0)
+                    else:
+                        clips = (("drive", 15),) + tuple((clip, frame)
+                            for clip in ("drift_l", "drift_r") for frame in (5, 15, 29))
                 for frame_id, (clip, frame) in enumerate(clips, 1):
                     pose = None
                     if clip:
@@ -403,7 +452,8 @@ def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, 
                         wheel = index if stock_pose and name == "kart_model.brres" else 0
                         model_batches(model, False, images, textures, batches,
                                       (position, 0, scale), kart_part=part, driving=True, pose=pose,
-                                      wheel=wheel, driver_frame=frame_id if clip else 0, kart_slot=slot)
+                                      wheel=wheel, driver_frame=frame_id if clip or cook_skin else 0,
+                                      kart_slot=slot, driver_skin=cook_skin)
 
     _, start = kmp_section(kmp, b"KTPT")
     origin = struct.unpack_from(">3f", kmp, start)
@@ -444,14 +494,17 @@ def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, 
 
     ordered = sorted(batches.items(), key=draw_order)
     triangle_count = 0
+    bones_by_batch = [None] * len(ordered)
     for index, ((key, flags, _, _, _), triangles) in enumerate(ordered):
         vertices, indices = {}, []
         for triangle in triangles:
             for vertex in triangle:
                 indices.append(vertices.setdefault(vertex, len(vertices)))
-        verts = b"".join(struct.pack("<2f4s3f", *vertex) for vertex in vertices)
+        verts = b"".join(struct.pack("<2f4s3f", *vertex[:6]) for vertex in vertices)
+        if driver_skin and flags & (7 << DRIVER_FRAME_SHIFT):
+            bones_by_batch[index] = bytes(vertex[6] for vertex in vertices)
         ib = struct.pack(f"<{len(indices)}H", *indices)
-        pos = np.array([v[3:] for v in vertices])
+        pos = np.array([v[3:6] for v in vertices])
         low, high = pos.min(axis=0), pos.max(axis=0)
         center = (low + high) * 0.5
         radius = float(np.linalg.norm(high - low)) * 0.5
@@ -464,13 +517,16 @@ def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, 
         pairs = bytes(value for driver, vehicle, _ in roster for value in (driver, vehicle))
         slots = bytes(batch[0][4] for batch in ordered)
         variants_at = append(bytes([len(roster)]) + pairs + slots)
-    version = b"WCTRACK6" if variants else b"WCTRACK5" if kart else b"WCTRACK2"
+    version = (b"WCTRACK7" if driver_skin else b"WCTRACK6" if variants else
+               b"WCTRACK5" if kart else b"WCTRACK2")
     HEADER.pack_into(buffer, 0, version, len(buffer), len(textures), len(batches),
                      triangle_count, variants_at)
     struct.pack_into("<4f", buffer, HEADER.size, *(value * SCALE for value in origin), heading)
     if len(buffer) > MAX_PACKAGE_BYTES:
         raise ValueError(f"course uses {len(buffer)} bytes (PSP limit: {MAX_PACKAGE_BYTES})")
     output.write_bytes(buffer)
+    if driver_skin:
+        write_driver_skin(driver_skin, len(buffer), rigs, bones_by_batch)
     print(f"{triangle_count:,} original triangles, {len(batches)} batches, "
           f"{len(textures)} textures, {len(buffer):,} bytes")
 
@@ -488,6 +544,7 @@ if __name__ == "__main__":
                         help="add a PAL driver and vehicle pair from a local stock archive")
     parser.add_argument("--kart-roster", type=Path,
                         help="read extra PAL DRIVER VEHICLE ARCHIVE rows; paths relative to the file")
+    parser.add_argument("--driver-skin", type=Path, help="cook the authored driver rigs and per-vertex bone bindings")
     options = parser.parse_args()
     try:
         variants = [(int(driver, 0), int(vehicle, 0), Path(path))
@@ -495,6 +552,6 @@ if __name__ == "__main__":
         if options.kart_roster:
             variants.extend(roster_file(options.kart_roster))
         pack(options.course, options.decoder, options.output, options.kart, options.stock_pose,
-             options.full_road, variants)
+             options.full_road, variants, options.driver_skin)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

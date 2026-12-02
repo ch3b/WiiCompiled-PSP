@@ -28,6 +28,7 @@
 #endif
 #if MKW_PSP_KINOKO
 #include "kinoko-drive.h"
+#include "race-driver-pose.h"
 #include "race-pause.h"
 #endif
 #else
@@ -607,11 +608,13 @@ bool Valid(const uint8_t* payload, size_t size, KartVariants& variants)
     const auto& header = *reinterpret_cast<const Header*>(payload);
     constexpr const char* version = MKW_PSP_NATIVE_DRIVE ? "WCTRACK5" : "WCTRACK2";
 #if MKW_PSP_KINOKO
-    const bool hasVariants = std::memcmp(header.version, "WCTRACK6", 8) == 0;
+    const bool hasDriverSkin = std::memcmp(header.version, "WCTRACK7", 8) == 0;
+    const bool hasVariants = std::memcmp(header.version, "WCTRACK6", 8) == 0 ||
+        (hasDriverSkin && header.reserved);
 #else
-    constexpr bool hasVariants = false;
+    constexpr bool hasDriverSkin = false, hasVariants = false;
 #endif
-    if ((!hasVariants && memcmp(header.version, version, 8)) || header.bytes != size ||
+    if ((!hasDriverSkin && !hasVariants && memcmp(header.version, version, 8)) || header.bytes != size ||
         !header.textureCount || header.textureCount > 128 || header.batchCount > MaxBatches)
         return false;
     const size_t batchesAt = sizeof(Header) + header.textureCount * sizeof(Texture);
@@ -674,6 +677,130 @@ bool Valid(const uint8_t* payload, size_t size, KartVariants& variants)
     }
     return true;
 }
+
+#if MKW_PSP_KINOKO
+class DriverSkin {
+public:
+    ~DriverSkin()
+    {
+        free(vertices_);
+        free(bytes_);
+    }
+
+    bool Load(const Header& course, const Batch* batches, const KartVariants& variants,
+              unsigned kartSlot, unsigned rivalSlot, std::span<const uint16_t> drawn)
+    {
+        auto* file = fopen("driver.psp", "rb");
+        if (!file) return false;
+        const long length = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+        const bool readable = length >= long(sizeof(FileHeader)) && length <= 4 * 1024 * 1024 &&
+            fseek(file, 0, SEEK_SET) == 0;
+        if (readable) bytes_ = static_cast<uint8_t*>(malloc(length));
+        const bool loaded = bytes_ && fread(bytes_, 1, length, file) == static_cast<size_t>(length);
+        fclose(file);
+        if (!loaded) return false;
+
+        const auto& header = *reinterpret_cast<const FileHeader*>(bytes_);
+        if (memcmp(header.version, "WCDRIVE1", 8) || header.courseBytes != course.bytes ||
+            header.batches != course.batchCount || header.rigs != variants.count + 1)
+            return false;
+        const auto dataAt = sizeof(FileHeader) + (header.rigs + header.batches) * sizeof(Record);
+        if (dataAt > static_cast<size_t>(length)) return false;
+        const auto* records = reinterpret_cast<const Record*>(bytes_ + sizeof(FileHeader));
+
+        const unsigned slots[]{kartSlot, rivalSlot};
+        for (unsigned player = 0; player < (rivalSlot ? 2u : 1u); ++player) {
+            const auto record = records[slots[player]];
+            if (record.offset < dataAt || !Fits(length, record.offset, record.count) ||
+                !rigs_[player].Open({bytes_ + record.offset, record.count}))
+                return false;
+        }
+
+        batches_ = records + header.rigs;
+        for (auto batch : drawn) {
+            const auto record = batches_[batch];
+            const bool driver = (batches[batch].material >> (16 + DriverFrameShift)) & 7;
+            if (!driver) {
+                if (record.count || record.offset) return false;
+                continue;
+            }
+            const unsigned player = rivalSlot && variants.slots[batch] == rivalSlot ? 1 : 0;
+            if (record.count != unsigned(batchMaxIndex[batch]) + 1 || record.offset < dataAt ||
+                !Fits(length, record.offset, record.count))
+                return false;
+            const auto* bones = bytes_ + record.offset;
+            for (unsigned i = 0; i < record.count; ++i)
+                if (bones[i] >= rigs_[player].BoneCount()) return false;
+            capacity_ += Padded(record.count);
+        }
+        if (!capacity_) return false;
+        vertices_ = static_cast<Vertex*>(memalign(64, capacity_ * sizeof(Vertex)));
+        if (!vertices_) return false;
+        RaceLog("driver-rig loaded local=%u rival=%u vertices=%u bytes=%ld\n",
+                rigs_[0].BoneCount(), rigs_[1].BoneCount(), capacity_, length);
+        return true;
+    }
+
+    void BeginFrame() { used_ = 0; }
+
+    bool Active() const { return vertices_ != nullptr; }
+
+    const void* Apply(unsigned batch, unsigned player, unsigned frame, const uint8_t* vertices)
+    {
+        const auto record = batches_[batch];
+        if (!record.count || Padded(record.count) > capacity_ - used_) return vertices;
+        if (!Prepare(player, frame)) return vertices;
+
+        const auto* source = reinterpret_cast<const Vertex*>(vertices);
+        const auto* bones = bytes_ + record.offset;
+        auto* destination = vertices_ + used_;
+        used_ += Padded(record.count);
+        for (unsigned i = 0; i < record.count; ++i) {
+            const auto& v = source[i];
+            const auto point = skin_[player][bones[i]].multVector({v.point.x, v.point.y, v.point.z});
+            destination[i] = {v.u, v.v, v.color, {point.x, point.y, point.z}};
+        }
+        sceKernelDcacheWritebackRange(destination, record.count * sizeof(Vertex));
+        return destination;
+    }
+
+private:
+    struct FileHeader { char version[8]; uint32_t courseBytes, batches, rigs; };
+    struct Record { uint32_t offset, count; };
+    static_assert(sizeof(FileHeader) == 20 && sizeof(Record) == 8);
+
+    static unsigned Padded(unsigned count) { return (count + 7) & ~7u; }
+
+    bool Prepare(unsigned player, unsigned frame)
+    {
+        if (frame == frames_[player]) return true;
+        if (frame < 1 || frame > 7) return false;
+        // The existing two-racer selector supplies these seven authored
+        // sample points. The rig evaluates each point directly from CHR0.
+        using RaceFx::DriverClip;
+        constexpr DriverClip clips[]{DriverClip::Drive, DriverClip::DriftLeft, DriverClip::DriftRight};
+        constexpr float samples[]{15, 5, 15, 29, 5, 15, 29};
+        auto& matrices = skin_[player];
+        const auto clip = clips[frame == 1 ? 0 : frame < 5 ? 1 : 2];
+        const float sample = samples[frame - 1];
+        if (!rigs_[player].Sample(clip, sample, matrices)) return false;
+        for (unsigned i = 0; i < rigs_[player].BoneCount(); ++i)
+            for (unsigned row = 0; row < 3; ++row)
+                matrices[i][row, 3] *= 0.01f;
+        frames_[player] = frame;
+        RaceLog("driver-rig pose player=%u clip=%u frame=%.0f\n", player, unsigned(clip), sample);
+        return true;
+    }
+
+    uint8_t* bytes_ = nullptr;
+    const Record* batches_ = nullptr;
+    Vertex* vertices_ = nullptr;
+    unsigned capacity_ = 0, used_ = 0;
+    unsigned frames_[2]{};
+    RaceFx::DriverRig rigs_[2]{};
+    std::array<RaceFx::DriverRig::Matrix, RaceFx::DriverRig::MaxBones> skin_[2];
+};
+#endif
 
 void Capture(unsigned view, bool culled, const void* drawBuffer)
 {
@@ -851,6 +978,13 @@ static bool RunPreview()
 #endif
     }
 #if MKW_PSP_KINOKO
+    DriverSkin driverSkin;
+    if (memcmp(header.version, "WCTRACK7", 8) == 0 &&
+        !driverSkin.Load(header, batches, variants, kartSlot, rivalSlot, {drawBatches, drawCount})) {
+        RaceLog("driver-rig load failed\n");
+        free(payload);
+        return false;
+    }
     // Radius about the model origin encloses the shell at any spin and tilt,
     // and the question mark at any billboard angle.
     const float itemBoxRadius = std::sqrt(itemBoxRadiusSquared) + 0.02f;
@@ -1311,6 +1445,7 @@ static bool RunPreview()
         unsigned modelPart = 0;
         unsigned drawingKart = 0;
 #if MKW_PSP_KINOKO
+        driverSkin.BeginFrame();
         const unsigned driverFrame = driving.DriverFrame();
         const unsigned rivalDriverFrame = rivalSlot ? driving.DriverFrame(1) : 1;
         Batch rivalBounds{};
@@ -1394,7 +1529,8 @@ static bool RunPreview()
                 kartOwner = 2;
             }
             const auto frame = (flags >> DriverFrameShift) & 7;
-            if (frame && frame != (kartOwner == 2 ? rivalDriverFrame : driverFrame)) continue;
+            if (frame && !driverSkin.Active() &&
+                frame != (kartOwner == 2 ? rivalDriverFrame : driverFrame)) continue;
             if ((flags & ItemBox) && !boxCount) continue;
             if ((flags & ItemBox) && !(flags & ItemQuestion) &&
                 ((flags & ItemFar) ? !distantCount : distantCount == boxCount)) continue;
@@ -1552,8 +1688,14 @@ static bool RunPreview()
                 continue;
             }
 #endif
+            const void* vertices = payload + batch.vertices;
+#if MKW_PSP_KINOKO
+            if (frame && driverSkin.Active())
+                vertices = driverSkin.Apply(i, kartOwner - 1, kartOwner == 2 ? rivalDriverFrame : driverFrame,
+                                            payload + batch.vertices);
+#endif
             sceGumDrawArray(GU_TRIANGLES, VertexType | GU_INDEX_16BIT,
-                            batch.count, payload + batch.indices, payload + batch.vertices);
+                            batch.count, payload + batch.indices, vertices);
             ++submitted;
             triangles += batch.count / 3;
         }
