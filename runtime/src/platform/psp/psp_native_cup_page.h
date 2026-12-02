@@ -32,6 +32,7 @@ struct LicenceCard {
     std::array<char, 11> name{};
     std::array<uint8_t, 8> miiId{};
     std::array<uint8_t, 4> completed{};
+    std::array<std::array<uint8_t, 8>, 4> medals{};
     uint8_t cupUnlocks = 0x33;
     bool mirror = false;
     bool occupied = false;
@@ -60,6 +61,16 @@ inline constexpr unsigned kLicenceViewBytes = kLicenceViewHeader + 2 * kLicenceT
 inline constexpr unsigned kLicencePortraitHeader = 64, kLicencePortraitTile = 128, kLicencePortraitExtent = 96;
 inline constexpr unsigned kLicencePortraitViewBytes = kLicenceViewBytes + kLicencePortraitHeader +
                                                      4 * kLicencePortraitTile * kLicencePortraitTile * 4;
+inline constexpr unsigned kLicenceMedalBytes = 64;
+constexpr bool LicenceHasMedalData(unsigned bytes)
+{
+    return bytes == kLicenceViewBytes + kLicenceMedalBytes ||
+           bytes == kLicencePortraitViewBytes + kLicenceMedalBytes;
+}
+constexpr bool IsLicenceViewSize(unsigned bytes)
+{
+    return bytes == kLicenceViewBytes || bytes == kLicencePortraitViewBytes || LicenceHasMedalData(bytes);
+}
 bool ValidateLicenceView(std::span<const uint8_t> view);
 inline constexpr unsigned kGuestViewHeader = 64, kGuestViewWidth = 512, kGuestViewHeight = 256;
 inline constexpr unsigned kGuestViewBytes = kGuestViewHeader + kGuestViewWidth * kGuestViewHeight * 4;
