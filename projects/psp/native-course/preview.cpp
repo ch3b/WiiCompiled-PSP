@@ -108,6 +108,10 @@ constexpr float ItemBoxHoverHeight = 1.6f;
 alignas(16) ScePspFMatrix4 itemShellMatrices[GrandPrixItems::MaxBoxes];
 #endif
 constexpr unsigned RoadTexture = 1 << 8;
+constexpr unsigned TextureScroll = 1 << 9;
+constexpr unsigned MaxScrollFrames = 4096;
+struct ScrollOffset { float u, v; };
+static_assert(sizeof(ScrollOffset) == 8);
 constexpr unsigned MaxBatches = 4096;
 alignas(64) uint32_t list[32768];
 
@@ -608,6 +612,8 @@ unsigned SubmitWorld(const Batch& batch, unsigned vertexCount, const uint8_t* pa
     return batch.count / 3;
 }
 
+#endif
+
 unsigned TextureBytes(const Texture& tex)
 {
     unsigned size = 0;
@@ -615,7 +621,20 @@ unsigned TextureBytes(const Texture& tex)
         size += (tex.width >> i) * (tex.height >> i) * 2;
     return size;
 }
-#endif
+
+const uint8_t* ScrollFrames(const uint8_t* payload, const Texture& tex)
+{
+    return payload + tex.offset + TextureBytes(tex);
+}
+
+ScrollOffset TextureOffset(const uint8_t* scroll, unsigned tick)
+{
+    uint32_t count;
+    std::memcpy(&count, scroll, sizeof(count));
+    ScrollOffset frame;
+    std::memcpy(&frame, scroll + sizeof(count) + (tick % count) * sizeof(frame), sizeof(frame));
+    return frame;
+}
 
 bool Fits(size_t size, uint32_t start, size_t bytes)
 {
@@ -664,13 +683,28 @@ bool Valid(const uint8_t* payload, size_t size, KartVariants& variants)
         if (!tex.width || !tex.height || tex.width > 512 || tex.height > 512 ||
             (tex.width & (tex.width - 1)) || (tex.height & (tex.height - 1)) ||
             (tex.offset & 15)) return false;
-#if MKW_PSP_NATIVE_DRIVE
         const unsigned mips = (tex.flags >> 1) & 3u;
-        if ((tex.flags & ~(RoadTexture | 7u)) || (std::min(tex.width, tex.height) >> mips) < 8 ||
-            !Fits(size, tex.offset, TextureBytes(tex))) return false;
+#if MKW_PSP_NATIVE_DRIVE
+        if ((std::min(tex.width, tex.height) >> mips) < 8) return false;
 #else
-        if (!Fits(size, tex.offset, tex.width * tex.height * 2)) return false;
+        if (mips || (tex.flags & RoadTexture)) return false;
 #endif
+        const auto bytes = TextureBytes(tex);
+        if ((tex.flags & ~(TextureScroll | RoadTexture | 7u)) || !Fits(size, tex.offset, bytes))
+            return false;
+        if (tex.flags & TextureScroll) {
+            if (!Fits(size, tex.offset, bytes + sizeof(uint32_t))) return false;
+            uint32_t count;
+            const auto* scroll = ScrollFrames(payload, tex);
+            std::memcpy(&count, scroll, sizeof(count));
+            if (!count || count > MaxScrollFrames ||
+                !Fits(size, tex.offset, bytes + sizeof(count) + count * sizeof(ScrollOffset)))
+                return false;
+            for (unsigned frame = 0; frame < count; ++frame) {
+                const auto offset = TextureOffset(scroll, frame);
+                if (!std::isfinite(offset.u) || !std::isfinite(offset.v)) return false;
+            }
+        }
     }
     const auto* batches = reinterpret_cast<const Batch*>(payload + batchesAt);
     for (unsigned i = 0; i < header.batchCount; ++i) {
@@ -1036,7 +1070,7 @@ static bool RunPreview()
     sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
     sceGuDisplay(GU_TRUE);
 
-    unsigned frames = 0, renderTotal = 0;
+    unsigned frames = 0, renderTotal = 0, textureTick = 0;
     uint32_t windowStart = sceKernelGetSystemTimeLow();
 #if MKW_PSP_NATIVE_DRIVE
     uint32_t simulationAt = windowStart;
@@ -1426,6 +1460,7 @@ static bool RunPreview()
             }
 #endif
             driving.Step(input);
+            ++textureTick;
 #if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
             if (launchHoldAt >= 0 && stage != 0 && remaining >= -140)
                 driving.LogLaunchFrame(remaining, input.Buttons & PSP_CTRL_CROSS);
@@ -1462,6 +1497,7 @@ static bool RunPreview()
         }
         auto& camera = cameras[view];
         constexpr float fov = 55.0f;
+        ++textureTick;
 #endif
         const auto facing = Normalize({camera.target.x - camera.eye.x, camera.target.y - camera.eye.y,
                                        camera.target.z - camera.eye.z});
@@ -1516,6 +1552,7 @@ static bool RunPreview()
         uint32_t terrainBatchHash = 2166136261u;
 #endif
         uint32_t material = UINT32_MAX;
+        bool scrollingTexture = false;
 #if MKW_PSP_NATIVE_DRIVE
         unsigned modelPart = 0;
         unsigned drawingKart = 0;
@@ -1681,6 +1718,14 @@ static bool RunPreview()
                 }
                 if (bindTexture) {
                     const auto& tex = textures[material & 0xffff];
+                    if (tex.flags & TextureScroll) {
+                        const auto offset = TextureOffset(ScrollFrames(payload, tex), textureTick);
+                        sceGuTexOffset(offset.u, offset.v);
+                        scrollingTexture = true;
+                    } else if (scrollingTexture) {
+                        sceGuTexOffset(0, 0);
+                        scrollingTexture = false;
+                    }
 #if MKW_PSP_NATIVE_DRIVE
                     const unsigned levels = (tex.flags >> 1) & 3u;
                     sceGuTexMode(tex.flags & 1 ? GU_PSM_4444 : GU_PSM_5650, levels, 0, GU_TRUE);
@@ -1695,7 +1740,7 @@ static bool RunPreview()
                     const auto minFilter = road ? GU_LINEAR_MIPMAP_LINEAR : GU_LINEAR_MIPMAP_NEAREST;
                     sceGuTexFilter(levels ? minFilter : GU_LINEAR, GU_LINEAR);
 #else
-                    sceGuTexMode(tex.flags ? GU_PSM_4444 : GU_PSM_5650, 0, 0, GU_FALSE);
+                    sceGuTexMode(tex.flags & 1 ? GU_PSM_4444 : GU_PSM_5650, 0, 0, GU_FALSE);
                     sceGuTexImage(0, tex.width, tex.height, tex.width, payload + tex.offset);
 #endif
                     sceGuTexWrap(tex.repeatU ? GU_REPEAT : GU_CLAMP, tex.repeatV ? GU_REPEAT : GU_CLAMP);
@@ -1766,6 +1811,7 @@ static bool RunPreview()
             ++submitted;
             triangles += batch.count / 3;
         }
+        if (scrollingTexture) sceGuTexOffset(0, 0);
 #if MKW_PSP_NATIVE_DRIVE
 #if MKW_PSP_KINOKO
         const bool endMenu = results && resultStage == ResultStage::EndMenu;
