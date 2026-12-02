@@ -347,7 +347,7 @@ to include extra courses for direct launches.
 
 | Archive stem | Course | ID |
 | --- | --- | --- |
-| `truck_course` | Moonview Highway | `10` |
+| `truck_course` | Wario’s Gold Mine | `7` |
 | `old_peach_gc` | GCN Peach Beach | `16` |
 | `old_falls_ds` | DS Yoshi Falls | `20` |
 | `old_sherbet_64` | N64 Sherbet Land | `27` |

@@ -37,6 +37,7 @@
 #if MKW_PSP_QA_DIRECT_COURSE
 #include "qa-direct-course.h"
 #include <Common.hh>
+#include <string_view>
 #endif
 #if MKW_PSP_RACE_BENCH
 #include "race-bench-route.h"
@@ -877,7 +878,7 @@ constexpr GrandPrixCourse MushroomCup[]{
 
 #if MKW_PSP_QA_DIRECT_COURSE
 constexpr GrandPrixCourse DirectOnlyCourses[]{
-    {unsigned(Kinoko::Course::Moonview_Highway),
+    {unsigned(Kinoko::Course::Wario_Gold_Mine),
      "courses/truck_course/course.psp", "courses/truck_course/race.ui",
      "Race/Course/truck_course.szs", "courses/truck_course/rival.route"},
     {unsigned(Kinoko::Course::GCN_Peach_Beach),
@@ -893,6 +894,20 @@ constexpr GrandPrixCourse DirectOnlyCourses[]{
      "courses/old_koopa_64/course.psp", "courses/old_koopa_64/race.ui",
      "Race/Course/old_koopa_64.szs", "courses/old_koopa_64/rival.route"},
 };
+
+constexpr bool ArchiveMatchesCourse(const GrandPrixCourse& course)
+{
+    constexpr std::string_view prefix = "Race/Course/";
+    constexpr std::string_view suffix = ".szs";
+    const std::string_view archive = course.archive;
+    return course.id < std::size(Kinoko::COURSE_NAMES) &&
+        archive.starts_with(prefix) && archive.ends_with(suffix) &&
+        archive.substr(prefix.size(), archive.size() - prefix.size() - suffix.size()) ==
+            Kinoko::COURSE_NAMES[course.id];
+}
+
+static_assert(std::all_of(std::begin(MushroomCup), std::end(MushroomCup), ArchiveMatchesCourse));
+static_assert(std::all_of(std::begin(DirectOnlyCourses), std::end(DirectOnlyCourses), ArchiveMatchesCourse));
 #endif
 
 enum class RaceAction { ReturnToLicence, NextRace };
