@@ -91,6 +91,37 @@ constexpr ContinuousExhaustUpdate UpdateContinuousExhaust(
     };
 }
 
+// nw4r::ef::Emitter::Emission (80028E90). Only the short split-screen
+// exhaust burst uses randomized emission counts.
+constexpr float RandomizeExhaustRatio(float ratio, float spread, std::uint32_t& seed)
+{
+    if (spread == 0.0f)
+        return ratio;
+    seed = seed * 214013u + 2531011u;
+    const float unit = float(seed >> 16) / 65536.0f;
+    const float variance = (2.0f * unit - 1.0f) * (ratio * spread);
+    return ratio + variance;
+}
+
+// The supplied exhaust emitters use fractional counts and a zero interval.
+struct ExhaustEmission {
+    float remainder = 0.0f;
+    bool first = true;
+
+    constexpr unsigned Step(float requestedRatio, float effectiveRatio)
+    {
+        remainder += effectiveRatio;
+        if (first && requestedRatio != 0.0f && remainder < 1.0f)
+            remainder = 1.0f;
+        first = false;
+        if (remainder < 1.0f)
+            return 0;
+        const auto count = static_cast<unsigned>(remainder);
+        remainder -= static_cast<float>(count);
+        return count;
+    }
+};
+
 // WiiCompiled PAL Effects::Player::UpdateGasSmokeEffects, 8069BB28–8069BD70.
 // These commands precede the original follow/update loops and final helper.
 constexpr ExhaustCommands SelectExhaustCommands(const ExhaustInputs& input)

@@ -22,20 +22,27 @@ inline std::uint32_t Read32(const std::uint8_t* bytes)
     return (std::uint32_t(Read16(bytes)) << 16) | Read16(bytes + 2);
 }
 
-inline std::span<const std::uint8_t> FindParticleCurve(
-    std::span<const std::uint8_t> emitter, unsigned command, unsigned parameter)
+inline std::span<const std::uint8_t> EmitterParameters(std::span<const std::uint8_t> emitter)
 {
     if (emitter.size() < 8)
         return {};
+    const auto bytes = Read32(emitter.data() + 4);
+    return bytes <= emitter.size() - 8 ? emitter.subspan(8, bytes) : std::span<const std::uint8_t>{};
+}
+
+inline std::span<const std::uint8_t> FindParticleCurve(
+    std::span<const std::uint8_t> emitter, unsigned command, unsigned parameter)
+{
+    const auto parameters = EmitterParameters(emitter);
+    if (parameters.empty())
+        return {};
 
     // REFF's emitter and particle parameter blocks precede two index tables.
-    emitter = emitter.subspan(4);
-    for (unsigned i = 0; i < 2; ++i) {
-        if (emitter.size() < 4 || Read32(emitter.data()) > emitter.size() - 4)
-            return {};
-        emitter = emitter.subspan(4 + Read32(emitter.data()));
-    }
-    if (emitter.size() < 4)
+    emitter = emitter.subspan(8 + parameters.size());
+    if (emitter.size() < 4 || Read32(emitter.data()) > emitter.size() - 4)
+        return {};
+    emitter = emitter.subspan(4 + Read32(emitter.data()));
+    if (emitter.size() < 8)
         return {};
     const std::size_t count = Read16(emitter.data());
     const std::size_t indexSize = 4 + 8 * count;

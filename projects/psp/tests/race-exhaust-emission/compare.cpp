@@ -10,6 +10,7 @@
 namespace MemoryInline {
 inline void FlatWrite8(uint32_t addr, uint8_t value) { ram[addr & 0xffffff] = value; }
 inline void FlatWrite16(uint32_t addr, uint16_t value) { FlatWriteRam16(addr, value); }
+inline void FlatWrite32(uint32_t addr, uint32_t value) { FlatWriteRam32(addr, value); }
 inline void WriteResolved16(uint8_t*, unsigned, uint32_t addr, uint16_t value) { FlatWrite16(addr, value); }
 inline void WriteResolvedFloat64(uint8_t*, unsigned, uint32_t addr, double value)
 {
@@ -27,10 +28,20 @@ struct Call {
 
 constexpr unsigned EffectAddress = 0x20000;
 constexpr unsigned ActorAddress = 0x10000;
+constexpr unsigned MatrixAddress = 0x32000;
+unsigned spawned;
 std::vector<Call> calls;
+
+extern "C" void func_8001B418(CpuContext*) { std::abort(); } // Authored interval randomness is zero.
+extern "C" void func_80029A60(CpuContext* cpu) { cpu->gpr[3] = MatrixAddress; }
 
 void InvokeIndirectCpu(unsigned address, CpuContext* cpu)
 {
+    // Observe the point-form arguments before geometry and RNG update.
+    if (address == 0x80038110) {
+        spawned += cpu->gpr[6];
+        return;
+    }
     const auto slot = (cpu->gpr[3] - EffectAddress) / 4;
     unsigned argument = 0;
     switch (address) {
@@ -76,6 +87,71 @@ static CpuContext NewCall()
     return cpu;
 }
 
+static bool CompareEmission()
+{
+    using namespace MemoryInline;
+    constexpr auto emitter = 0x30000;
+    constexpr auto manager = 0x31000;
+    constexpr auto resource = 0x33000;
+    constexpr auto form = 0x34000;
+    constexpr auto group = 0x35000;
+    FlatWrite32(emitter + 184, resource);
+    FlatWrite32(emitter + 188, manager);
+    FlatWrite32(emitter + 240, form);
+    FlatWrite32(manager + 32, group);
+    FlatWrite32(form, 0x80272530); // Authored form 9, point.
+    FlatWrite16(resource + 18, 12);
+    for (unsigned i : {0u, 20u, 40u})
+        FlatWriteFloat32(MatrixAddress + i, 1.0f);
+    FlatWriteFloat32(group + 65536 - 16292, 1000.0f);
+    FlatWriteFloat32(group + 65536 - 16288, 5.0f);
+
+    unsigned ticks = 0;
+    unsigned particles = 0;
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        FlatWrite32(emitter + 36, 9 | (mode ? 0x100 : 0));
+        // The authored LOD fractions are zero. Only the separated view
+        // at a distance of ten exceeds the selected near threshold.
+        FlatWriteFloat32(group + 65536 - 16352, mode == 1 ? 10.0f : 0.0f);
+        for (unsigned sequence = 0; sequence < 32; ++sequence) {
+            constexpr std::array rates{0.0f, 0.05f, 0.075f, 0.2f, 0.5f, 0.9998f, 1.0f, 3.125f};
+            const float startRate = rates[sequence % rates.size()];
+            const float spread = sequence & 16 ? 0.5f : 0.0f;
+            RaceFx::ExhaustEmission native;
+            std::uint32_t seed = sequence * 2654435761u;
+            FlatWrite32(emitter + 236, seed);
+            FlatWriteFloat32(emitter + 44, spread);
+            FlatWrite8(emitter + 220, 1);
+            FlatWriteFloat32(emitter + 56, 0.0f);
+            for (unsigned frame = 0; frame < 1024; ++frame) {
+                const float rate = (frame + bool(sequence & 8)) % 17 ? startRate : 0.0f;
+                FlatWriteFloat32(emitter + 40, rate);
+                auto cpu = NewCall();
+                cpu.gpr[2] = 0x8038efa0;
+                cpu.gpr[3] = emitter;
+                cpu.gpr[5] = MatrixAddress;
+                spawned = 0;
+                func_80028E90(&cpu);
+                const auto randomized = RaceFx::RandomizeExhaustRatio(rate, spread, seed);
+                const auto count = native.Step(rate, mode == 1 ? 0.0f : randomized);
+                if (spawned != count || FlatRead8(emitter + 220) != native.first ||
+                    FlatRead32(emitter + 56) != std::bit_cast<unsigned>(native.remainder) ||
+                    FlatRead32(emitter + 236) != seed) {
+                    std::fprintf(stderr, "emission mismatch mode=%u sequence=%u frame=%u rate=%g "
+                                         "count=%u/%u remainder=%g/%g\n",
+                                 mode, sequence, frame, rate, count, spawned, native.remainder,
+                                 FlatReadFloat32(emitter + 56));
+                    return false;
+                }
+                ++ticks;
+                particles += count;
+            }
+        }
+    }
+    std::printf("emission ticks=%u matching spawned particles=%u\n", ticks, particles);
+    return true;
+}
+
 int main(int argc, char** argv)
 {
     using namespace RaceFx;
@@ -83,7 +159,8 @@ int main(int argc, char** argv)
     if (argc != 2)
         return 1;
     const std::string root = argv[1];
-    if (!Load(root + "/StaticR.bin", 0x805102e0) || !Load(root + "/_data.bin", 0x80258580))
+    if (!Load(root + "/StaticR.bin", 0x805102e0) || !Load(root + "/_data.bin", 0x80258580) ||
+        !Load(root + "/_sdata2.bin", 0x80386fa0))
         return 1;
 
     for (unsigned i = 0; i < 4; ++i)
@@ -172,4 +249,5 @@ int main(int argc, char** argv)
         }
     }
     std::printf("effect updates=%u matching ordered calls=%u\n", cases, setters);
+    return !CompareEmission();
 }
