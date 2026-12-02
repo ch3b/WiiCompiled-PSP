@@ -30,6 +30,7 @@ DRIVE_CELL_SIZE = 48
 SKY, CUTOUT, BLEND, DOUBLE_RGB = 1, 2, 4, 8
 KART = 16
 ROAD_TEXTURE = 1 << 8
+TEXTURE_SCROLL = 1 << 9
 ROAD_NAME = "mainROAD_all_mip"
 ROAD_BANDS = (0, 352, 704, 1024)
 ROAD_MARGIN = 64
@@ -109,6 +110,44 @@ def uv_for(geometry, layer):
     return (coords - .5) @ np.array(((sx * cosine, -sy * sine), (sx * sine, sy * cosine))) + (
         sx * .5, 1 - sy * .5,
     )
+
+
+def srt_samples(curve, frame_count):
+    keys = curve.entries
+    frames = np.arange(frame_count, dtype=np.float64)
+    result = np.full(frame_count, keys[0].value)
+    for start, end in zip(keys, keys[1:]):
+        use = (frames >= start.index) & (frames <= end.index)
+        span = end.index - start.index
+        t = (frames[use] - start.index) / span
+        result[use] = (start.value + t * (end.value - start.value) +
+                       t * (t - 1) * ((t - 1) * (span * start.delta - end.value + start.value) +
+                                      t * (span * end.delta - end.value + start.value)))
+    result[frames >= keys[-1].index] = keys[-1].value
+    return result
+
+
+def boost_scroll(material, layer_index):
+    animation = material.srt0
+    if not animation:
+        return None
+    layer = material.layers[layer_index]
+    track = animation.get_tex_animation_by_id(layer_index)
+    if not track:
+        return None
+    channels = track.animations
+    count = animation.framecount
+    if material.textureMatrixMode != 0 or not animation.loop or not 0 < count <= 4096 or any(
+        len(channels[name].entries) != 1 for name in ("xscale", "yscale", "rot")
+    ) or channels["rot"].entries[0].value != 0:
+        raise ValueError(f"unsupported boost texture animation in {material.name}")
+    scale = np.array([channels[name].entries[0].value for name in ("xscale", "yscale")])
+    offset = np.column_stack([srt_samples(channels[name], count)
+                              for name in ("xtranslation", "ytranslation")])
+    # Maya texture translation is scaled and applies in bottom-up SRT space.
+    offset *= scale * (-1, 1)
+    offset /= [2 if wrap == 2 else 1 for wrap in (layer.uwrap, layer.vwrap)]
+    return scale, struct.pack("<I", count) + offset.astype("<f4").tobytes()
 
 
 def sample_light(image, coords):
@@ -198,11 +237,16 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
         for polygon in model.objects:
             material = polygon.material
             geom = polygon.get_decoded()
-            # The animated boost board starts with an environment layer.
-            # Use its authored arrow gradient for the static preview.
-            layer = material.layers[2] if material.name == "ef_dushBoard" else material.layers[0]
+            # The PSP pass uses the authored arrow gradient from the boost material.
+            is_boost = material.name == "ef_dushBoard"
+            layer = material.layers[2 if is_boost else 0]
             uv = uv_for(geom, layer)
             texture_key = (layer.name, layer.uwrap, layer.vwrap, brres.name, kart_slot)
+            scroll = boost_scroll(material, 2) if is_boost else None
+            if scroll:
+                scale, animation = scroll
+                uv = (uv - layer.translation) / layer.scale * scale + (0, 1 - scale[1])
+                texture_key = (*texture_key, material.name)
             road_keys = None
             if full_road and layer.name == ROAD_NAME:
                 road_keys = road_textures(images[layer.name], texture_key, textures)
@@ -221,7 +265,11 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
                         mirror.paste(image, (0, 0))
                         mirror.paste(image.transpose(Image.Transpose.FLIP_TOP_BOTTOM), (0, height))
                         image = mirror
-                textures[texture_key] = pack_texture(image, driving, texture_key)
+                packed = pack_texture(image, driving, texture_key)
+                if scroll:
+                    width, height, flags, pixels = packed
+                    packed = width, height, flags | TEXTURE_SCROLL, pixels + animation
+                textures[texture_key] = packed
             if layer.uwrap == 2:
                 uv[..., 0] *= 0.5
             if layer.vwrap == 2:

@@ -10,9 +10,10 @@ to the Graphics Engine. It uses the original sky model and texture.
 
 The preview is a separate test build. Race integration will need to share the
 original camera and depth buffer with the existing kart and effect rendering.
-The preview approximates the lightmap at vertices and draws a static layer
-for the boost boards. It omits animated props, reflective overlays, the race
-HUD, karts and the race simulation.
+The preview approximates the lightmap at vertices and plays the boost boards’
+authored arrow gradient from the course model’s SRT0 animation. The PSP
+uses one texture layer for this material. The preview omits animated props,
+reflective overlays, the race HUD, karts and the race simulation.
 
 ## Build and run
 
