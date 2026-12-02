@@ -4,6 +4,8 @@ import math
 from pathlib import Path
 import runpy
 import struct
+import subprocess
+import tempfile
 
 _cup = runpy.run_path(str(Path(__file__).with_name("pack-cup-page.py")))
 extract, sections, texture = (_cup[name] for name in ("extract", "sections", "texture"))
@@ -132,7 +134,44 @@ def bake_label(font, label, font_size, material, art, x, y):
     return width, height
 
 
-def pack(ui, out):
+def profile_atlas(save, portraits, decoder):
+    """Convert captured EGG::CapTexture RGB5A3 portraits using the existing host decoder."""
+    data = save.read_bytes()
+    if not data.startswith(b"RKSD0006"):
+        raise ValueError("expected a supplied Licence save")
+    header = bytearray(b"WCLPR001".ljust(64, b"\0"))
+    extent, pitch = 96, 128
+    pixels = bytearray(4 * pitch * pitch * 4)
+    slots = set()
+    with tempfile.TemporaryDirectory() as tmp:
+        encoded = Path(tmp) / "portrait.gx"
+        decoded = Path(tmp) / "portrait.rgba"
+        for slot_arg, path in portraits:
+            slot = int(slot_arg)
+            if not 0 <= slot < 4 or slot in slots:
+                raise ValueError(f"invalid or repeated Licence portrait slot {slot}")
+            slots.add(slot)
+            # LicenseMgr::ReadRFLCreateID reads eight bytes at slot * 37872 + 48.
+            start = slot * 37872
+            ident = data[start + 48:start + 56]
+            if data[start + 8:start + 12] != b"RKPD" or len(ident) != 8 or not any(ident):
+                raise ValueError(f"missing Mii ID for Licence slot {slot}")
+            raw = Path(path).read_bytes()
+            if raw[:6] != struct.pack("<3H", extent, extent, 5) or len(raw) != 6 + extent * extent * 2:
+                raise ValueError(f"expected a captured 96x96 RGB5A3 portrait for Licence slot {slot}")
+            encoded.write_bytes(raw[6:])
+            subprocess.run([decoder, "5", str(extent), str(extent), encoded, decoded], check=True)
+            rgba = decoded.read_bytes()
+            if len(rgba) != extent * extent * 4:
+                raise ValueError("unexpected RGBA8888 portrait size")
+            header[8 + slot * 8:16 + slot * 8] = ident
+            for row in range(extent):
+                at = (slot * pitch + row) * pitch * 4
+                pixels[at:at + extent * 4] = rgba[row * extent * 4:(row + 1) * extent * 4]
+    return header + pixels
+
+
+def pack(ui, out, profiles=b""):
     title, english = (extract(ui / f"{name}.szs") for name in ("Title", "Title_E"))
     fonts = extract(ui / "Font.szs")
     width, height, image_width, background = backdrop(english, title)
@@ -241,11 +280,20 @@ def pack(ui, out):
         file.write(header)
         for pixels in (background, art):
             file.write(struct.pack("<" + "H" * len(pixels), *pixels))
+        file.write(profiles)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ui_directory", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--profile-save", type=Path)
+    parser.add_argument("--profile-portrait", nargs=2, metavar=("SLOT", "GX_CAPTURE"),
+                        action="append", default=[])
+    parser.add_argument("--decode-texture", type=Path, help="host decoder from the native PSP build")
     args = parser.parse_args()
-    pack(args.ui_directory, args.output)
+    if args.profile_portrait and not (args.profile_save and args.decode_texture):
+        parser.error("--profile-portrait requires --profile-save and --decode-texture")
+    profiles = (profile_atlas(args.profile_save, args.profile_portrait, args.decode_texture)
+                if args.profile_portrait else b"")
+    pack(args.ui_directory, args.output, profiles)
