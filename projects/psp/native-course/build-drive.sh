@@ -159,5 +159,5 @@ for unit in "$source_dir/"{drive-main,preview}.cpp "$physics" "${extra_sources[@
 done
 make -C "$dest" -f "$root/projects/psp/Makefile" TARGET=luigi-drive "OBJS=${objects[*]}" \
   "PSP_EBOOT_TITLE=${PSP_EBOOT_TITLE:-WiiCompiled PSP - Luigi Driving}" \
-  "LIBS=$extra_libs -lpspgum -lpspgu -lpspvfpu -lpspdisplay -lpspge -lpspctrl -lpsppower -lstdc++ -lm"
+  "LIBS=$extra_libs -lpspdebug -lpspgum -lpspgu -lpspvfpu -lpspdisplay -lpspge -lpspctrl -lpsppower -lstdc++ -lm"
 (cd "$dest" && shasum -a 256 "${manifest[@]}" > package.sha256)

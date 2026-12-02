@@ -1,3 +1,4 @@
+#include <pspdebug.h>
 #include <pspkernel.h>
 #include <psppower.h>
 
@@ -100,6 +101,9 @@ int main(int argc, char* argv[])
         }
     }
     if (hostLaunch) {
+        pspDebugScreenInit();
+        pspDebugScreenSetTextColor(0xffffffff);
+        pspDebugScreenPrintf("WiiCompiled PSP\n\nGame closed. PSPLINK is ready.\n");
         // PSPLINK hooks ExitGame and resets its whole session. Unload this module alone.
         const auto unloaded = sceKernelStopUnloadSelfModule(0, nullptr, nullptr, nullptr);
         if (unloaded < 0) {
