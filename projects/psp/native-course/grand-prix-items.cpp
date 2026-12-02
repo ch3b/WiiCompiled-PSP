@@ -306,7 +306,8 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
     const bool respawning = kart.status().onBit(Kinoko::Kart::eStatus::BeforeRespawn,
                                                 Kinoko::Kart::eStatus::InRespawn);
     const bool accepted = kartItem.itemPressAccepted() && !respawning;
-    if (accepted && slot.held == Lightning) {
+    const bool lightningUsed = accepted && slot.held == Lightning;
+    if (lightningUsed) {
         UseLightning(index, place, raceMs);
         slot = {};
     }
@@ -335,7 +336,7 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
         const bool boosting = kart.status().onBit(Kinoko::Kart::eStatus::MushroomBoost);
         if (accepted || charges != qaCharges_ || boosting != qaWasBoosting_ ||
             (beforeGolden && !slot.goldenTicks)) {
-            const bool used = goldenUsed || (accepted && charges < qaCharges_);
+            const bool used = lightningUsed || goldenUsed || (accepted && charges < qaCharges_);
             RaceLog("item-state frame=%u race_ms=%u held=%u accepted=%u use=%u charges=%u->%u "
                     "boost=%u->%u golden=%u->%u speed=%.3f\n", frame_, raceMs, slot.held,
                     unsigned(accepted), unsigned(used), qaCharges_, charges,
