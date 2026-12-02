@@ -37,6 +37,7 @@ constexpr unsigned kSurfaceBytes = kStride * kHeight * sizeof(uint32_t);
 #if MKW_PSP_NATIVE_DRIVE
 constexpr unsigned kAssetOffset = 2 * kSurfaceBytes;
 constexpr unsigned kLicenceViewOffset = (kAssetOffset + kCupUiBytes + 63) & ~63u;
+static_assert(kLicenceViewOffset + kLicencePortraitViewBytes <= 2 * 1024 * 1024);
 #else
 constexpr unsigned kAssetOffset = 3 * kSurfaceBytes + kStride * kHeight * sizeof(uint16_t);
 #endif
@@ -128,6 +129,8 @@ Licence ReadLicence(const uint8_t* data)
 
     auto& card = licence.card;
     card.occupied = true;
+    // RKSYS::LicenseMgr::ReadRFLCreateID.
+    std::copy_n(data + 48, card.miiId.size(), card.miiId.begin());
     for (unsigned i = 0; i < card.name.size() - 1; ++i) {
         const unsigned ch = Read16(data + 28 + i * 2);
         if (!ch) break;
@@ -701,11 +704,14 @@ bool RunNativeMenu(bool firstFrameOnly = false)
     const auto licences = ReadLicences();
     std::span<const uint8_t> licenceView;
 #if MKW_PSP_NATIVE_DRIVE
-    if (sceGeEdramGetSize() >= kLicenceViewOffset + kLicenceViewBytes) {
+    SceIoStat stat{};
+    if (sceIoGetstat("licence.view", &stat) >= 0 &&
+        (stat.st_size == kLicenceViewBytes || stat.st_size == kLicencePortraitViewBytes) &&
+        sceGeEdramGetSize() >= kLicenceViewOffset + stat.st_size) {
+        const auto bytes = size_t(stat.st_size);
         auto* view = reinterpret_cast<uint8_t*>(base + kLicenceViewOffset);
-        if (ReadAsset(view, "licence.view", kLicenceViewBytes) &&
-            ValidateLicenceView({view, kLicenceViewBytes}))
-            licenceView = {view, kLicenceViewBytes};
+        if (ReadAsset(view, "licence.view", bytes) && ValidateLicenceView({view, bytes}))
+            licenceView = {view, bytes};
     }
 #endif
     Frontend menu(reinterpret_cast<uint8_t*>(base + kAssetOffset), licenceView, licences);
