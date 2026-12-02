@@ -230,13 +230,13 @@ def read_draw_setting(resource):
     }
 
 
-def make_source_report(emitters):
+def make_source_report(emitters, extra_bindings=()):
     names = {
         "rk_itemBox", "rk_itemBoxS", "rk_itemBox_hahenS", "rk_itemBox_chipS",
         "rk_driftSpark1R_Spark01S", "rk_driftSpark2R_Spark01S",
     }
     names.update(emitter for emitter, *_ in REGIONS)
-    names.update(emitter for emitter, _ in EXHAUST_EFFECTS + STARTUP_EFFECTS)
+    names.update(emitter for emitter, _ in extra_bindings)
     report = {
         "pickup": {
             "pal_event": "Objects::Itembox::OnCollision 0x80828CB8",
@@ -353,7 +353,10 @@ def cook(common_path, decoder, source_report=None, exhaust_pack=None, startup_pa
     header = HEADER.pack(b"WCRFX001", ATLAS_WIDTH, ATLAS_HEIGHT, len(REGIONS), pixel_offset)
     atlas = (header + regions).ljust(pixel_offset, b"\0") + swizzle(pixels, ATLAS_WIDTH * 2, ATLAS_HEIGHT)
     if source_report is not None:
-        source_report.write_text(json.dumps(make_source_report(emitters), indent=2) + "\n",
+        extra_bindings = EXHAUST_EFFECTS if exhaust_pack is not None else ()
+        if startup_pack is not None:
+            extra_bindings += STARTUP_EFFECTS
+        source_report.write_text(json.dumps(make_source_report(emitters, extra_bindings), indent=2) + "\n",
                                  encoding="utf-8")
     return atlas
 
