@@ -874,6 +874,15 @@ constexpr GrandPrixCourse MushroomCup[]{
     {4, "courses/factory/course.psp", "courses/factory/race.ui", "Race/Course/factory_course.szs", "courses/factory/rival.route"},
 };
 
+#if MKW_PSP_QA_DIRECT_COURSE
+constexpr GrandPrixCourse DirectOnlyCourses[]{
+    {7, "courses/truck_course/course.psp", "courses/truck_course/race.ui",
+         "Race/Course/truck_course.szs", "courses/truck_course/rival.route"},
+    {28, "courses/old_koopa_64/course.psp", "courses/old_koopa_64/race.ui",
+          "Race/Course/old_koopa_64.szs", "courses/old_koopa_64/rival.route"},
+};
+#endif
+
 enum class RaceAction { ReturnToLicence, NextRace };
 
 bool FileAvailable(const char* path)
@@ -900,7 +909,8 @@ bool HasSuccessor(const GrandPrixSession& cup)
 }
 }
 
-static bool RunDrive(const PspRaceRequest& request, [[maybe_unused]] GrandPrixSession& cup,
+static bool RunDrive(const PspRaceRequest& request, const GrandPrixCourse& course,
+                     [[maybe_unused]] GrandPrixSession& cup,
                      [[maybe_unused]] RaceAction& action)
 #else
 static bool RunPreview()
@@ -909,7 +919,6 @@ static bool RunPreview()
 #if MKW_PSP_NATIVE_DRIVE
     const auto loadStarted = sceKernelGetSystemTimeLow();
     const RaceLogSession logSession;
-    const auto& course = MushroomCup[cup.round];
 #if MKW_PSP_KINOKO
     KinokoDrive driving;
     RaceHud hud;
@@ -2056,38 +2065,42 @@ static bool RunPreview()
 #if MKW_PSP_QA_DIRECT_COURSE
 bool PspDirectCourseQa::Run(const Selection& selection)
 {
-    for (unsigned round = 0; round < std::size(MushroomCup); ++round) {
-        const auto& course = MushroomCup[round];
-        if (course.id != selection.course) continue;
-        for (const char* path : {course.mesh, course.hud, course.archive, course.rival,
+    GrandPrixSession cup;
+    cup.singleRace = true;
+    const auto matchesId = [&](const GrandPrixCourse& candidate) { return candidate.id == selection.course; };
+    const auto* course = std::find_if(std::begin(MushroomCup), std::end(MushroomCup), matchesId);
+    if (course != std::end(MushroomCup)) {
+        cup.round = unsigned(course - std::begin(MushroomCup));
+    } else {
+        course = std::find_if(std::begin(DirectOnlyCourses), std::end(DirectOnlyCourses), matchesId);
+        if (course == std::end(DirectOnlyCourses)) {
+            std::puts("qa-direct-course unknown-course");
+            return false;
+        }
+    }
+    for (const char* path : {course->mesh, course->hud, course->archive, course->rival,
                                  "Race/Common.szs", "pause.ui"
 #if MKW_PSP_KART_BANK
                                  , "karts.psp"
 #endif
-        }) {
-            if (!FileAvailable(path)) {
-                std::printf("qa-direct-course course-pack-missing path=%s\n", path);
-                return false;
-            }
-        }
-        for (const char* path : {"Race/Common.szs", course.archive}) {
-            if (!IsPackedPhysicsArchive(path)) {
-                std::printf("qa-direct-course invalid-physics-archive path=%s\n", path);
-                return false;
-            }
-        }
-        if (!RaceBenchRoute().Load(course.rival)) {
-            std::printf("qa-direct-course invalid-rival-route path=%s\n", course.rival);
+    }) {
+        if (!FileAvailable(path)) {
+            std::printf("qa-direct-course course-pack-missing path=%s\n", path);
             return false;
         }
-        GrandPrixSession cup;
-        cup.round = round;
-        cup.singleRace = true;
-        auto action = RaceAction::ReturnToLicence;
-        return RunDrive(selection.race, cup, action);
     }
-    std::puts("qa-direct-course unknown-course");
-    return false;
+    for (const char* path : {"Race/Common.szs", course->archive}) {
+        if (!IsPackedPhysicsArchive(path)) {
+            std::printf("qa-direct-course invalid-physics-archive path=%s\n", path);
+            return false;
+        }
+    }
+    if (!RaceBenchRoute().Load(course->rival)) {
+        std::printf("qa-direct-course invalid-rival-route path=%s\n", course->rival);
+        return false;
+    }
+    auto action = RaceAction::ReturnToLicence;
+    return RunDrive(selection.race, *course, cup, action);
 }
 #endif
 
@@ -2096,7 +2109,7 @@ bool PspRunLuigiDrive(const PspRaceRequest& request)
     GrandPrixSession cup;
     for (; cup.round < std::size(MushroomCup); ++cup.round) {
         auto action = RaceAction::ReturnToLicence;
-        if (!RunDrive(request, cup, action)) return false;
+        if (!RunDrive(request, MushroomCup[cup.round], cup, action)) return false;
         if (action != RaceAction::NextRace) return true;
     }
     return true;
