@@ -13,12 +13,16 @@
 
 class RaceLeaderboard {
 public:
+    enum class Page { Legacy, Race, Cup };
+    static constexpr unsigned ExitFrames = 11;
     struct Row {
         unsigned driver, rank, racePoints, cupPoints;
         bool local;
+        unsigned finishMs = 0;
     };
 
     ~RaceLeaderboard() { free(pixels_); }
+    bool SupportsSequence() const { return sequence_; }
     bool Available() const { return pixels_ != nullptr; }
 
     bool Load(long offset)
@@ -28,15 +32,17 @@ public:
         if (!file) return false;
         char magic[8];
         const bool magicRead = fseek(file, offset, SEEK_SET) == 0 && fread(magic, sizeof(magic), 1, file) == 1;
-        animated_ = magicRead && std::memcmp(magic, "WCGPRSL2", sizeof(magic)) == 0;
-        const unsigned regionCount = animated_ ? Regions : Unselected;
+        sequence_ = magicRead && std::memcmp(magic, "WCGPRSL3", sizeof(magic)) == 0;
+        animated_ = sequence_ || (magicRead && std::memcmp(magic, "WCGPRSL2", sizeof(magic)) == 0);
+        const unsigned regionCount = sequence_ ? unsigned(Regions) : animated_ ? unsigned(TimeGlyphs) : unsigned(Unselected);
         const bool header = magicRead && (animated_ || std::memcmp(magic, "WCGPRSL1", sizeof(magic)) == 0) &&
             fread(rowY_, sizeof(rowY_), 1, file) == 1 &&
             (!animated_ || fread(delays_, sizeof(delays_), 1, file) == 1) &&
             fread(&portrait_, sizeof(portrait_), 1, file) == 1 &&
             (!animated_ || fread(rowShape_, sizeof(rowShape_), 1, file) == 1) &&
-            fread(columns_, sizeof(columns_), 1, file) == 1 &&
+            fread(columns_, sizeof(Column), sequence_ ? 6 : 5, file) == (sequence_ ? 6u : 5u) &&
             (!animated_ || fread(intro_, sizeof(intro_), 1, file) == 1) &&
+            (!sequence_ || fread(exitX_, sizeof(exitX_), 1, file) == 1) &&
             fread(regions_, sizeof(Region), regionCount, file) == regionCount;
         if (!header || !ValidLayout(regionCount)) {
             fclose(file);
@@ -55,11 +61,21 @@ public:
         return true;
     }
 
-    void Draw(const Row* rows, unsigned count, unsigned frames) const
+    bool CanAdvance(const Row* rows, unsigned count, Page page, unsigned frames) const
+    {
+        for (unsigned i = 0; i < count; ++i) {
+            const unsigned pointFrames = page == Page::Race ? rows[i].racePoints * FramesPerPoint : 0;
+            if (frames < std::max(EntranceFrames(count), pointFrames + ExitFrames)) return false;
+        }
+        return true;
+    }
+
+    void Draw(const Row* rows, unsigned count, unsigned frames, Page page = Page::Legacy,
+              unsigned exitFrame = 0) const
     {
         struct Vertex { float u, v; uint32_t color; float x, y, z; };
         // Row material, portrait, name, rank, the two point values, and pts.
-        constexpr unsigned SpritesPerRow = 10;
+        constexpr unsigned SpritesPerRow = 18;
         auto* vertices = static_cast<Vertex*>(sceGuGetMemory(2 * count * SpritesPerRow * sizeof(Vertex)));
         unsigned used = 0;
         float slide = 0;
@@ -76,31 +92,45 @@ public:
             const float w = r.w * p.sx, h = r.h * p.sy;
             sprite(r, p.x - w * p.align, y + p.y - h * .5f, w, h);
         };
-        const auto points = [&](const Column& p, float y, unsigned value, bool plus) {
-            const unsigned ids[]{Plus, Digit + (value / 10 % 10), Digit + (value % 10)};
-            const unsigned begin = value >= 10 ? 1 : 2;
-            const auto advance = [&](unsigned i) { return (regions_[ids[i]].w - 4) * p.sx; };
-            float width = plus ? advance(0) : 0;
-            for (unsigned i = begin; i < 3; ++i) width += advance(i);
+        const auto glyphs = [&](const Column& p, float y, const unsigned* ids, unsigned count) {
+            const auto advance = [&](unsigned id) { return (regions_[id].w - 4) * p.sx; };
+            float width = 0;
+            for (unsigned i = 0; i < count; ++i) width += advance(ids[i]);
             float x = p.x - width * p.align;
-            const auto draw = [&](unsigned i) {
+            for (unsigned i = 0; i < count; ++i) {
                 const auto r = regions_[ids[i]];
                 const float h = r.h * p.sy;
                 sprite(r, x, y + p.y - h * .5f, r.w * p.sx, h);
-                x += advance(i);
-            };
-            if (plus) draw(0);
-            for (unsigned i = begin; i < 3; ++i) draw(i);
+                x += advance(ids[i]);
+            }
+        };
+        const auto points = [&](const Column& p, float y, unsigned value, bool plus) {
+            const unsigned ids[]{Plus, Digit + value / 100, Digit + value / 10 % 10, Digit + value % 10};
+            const unsigned begin = value >= 100 ? 1 : value >= 10 ? 2 : 3;
+            unsigned number[4];
+            unsigned used = 0;
+            if (plus) number[used++] = Plus;
+            for (unsigned i = begin; i < 4; ++i) number[used++] = ids[i];
+            glyphs(p, y, number, used);
+        };
+        const auto time = [&](float y, unsigned ms) {
+            if (!ms) return;
+            ms = std::min(ms, 5999999u);
+            const unsigned digits[]{ms / 600000, ms / 60000 % 10, 10, ms / 10000 % 6,
+                                    ms / 1000 % 10, 11, ms / 100 % 10, ms / 10 % 10, ms % 10};
+            unsigned ids[9];
+            for (unsigned i = 0; i < 9; ++i) ids[i] = TimeGlyphs + digits[i];
+            glyphs(columns_[5], y, ids, 9);
         };
 
         for (unsigned i = 0; i < count; ++i) {
             const auto& row = rows[i];
             const unsigned index = row.rank - 1;
             const float y = rowY_[index];
-            constexpr Frame stationary{0, {255, 255, 255, 255, 255, 255}};
+            constexpr Frame stationary{0, {255, 255, 255, 255, 255, 255, 255}};
             const unsigned frameIndex = frames >= delays_[index] ? frames - delays_[index] : 0;
             const auto& frame = animated_ ? intro_[std::min(frameIndex, IntroFrames - 1)] : stationary;
-            slide = frame.x;
+            slide = exitFrame && sequence_ ? exitX_[std::min(exitFrame, ExitFrames - 1)] : frame.x;
             if (animated_) {
                 alpha = 255;
                 sprite(regions_[row.local ? Selected : Unselected], 240 - rowShape_[0] * .5f,
@@ -111,14 +141,24 @@ public:
                    y + portrait_.y - portrait_.h * .5f, portrait_.w, portrait_.h);
             alpha = frame.alpha[1];
             caption(columns_[0], y, Rank + row.rank - 1);
-            alpha = frame.alpha[2];
-            caption(columns_[1], y, (animated_ && row.local ? LocalDrivers : Drivers) + row.driver);
-            alpha = frame.alpha[3];
-            points(columns_[2], y, row.racePoints, true);
+            if (page == Page::Race) {
+                alpha = sequence_ ? frame.alpha[6] : frame.alpha[2];
+                if (sequence_) time(y, row.finishMs);
+            } else {
+                alpha = frame.alpha[2];
+                caption(columns_[1], y, (animated_ && row.local ? unsigned(LocalDrivers) : Drivers) + row.driver);
+            }
+            if (page != Page::Cup) {
+                alpha = frame.alpha[3];
+                points(columns_[2], y, row.racePoints, true);
+            }
+            const unsigned total = page == Page::Race
+                ? row.cupPoints - row.racePoints + std::min(row.racePoints, frames / FramesPerPoint)
+                : row.cupPoints;
             alpha = frame.alpha[4];
-            points(columns_[3], y, row.cupPoints, false);
+            points(columns_[3], y, total, false);
             alpha = frame.alpha[5];
-            caption(columns_[4], y, row.cupPoints == 1 ? Singular : Plural);
+            caption(columns_[4], y, total == 1 ? Singular : Plural);
         }
 
         sceGuTexMode(GU_PSM_4444, 0, 0, GU_FALSE);
@@ -140,18 +180,25 @@ private:
     struct Region { uint16_t x, y, w, h; };
     struct Portrait { float x, y, w, h; };
     struct Column { float x, y, sx, sy, align; };
-    struct Frame { float x; uint8_t alpha[6]; };
+    struct Frame { float x; uint8_t alpha[7]; };
     static_assert(sizeof(Frame) == 12);
     static constexpr unsigned Width = 512, Height = 256, Drivers = 24, Ranks = 12, IntroFrames = 71;
     enum { Rank = 2 * Drivers, Digit = Rank + Ranks, Plus = Digit + 10, Singular, Plural,
-           Unselected, Selected, LocalDrivers, Regions = LocalDrivers + Drivers };
+           Unselected, Selected, LocalDrivers, TimeGlyphs = LocalDrivers + Drivers, Regions = TimeGlyphs + 12 };
+    // CtrlRaceResult stores tenths of a point and transfers two per update.
+    static constexpr unsigned FramesPerPoint = 5;
+    unsigned EntranceFrames(unsigned count) const
+    {
+        return IntroFrames + *std::max_element(delays_, delays_ + count);
+    }
 
     bool ValidLayout(unsigned regionCount) const
     {
         for (float y : rowY_) if (!std::isfinite(y)) return false;
         if (!std::isfinite(portrait_.x) || !std::isfinite(portrait_.y) ||
             !(portrait_.w > 0 && portrait_.w <= 64 && portrait_.h > 0 && portrait_.h <= 64)) return false;
-        for (const auto& c : columns_) {
+        for (unsigned i = 0; i < (sequence_ ? 6u : 5u); ++i) {
+            const auto& c = columns_[i];
             if (!std::isfinite(c.x) || !std::isfinite(c.y) ||
                 !(c.sx > 0 && c.sx <= 4 && c.sy > 0 && c.sy <= 4 && c.align >= 0 && c.align <= 1)) return false;
         }
@@ -164,16 +211,18 @@ private:
                 return false;
             for (const auto& frame : intro_) if (!std::isfinite(frame.x)) return false;
         }
+        if (sequence_) for (float x : exitX_) if (!std::isfinite(x)) return false;
         return true;
     }
 
     uint16_t* pixels_ = nullptr;
-    bool animated_ = false;
+    bool animated_ = false, sequence_ = false;
     float rowY_[Ranks]{};
     uint8_t delays_[Ranks]{};
     Portrait portrait_{};
     float rowShape_[2]{};
-    Column columns_[5]{};
+    Column columns_[6]{};
     Frame intro_[IntroFrames]{};
+    float exitX_[ExitFrames]{};
     Region regions_[Regions]{};
 };
