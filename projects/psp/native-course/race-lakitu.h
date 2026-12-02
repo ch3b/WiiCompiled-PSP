@@ -19,6 +19,7 @@ class RaceLakitu {
     using Matrix = Rig::Matrix;
     enum class Part : unsigned { Body, Rod, Hair, Reverse };
     enum class Cue : unsigned { None, WrongWay, Rescue };
+    static constexpr unsigned PaletteColors = 64;
 
     struct SourceVertex {
         float u, v;
@@ -41,7 +42,7 @@ class RaceLakitu {
         uint16_t width, height, wrap;
         unsigned start;
         std::vector<SourceVertex> vertices;
-        uint16_t* pixels = nullptr;
+        uint8_t* pixels = nullptr;
     };
 
 public:
@@ -122,7 +123,6 @@ public:
         sceGuDisable(GU_CULL_FACE);
         sceGuDisable(GU_ALPHA_TEST);
         sceGuDisable(GU_FRAGMENT_2X);
-        sceGuTexMode(GU_PSM_4444, 0, 0, GU_FALSE);
         sceGuTexFilter(GU_LINEAR, GU_LINEAR);
         sceGuTexOffset(0, 0);
         sceGuTexScale(1, 1);
@@ -157,10 +157,17 @@ public:
                 sceGuDisable(GU_BLEND);
                 sceGuDepthMask(GU_FALSE);
             }
-            const size_t frame = (cueFrame_ - 1) % batch.frames;
+            if (batch.frames > 1) {
+                const size_t frame = (cueFrame_ - 1) % batch.frames;
+                const auto* palette = batch.pixels + size_t(batch.width) * batch.height;
+                sceGuTexMode(GU_PSM_T8, 0, 0, GU_FALSE);
+                sceGuClutMode(GU_PSM_8888, 0, 0xff, 0);
+                sceGuClutLoad(PaletteColors / 8, palette + frame * PaletteColors * sizeof(uint32_t));
+            } else {
+                sceGuTexMode(GU_PSM_4444, 0, 0, GU_FALSE);
+            }
             sceGuTexWrap(batch.wrap & 1 ? GU_REPEAT : GU_CLAMP, batch.wrap & 2 ? GU_REPEAT : GU_CLAMP);
-            sceGuTexImage(0, batch.width, batch.height, batch.width,
-                          batch.pixels + frame * batch.width * batch.height);
+            sceGuTexImage(0, batch.width, batch.height, batch.width, batch.pixels);
             sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF |
                            GU_TRANSFORM_3D, batch.count, nullptr, vertices);
         }
@@ -172,7 +179,7 @@ private:
     {
         char magic[8];
         uint32_t header[6];
-        if (std::fread(magic, sizeof(magic), 1, file) != 1 || std::memcmp(magic, "WCLAKTU1", 8) != 0 ||
+        if (std::fread(magic, sizeof(magic), 1, file) != 1 || std::memcmp(magic, "WCLAKTU2", 8) != 0 ||
             std::fread(header, sizeof(header), 1, file) != 1 || header[0] != std::size(batches_) ||
             !LoadRig(file, header[1], bodyData_, body_) || !LoadRig(file, header[2], rodData_, rod_))
             return false;
@@ -214,9 +221,15 @@ private:
                     !std::isfinite(vertex.weights[1]))
                     return false;
             }
-            const auto bytes = size_t(batch.width) * batch.height * batch.frames * sizeof(uint16_t);
-            batch.pixels = static_cast<uint16_t*>(memalign(64, bytes));
+            const auto texels = size_t(batch.width) * batch.height;
+            if (batch.frames > 1 && (texels % 64 || batch.part != unsigned(Part::Reverse))) return false;
+            const auto bytes = batch.frames == 1 ? texels * sizeof(uint16_t)
+                : texels + batch.frames * PaletteColors * sizeof(uint32_t);
+            batch.pixels = static_cast<uint8_t*>(memalign(64, bytes));
             if (!batch.pixels || std::fread(batch.pixels, bytes, 1, file) != 1) return false;
+            if (batch.frames > 1 && std::any_of(batch.pixels, batch.pixels + texels,
+                                                [](uint8_t index) { return index >= PaletteColors; }))
+                return false;
             sceKernelDcacheWritebackRange(batch.pixels, bytes);
         }
         if (std::fgetc(file) != EOF) return false;

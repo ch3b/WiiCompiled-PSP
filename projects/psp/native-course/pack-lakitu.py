@@ -74,6 +74,20 @@ def rgba4444(rgba):
             (nibbles[..., 3] << 12)).astype("<u2").tobytes()
 
 
+def animated_texture(frames):
+    # The same texel keeps its palette index for the complete CLR0 cycle.
+    # Group by the full color sequence so each PSP frame reproduces RGBA4444.
+    pixels = np.array([np.frombuffer(frame, dtype="<u2") for frame in frames]).T
+    sequences, indices = np.unique(pixels, axis=0, return_inverse=True)
+    if len(sequences) > 64:
+        raise ValueError("Lakitu arrow requires more than 64 palette entries")
+    palette = np.zeros((len(frames), 64), dtype="<u4")
+    for shift in range(0, 16, 4):
+        channel = ((sequences.T >> shift) & 15).astype(np.uint32) * 17
+        palette[:, :len(sequences)] |= channel << (shift * 2)
+    return indices.astype(np.uint8).tobytes() + palette.tobytes()
+
+
 def cook(common, decoder, directory):
     course = runpy.run_path(str(HERE / "pack-course.py"))
     rig_cook = runpy.run_path(str(HERE / "pack-driver-rig.py"))["cook"]
@@ -118,11 +132,17 @@ def cook(common, decoder, directory):
                     rgba = np.concatenate((rgba, rgba[::-1]), axis=0)
                 frames.append(rgba4444(rgba))
             vertices = triangles(polygon, bone_ids, course)
-            meshes.append(struct.pack("<4I", part, len(vertices) // VERTEX.size, material.blend_enabled, len(frames)) +
-                          TEXTURE.pack(width, height, wrapped, 0) + vertices + b"".join(frames))
+            image = animated_texture(frames) if arrow else frames[0]
+            meshes.append((material.blend_enabled,
+                           struct.pack("<4I", part, len(vertices) // VERTEX.size,
+                                       material.blend_enabled, len(frames)) +
+                           TEXTURE.pack(width, height, wrapped, 0) + vertices + image))
 
-    return (HEADER.pack(b"WCLAKTU1", len(meshes), *map(len, rigs), bones[0]["CON_ROD"],
-                        bones[0]["ef_head"], bones[1]["ef_hook"]) + b"".join(rigs) + b"".join(meshes))
+    # NW4R submits opaque shapes before translucent shapes.
+    meshes.sort(key=lambda mesh: mesh[0])
+    return (HEADER.pack(b"WCLAKTU2", len(meshes), *map(len, rigs), bones[0]["CON_ROD"],
+                        bones[0]["ef_head"], bones[1]["ef_hook"]) + b"".join(rigs) +
+            b"".join(mesh for _, mesh in meshes))
 
 
 if __name__ == "__main__":
