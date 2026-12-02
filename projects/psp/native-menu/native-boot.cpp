@@ -416,10 +416,6 @@ private:
         request_.localMiiDefault = IsDefaultMii(Profile().card.miiId);
     }
 
-    static constexpr unsigned kWeights[] = {
-        1, 0, 2, 2, 0, 0, 0, 1, 0, 2, 1, 2, 0, 0, 0, 1, 1, 1, 1, 2, 1, 2, 2, 2,
-    };
-
     uint32_t LicenceDrivers() const
     {
         constexpr unsigned lockedIds[] = {5, 13, 4, 12, 18, 20, 15, 17, 22, 19, 21, 23};
@@ -443,16 +439,28 @@ private:
         return engine >= 2 || (ClassOptions() & (1u << engine));
     }
 
+    bool VehicleInClass(unsigned engine, unsigned vehicle) const
+    {
+        return (MixedClass(engine) || vehicle / 18 == engine) && KartUnlocked(vehicle);
+    }
+
+    uint64_t EligibleOpponentVehicles(unsigned engine) const
+    {
+        uint64_t available = 0;
+        for (unsigned vehicle = 0; vehicle < 36; ++vehicle)
+            if (VehicleInClass(engine, vehicle)) available |= uint64_t{1} << vehicle;
+        return available;
+    }
+
     uint32_t RaceDrivers(unsigned engine) const
     {
         const auto available = LicenceDrivers();
         if (!roster_.restricted) return available;
         uint32_t drivers = 0;
-        for (unsigned driver = 0; driver < std::size(kWeights); ++driver) {
+        for (unsigned driver = 0; driver < std::size(PspRaceDriverWeights); ++driver) {
             if (!(available & (1u << driver))) continue;
-            for (unsigned vehicle = kWeights[driver]; vehicle < 36; vehicle += 3) {
-                if ((MixedClass(engine) || vehicle / 18 == engine) &&
-                    KartUnlocked(vehicle) && roster_.Has(driver, vehicle)) {
+            for (unsigned vehicle = PspRaceDriverWeights[driver]; vehicle < 36; vehicle += 3) {
+                if (VehicleInClass(engine, vehicle) && roster_.Has(driver, vehicle)) {
                     drivers |= 1u << driver;
                     break;
                 }
@@ -507,7 +515,7 @@ private:
             const auto drivers = RaceDrivers(request_.engine);
             for (unsigned i = 0; i < extras_.driver.ids.size(); ++i) {
                 const auto id = extras_.driver.ids[i];
-                if (id >= std::size(kWeights) || !(drivers & (1u << id)))
+                if (id >= std::size(PspRaceDriverWeights) || !(drivers & (1u << id)))
                     buttons &= ~(1u << i);
             }
         }
@@ -543,7 +551,7 @@ private:
     bool EnterKart()
     {
         // KartSelect uses weight, followed by separate rows for karts and bikes.
-        const unsigned weight = kWeights[request_.driver];
+        const unsigned weight = PspRaceDriverWeights[request_.driver];
         const bool mixed = MixedClass(request_.engine);
         auto& kart = extras_.kart;
         kart = {};
@@ -761,6 +769,8 @@ private:
             request_.cup = focus;
             return Enter(MenuScreen::Start, focus, CupMask());
         case MenuScreen::Start:
+            request_.unlockedDrivers = LicenceDrivers();
+            request_.eligibleOpponentVehicles = EligibleOpponentVehicles(request_.engine);
             launch_ = Enter(MenuScreen::Loading, focus, CupMask());
             return launch_;
         default: return true;
