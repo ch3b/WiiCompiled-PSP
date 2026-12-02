@@ -31,7 +31,8 @@ public:
     KinokoDrive(const KinokoDrive&) = delete;
     KinokoDrive& operator=(const KinokoDrive&) = delete;
     ~KinokoDrive();
-    bool Load(const float* origin, float heading, const PspRaceRequest& request, int rivalDriver = -1);
+    bool Load(const float* origin, float heading, const PspRaceRequest& request, int rivalDriver,
+              unsigned courseId, const char* archive, const char* rivalRoute);
     void Step(const SceCtrlData& input);
     const DriveState& State() const { return state_; }
     KinokoView View(bool rear = false) const;

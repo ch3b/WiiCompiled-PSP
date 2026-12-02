@@ -94,13 +94,20 @@ def uv_for(geometry, layer):
     texcoord = layer.coordinates - 5
     if layer.map_mode != 0 or texcoord not in range(len(geometry.texcoords)):
         raise ValueError(f"unsupported base coordinates for {geometry.name}")
-    if layer.rotation:
-        raise ValueError(f"unexpected texture rotation in {geometry.name}")
     stream = geometry.texcoords[texcoord]
     coords = stream.points[stream.face_indices].copy()
     # ABMatt exposes OBJ-style v. DDS/GX and the PSP sample from the top.
     coords[..., 1] = 1 - coords[..., 1]
-    return coords * layer.scale + layer.translation
+    if not layer.rotation:
+        return coords * layer.scale + layer.translation
+    if layer.parent.textureMatrixMode != 0 or tuple(layer.translation) != (0.0, 0.0):
+        raise ValueError(f"unsupported rotated texture matrix in {geometry.name}")
+    # NW4R Maya rotates about the unit center, then applies the scaled origin.
+    sine, cosine = np.sin(np.deg2rad(layer.rotation)), np.cos(np.deg2rad(layer.rotation))
+    sx, sy = layer.scale
+    return (coords - .5) @ np.array(((sx * cosine, -sy * sine), (sx * sine, sy * cosine))) + (
+        sx * .5, 1 - sy * .5,
+    )
 
 
 def sample_light(image, coords):

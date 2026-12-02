@@ -64,7 +64,7 @@ def main():
     scenery = {"course_model.brres", "vrcorn_model.brres", "map_model.brres"}
     course = {name: data for name, data in extract(args.course).items() if name not in scenery}
     (args.output / "Course").mkdir(parents=True, exist_ok=True)
-    for files, relative in ((common, "Common.szs"), (course, "Course/beginner_course.szs")):
+    for files, relative in ((common, "Common.szs"), (course, "Course/" + args.course.name)):
         path = args.output / relative
         path.write_bytes(pack_u8(files))
         if extract(path) != files:

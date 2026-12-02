@@ -67,6 +67,26 @@ else
   manifest+=(collision.psp)
 fi
 "${PYTHON:-python3}" "$source_dir/pack-course.py" "$1" "$dest/decode-texture" "$dest/course.psp" --kart "$2" "${art_options[@]}"
+if [[ -n ${KINOKO_SOURCE:-} && ${PSP_GRAND_PRIX_CUP:-1} == 1 ]]; then
+  for track in ${PSP_GP_SUCCESSORS:-farm}; do
+    original="$(dirname "$1")/${track}_course.szs"
+    track_dest="$dest/courses/$track"
+    mkdir -p "$track_dest"
+    case "$track" in
+      farm) route=(0 1 2 5 6) ;;
+      kinoko) route=(0 1 3 4 5) ;;
+      factory) route=(0 1 2 4 9 10 15 14) ;;
+      *) printf 'Unknown Grand Prix successor: %s\n' "$track" >&2; exit 2 ;;
+    esac
+    "${PYTHON:-python3}" "$source_dir/pack-physics-archives.py" "$3" "$original" "$dest/Race"
+    "${PYTHON:-python3}" "$source_dir/pack-race-hud.py" "$race_ui_dir/Race_E.szs" "$race_ui_dir/Race.szs" \
+      "$race_ui_dir/Font.szs" "$original" "$track_dest/race.ui" "${hud_options[@]}"
+    "${PYTHON:-python3}" "$source_dir/pack-bench-route.py" "$original" "$track_dest/rival.route" "${route[@]}"
+    "${PYTHON:-python3}" "$source_dir/pack-course.py" "$original" "$dest/decode-texture" \
+      "$track_dest/course.psp" --kart "$2" "${art_options[@]}"
+    manifest+=("Race/Course/${track}_course.szs" "courses/$track/"{course.psp,race.ui,rival.route})
+  done
+fi
 objects=()
 for unit in "$source_dir/"{drive-main,preview}.cpp "$physics" "${extra_sources[@]}" "$source_dir/../native-menu/native-boot.cpp" \
             "$platform/"{psp_native_cup_state,psp_native_cup_page}.cpp; do
