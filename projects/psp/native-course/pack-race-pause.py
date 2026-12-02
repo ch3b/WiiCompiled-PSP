@@ -8,6 +8,9 @@ import struct
 
 WIDTH, HEIGHT = 512, 256
 BUTTON_WIDTH, BUTTON_HEIGHT = 250, 40
+CHECKER_SIZE = 32
+# PushButton::Update freezes the free button's fuchi group at this PAL value.
+CHECKER_REST_FRAME = 30
 PAUSE_CHOICES = ("ButtonContinue", "ButtonQuit")
 QUIT_CHOICES = ("ButtonConfirmContinue", "ButtonConfirmQuit")
 BUTTON_PANES = (b"color_base", b"shadow", b"fuchi_black", b"fuchi_pattern",
@@ -72,7 +75,7 @@ def selection_opacity(animation, support):
 
 
 def button_images(common, support, source, result_support):
-    """Flatten the authored panel's supported stationary material layers for GE sprites."""
+    """Cook the layers on either side of the moving W004 checker."""
     prefix = "button/"
     layout = common[prefix + "blyt/common_w004_menu.brlyt"]
     chunks = list(support["sections"](layout, *struct.unpack_from(">HH", layout, 12)))
@@ -106,16 +109,44 @@ def button_images(common, support, source, result_support):
     width = 2 * max(max(abs(x), abs(x + w)) for x, _, w, _ in bounds)
     height = 2 * max(max(abs(y), abs(y - h)) for _, y, _, h in bounds)
 
+    checker_index = BUTTON_PANES.index(b"fuchi_pattern")
+    checker = layers[checker_index][1]
+    rectangle = -width / 2, height / 2, width, height
+    back = source["raster"]([layer for _, layer in layers[:checker_index]], rectangle,
+                            BUTTON_WIDTH, BUTTON_HEIGHT)
+
     def raster(focused):
         state = "select" if focused else "free"
         down = selection_opacity(common[prefix + f"anim/common_w004_menu_{state}.brlan"], support)
         pictures = [layer[:-1] + (down,) if name == b"color_down" else layer
-                    for name, layer in layers]
-        return source["raster"](pictures, (-width / 2, height / 2, width, height),
-                                BUTTON_WIDTH, BUTTON_HEIGHT)
+                    for name, layer in layers[checker_index + 1:]]
+        return source["raster"](pictures, rectangle, BUTTON_WIDTH, BUTTON_HEIGHT)
 
     dimensions = width * 480 / 608, height * 272 / 456
-    return dimensions, font_scale(caption), caption_tint, active_caption, (raster(False), raster(True))
+    return dimensions, font_scale(caption), caption_tint, active_caption, (back, raster(False), raster(True)), checker
+
+
+def checker_motion(common, support, source, result_support, checker):
+    animation = common["button/anim/common_w004_menu_fuchi_check_loop.brlan"]
+    frames, curves = result_support["tracks"](animation, support)
+    keys = curves[(b"fuchi_pattern", b"RLTS", 0, 0)]
+    sample = runpy.run_path(str(Path(__file__).with_name("pack-race-banners.py")))["sample"]
+    (x, y, w, h), uv, tev, colors, (width, height, texture), wrap, opacity = checker
+    if (width, height, *wrap) != (CHECKER_SIZE, CHECKER_SIZE, 1, 1) or colors != (255,) * 16:
+        raise ValueError("unexpected Grand Prix button checker material")
+    if uv != (uv[0], uv[1], uv[6], uv[1], uv[0], uv[7], uv[6], uv[7]):
+        raise ValueError("expected a rectangular checker UV projection")
+    data = bytearray(struct.pack("<8fII", x * 480 / 608, -y * 272 / 456,
+                                  w * 480 / 608, h * 272 / 456,
+                                  uv[0] * width, uv[1] * height, uv[6] * width, uv[7] * height,
+                                  frames, CHECKER_REST_FRAME))
+    # The layout's NW4R texture-matrix path adds TexSRT translation to U.
+    data.extend(struct.pack(f"<{frames}f", *(sample(keys, frame) * width for frame in range(frames))))
+    swatch = ((0, 0, width, height), (0, 0, 1, 0, 0, 1, 1, 1), tev,
+              colors, (width, height, texture), wrap, opacity)
+    pixels = source["raster"]([swatch], swatch[0], width, height)
+    data.extend(struct.pack(f"<{len(pixels)}H", *pixels))
+    return data
 
 
 def question_layout(common, support, source):
@@ -160,7 +191,8 @@ def main():
     end_positions = b"".join(struct.pack("<2f", *screen_point(x, y)) for _, x, y in end_buttons)
     font = extract(args.font)["kart_kanji_font.brfnt"]
     result_support = runpy.run_path(str(Path(__file__).with_name("pack-race-results.py")))
-    dimensions, caption_scale, caption_tint, active_caption, panels = button_images(common, support, source, result_support)
+    dimensions, caption_scale, caption_tint, active_caption, panels, checker = button_images(
+        common, support, source, result_support)
     # W004 names the compact Rodin resource, which lacks the lowercase
     # English caption glyphs. The supplied complete English fallback is used.
     text_raster = result_support["text_raster"]
@@ -179,7 +211,7 @@ def main():
             for u in range(w):
                 struct.pack_into("<H", atlas, 2 * ((y + v) * WIDTH + x + u), read(u, v))
 
-    for state, panel in enumerate(panels):
+    for state, panel in enumerate(panels[:2]):
         stamp(2 + state * (BUTTON_WIDTH + 2), 2, BUTTON_WIDTH, BUTTON_HEIGHT,
               lambda u, v: panel[v * BUTTON_WIDTH + u])
 
@@ -200,12 +232,16 @@ def main():
         row_height = max(row_height, h)
     for label in placed:
         stamp(*label)
+    front = panels[2]
+    stamp(2, y + row_height + 2, BUTTON_WIDTH, BUTTON_HEIGHT,
+          lambda u, v: front[v * BUTTON_WIDTH + u])
     positions = b"".join(struct.pack("<2f", *screen_point(x, y)) for _, x, y in buttons)
     cook_results = result_support["cook"]
     results = cook_results(common, localized, support, font, read_positions)
-    args.output.write_bytes(b"WCPAUSE5" + struct.pack("<2f", *dimensions) + positions +
+    args.output.write_bytes(b"WCPAUSE6" + struct.pack("<2f", *dimensions) + positions +
                             struct.pack("<6f", *question, 1, 1, 1, 1) +
-                            bytes([255] * 4) + end_positions + regions + atlas + results)
+                            bytes([255] * 4) + end_positions + regions + atlas +
+                            checker_motion(common, support, source, result_support, checker) + results)
 
 
 if __name__ == "__main__":
