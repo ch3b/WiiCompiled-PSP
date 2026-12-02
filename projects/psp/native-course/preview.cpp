@@ -28,6 +28,7 @@
 #endif
 #if MKW_PSP_KINOKO
 #include "kinoko-drive.h"
+#include "race-hud-details.h"
 #include "race-leaderboard.h"
 #include "race-pause.h"
 #endif
@@ -102,6 +103,7 @@ struct RaceHud {
     static constexpr unsigned Size = 256;
     static constexpr unsigned BaseRegions = 20, MarioRegions = 21, DriverCount = 24;
     float mapX = 0, mapY = 0, mapScaleX = 0, mapScaleZ = 0;
+    static constexpr float MapOriginX = 382, MapOriginY = 92, MapScale = 1.30f;
     Region regions[MarioRegions + DriverCount - 2]{};
     std::array<uint8_t, DriverCount> portraitRegions{};
     unsigned bannerHeight = 128;
@@ -112,6 +114,7 @@ struct RaceHud {
     static_assert(sizeof(BannerKey) == 8);
     Region banners[BannerCount + BaseWidgets + RivalWidgets]{};
     bool rivalWidgets = false;
+    RaceHudDetails details;
     BannerKey bannerKeys[BannerFrames]{};
     uint16_t* pixels = nullptr;
     uint16_t* bannerPixels = nullptr;
@@ -191,7 +194,7 @@ struct RaceHud {
             fread(banners, sizeof(Region), bannerRegions, file) == bannerRegions &&
             (!fullItems || fread(itemIcons.data(), sizeof(Region), itemIcons.size(), file) == itemIcons.size()) &&
             fread(bannerKeys, sizeof(bannerKeys), 1, file) == 1 &&
-            fread(bannerPixels, bannerBytes, 1, file) == 1;
+            fread(bannerPixels, bannerBytes, 1, file) == 1 && details.Load(file);
         fclose(file);
         if (!read) return false;
         for (unsigned i = 0; i < bannerRegions; ++i) {
@@ -209,6 +212,16 @@ struct RaceHud {
         sceKernelDcacheWritebackRange(pixels, bytes);
         sceKernelDcacheWritebackRange(bannerPixels, bannerBytes);
         return true;
+    }
+
+    void DrawMapStart() const
+    {
+        details.DrawStart(MapOriginX, MapOriginY, MapScale);
+    }
+
+    void DrawRivalName(unsigned driver, float x, float y, bool visible)
+    {
+        details.DrawName(driver, x, y, visible);
     }
 
     unsigned Portrait(unsigned driver) const
@@ -248,7 +261,7 @@ struct RaceHud {
             sprite(12, 442, 35, 14);
             sprite(3, 454, 33, 16);
 
-            constexpr float originX = 382, originY = 92, scale = 1.30f;
+            constexpr float originX = MapOriginX, originY = MapOriginY, scale = MapScale;
             sprite(15, originX, originY, regions[15].h * scale);
             const auto marker = [&](const ScePspFVector3& p, unsigned character) {
                 const float u = std::clamp(mapX + p.x * mapScaleX, 0.0f, float(regions[15].w));
@@ -1700,6 +1713,22 @@ static bool RunPreview()
                      kart.position, results,
                      driving.GrandPrix() ? race.driver : 7u, rivalSlot ? &rivalPosition : nullptr, rivalDriver);
             if (driving.GrandPrix()) hud.DrawGrandPrix(items.HudItem(driving.Items()), driving.Place(), results);
+            if (!results) {
+                hud.DrawMapStart();
+                if (rivalSlot) {
+                    const ScePspFVector3 relative{rivalPosition.x - frustum.eye.x, rivalPosition.y - frustum.eye.y,
+                                                  rivalPosition.z - frustum.eye.z};
+                    const float depth = Dot(relative, frustum.forward);
+                    if (depth >= 1) {
+                        const float scale = Height / (2 * depth * frustum.tanHalfFov);
+                        const float x = Width / 2 + Dot(relative, frustum.right) * scale;
+                        const float y = Height / 2 - Dot(relative, frustum.up) * scale;
+                        hud.DrawRivalName(unsigned(rivalDriver), x, y, rivalVisible && kart.stage == 2);
+                    } else {
+                        hud.DrawRivalName(unsigned(rivalDriver), 0, 0, false);
+                    }
+                }
+            }
         }
         if (!results) {
             if (pause.Active()) pause.Draw();

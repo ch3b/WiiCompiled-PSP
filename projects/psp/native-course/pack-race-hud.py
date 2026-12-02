@@ -129,11 +129,15 @@ def main():
         place(*position, w, h, read)
 
     cook_banners = runpy.run_path(str(Path(__file__).with_name("pack-race-banners.py")))["cook"]
-    font = extract(args.font)["tt_kart_font_rodan_ntlg_pro_b.brfnt"]
-    banners = cook_banners(font, common, files, support, rival_widgets=mario_icon)
+    fonts = extract(args.font)
+    banners = cook_banners(fonts["tt_kart_font_rodan_ntlg_pro_b.brfnt"], common, files, support,
+                           rival_widgets=mario_icon)
+    cook_details = runpy.run_path(str(Path(__file__).with_name("pack-race-hud-details.py")))["cook"]
+    details = cook_details(common, files, fonts["kart_kanji_font.brfnt"],
+                           extract(args.course)["course.kmp"], map_transform, support)
     roster = bytes([int(mario_icon), len(drivers), *drivers])
     args.output.write_bytes(b"WCRACE10" + struct.pack("<4f", *map_transform) +
-                            roster + regions + atlas + banners)
+                            roster + regions + atlas + banners + details)
 
 
 if __name__ == "__main__":

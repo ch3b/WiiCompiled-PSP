@@ -85,8 +85,8 @@ def texel(data, offset, width, x, y, block_width, block_height, bytes_per_pixel)
 def texture(data):
     header = struct.unpack_from(">I", data, 12)[0]
     h, w, fmt, at = struct.unpack_from(">HHII", data, header)
-    if fmt not in (2, 3, 5):
-        raise ValueError("expected IA4, IA8 or RGB5A3 menu texture")
+    if fmt not in (2, 3, 4, 5):
+        raise ValueError("expected IA4, IA8, RGB565 or RGB5A3 menu texture")
 
     def read(x, y):
         if fmt == 2:
@@ -96,6 +96,8 @@ def texture(data):
         v = struct.unpack_from(">H", data, j)[0]
         if fmt == 3:
             return (v >> 12) << 12 | ((v & 255) * 15 + 127) // 255 * 0x111
+        if fmt == 4:
+            return ((v >> 12) & 15) | ((v >> 7 & 15) << 4) | ((v >> 1 & 15) << 8) | 0xf000
         if v & 0x8000:
             return ((v >> 11) & 15) | ((v >> 6 & 15) << 4) | ((v >> 1 & 15) << 8) | 0xf000
         return (v >> 8 & 15) | ((v >> 4 & 15) << 4) | ((v & 15) << 8) | (((v >> 12) * 15 + 3) // 7 << 12)
