@@ -198,8 +198,8 @@ the 512-texel reference cooker for frame and image comparisons.
 
 Grand Prix ends when the local player crosses the finish line. If the rival
 crosses first, the local player keeps racing. Final placement uses recorded
-finish time and is held through the finish cue and Results. The Results card
-shows the final place and elapsed time. Once it opens, a fresh Cross or
+finish time and is held through the finish cue and Results. Results shows the
+final place and elapsed time. Once it opens, a fresh Cross or
 Circle press continues to Licence.
 
 The opt-in `qa-kinoko-ghost.rkg` plays Luigi Circuit ghost input with its

@@ -6,7 +6,6 @@
 #include <pspgu.h>
 #include <pspkernel.h>
 
-#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
@@ -26,11 +25,16 @@ public:
         constexpr unsigned bytes = Size * Size * sizeof(uint16_t);
         pixels_ = static_cast<uint16_t*>(memalign(64, bytes));
         const bool headerRead = pixels_ && fread(magic, sizeof(magic), 1, file) == 1;
-        hasLabels_ = headerRead && std::memcmp(magic, "WCPAUSE2", sizeof(magic)) == 0;
-        const unsigned regionCount = hasLabels_ ? RegionCount : LegacyRegionCount;
-        const bool ok = headerRead && (hasLabels_ || std::memcmp(magic, "WCPAUSE1", sizeof(magic)) == 0) &&
+        authored_ = headerRead && std::memcmp(magic, "WCPAUSE3", sizeof(magic)) == 0;
+        const unsigned regionCount = authored_ ? 7 : 9;
+        const bool ok = headerRead && (authored_ || std::memcmp(magic, "WCPAUSE1", sizeof(magic)) == 0) &&
             fread(&width_, sizeof(width_), 1, file) == 1 && fread(&height_, sizeof(height_), 1, file) == 1 &&
             fread(points_, sizeof(points_), 1, file) == 1 &&
+            (!authored_ || (fread(quitPoints_, sizeof(quitPoints_), 1, file) == 1 &&
+                            fread(&question_, sizeof(question_), 1, file) == 1 &&
+                            fread(&captionScale_, sizeof(captionScale_), 1, file) == 1 &&
+                            fread(&questionScale_, sizeof(questionScale_), 1, file) == 1 &&
+                            fread(&captionColor_, sizeof(captionColor_), 1, file) == 1)) &&
             fread(regions_, sizeof(Region), regionCount, file) == regionCount && fread(pixels_, bytes, 1, file) == 1;
         fclose(file);
         if (!ok || !std::isfinite(width_) || !std::isfinite(height_) ||
@@ -42,6 +46,12 @@ public:
         }
         for (const auto& point : points_) {
             if (!std::isfinite(point.x) || !std::isfinite(point.y)) return false;
+        }
+        if (authored_) {
+            for (const Point value : {quitPoints_[0], quitPoints_[1], question_, captionScale_, questionScale_})
+                if (!std::isfinite(value.x) || !std::isfinite(value.y)) return false;
+            for (const Point scale : {captionScale_, questionScale_})
+                if (scale.x <= 0 || scale.x > 4 || scale.y <= 0 || scale.y > 4) return false;
         }
         sceKernelDcacheWritebackRange(pixels_, bytes);
         return true;
@@ -63,8 +73,8 @@ public:
         }
         const bool cancel = back || start;
         if (confirm_) {
-            const bool towardNo = pressed & (PSP_CTRL_LEFT | PSP_CTRL_UP);
-            const bool towardYes = pressed & (PSP_CTRL_RIGHT | PSP_CTRL_DOWN);
+            const bool towardNo = pressed & (PSP_CTRL_LEFT | (authored_ ? PSP_CTRL_DOWN : PSP_CTRL_UP));
+            const bool towardYes = pressed & (PSP_CTRL_RIGHT | (authored_ ? PSP_CTRL_UP : PSP_CTRL_DOWN));
             // A D-pad edge may change the selection, so let that frame draw
             // before Cross can accept it.
             if (!cancel && (towardNo || towardYes)) {
@@ -101,64 +111,45 @@ public:
     void Draw(bool results = false) const
     {
         struct Vertex { float u, v; uint32_t color; float x, y, z; };
-        // Background, two card layers, three legacy text lines, and two two-sprite buttons.
-        constexpr unsigned MaxSprites = 10;
-        auto* vertices = static_cast<Vertex*>(sceGuGetMemory(2 * MaxSprites * sizeof(Vertex)));
+        auto* vertices = static_cast<Vertex*>(sceGuGetMemory(16 * sizeof(Vertex)));
         unsigned used = 0;
-        constexpr uint32_t White = 0xffffffff;
-        constexpr uint32_t Ink = 0xff202020;
         auto sprite = [&](Region r, float x, float y, float w, float h, uint32_t color) {
             vertices[used++] = {float(r.x), float(r.y), color, x, y, 0};
             vertices[used++] = {float(r.x + r.w), float(r.y + r.h), color, x + w, y + h, 0};
         };
-        auto solid = [&](float x, float y, float w, float h, uint32_t color) {
-            sprite({0, 0, 0, 0}, x, y, w, h, color);
-        };
-        auto text = [&](unsigned label, Point center, float scale, uint32_t color) {
-            const auto& r = regions_[label];
-            const float w = r.w * scale, h = r.h * scale;
-            sprite(r, center.x - w / 2, center.y - h / 2, w, h, color);
-        };
-        auto button = [&](Point p, bool focused, unsigned label, float width, float height) {
+        auto bar = [&](Point p, bool focused, unsigned label) {
             const float scale = focused ? 1.0f : .9f;
-            width *= scale;
-            height *= scale;
-            sprite(regions_[focused], p.x - width / 2, p.y - height / 2, width, height,
-                   focused ? 0xffb7edff : White);
-            text(label, p, 1.2f * scale, Ink);
+            const float w = width_ * scale, h = height_ * scale;
+            sprite(regions_[focused], p.x - w / 2, p.y - h / 2, w, h, 0xffffffff);
+            const auto& r = regions_[label];
+            const float textWidth = r.w * captionScale_.x * scale, textHeight = r.h * captionScale_.y * scale;
+            sprite(r, p.x - textWidth / 2, p.y - textHeight / 2, textWidth, textHeight, captionColor_);
         };
-        auto card = [&](float top, float height) {
-            solid(78, top, 324, height, 0xf22d2119);
-            solid(78, top, 324, 2, 0xffb7edff);
-        };
-        solid(0, 0, 480, 272, results ? 0x66000000 : 0x8a000000);
+        sprite({0, 0, 0, 0}, 0, 0, 480, 272, 0x8a000000);
         if (results) {
-            card(43, 186);
-            if (hasLabels_) {
-                text(ResultsTitle, {240, 66}, 1.3f, White);
-                text(ResultsHint, {240, 212}, 1.0f, 0xffded4c9);
-            }
-            solid(105, 151, 270, 1, 0xff605040);
-            button({240, 181}, true, Continue, 154, 34);
+            bar({240, 194}, true, 2);
+        } else if (confirm_ && authored_) {
+            const auto& r = regions_[4];
+            const float w = r.w * questionScale_.x, h = r.h * questionScale_.y;
+            sprite(r, question_.x - w / 2, question_.y - h / 2, w, h, 0xffffffff);
+            bar(quitPoints_[0], !yes_, 5);
+            bar(quitPoints_[1], yes_, 6);
         } else if (confirm_) {
-            card(64, 143);
-            if (hasLabels_) {
-                text(QuitQuestion, {240, 102}, 1.15f, White);
-                text(QuitHint, {240, 189}, 1.0f, 0xffded4c9);
-            } else {
-                for (unsigned i = 0; i < 3; ++i)
-                    text(QuitLine1 + i, {240, 82.0f + 17 * i}, 1.0f, White);
+            for (unsigned i = 0; i < 3; ++i) {
+                const auto& r = regions_[4 + i];
+                sprite(r, 240 - r.w * .6f, 75 + 23 * i, r.w * 1.2f, r.h * 1.2f, 0xffffffff);
             }
-            button({180, 148}, !yes_, No, 104, 36);
-            button({300, 148}, yes_, Yes, 104, 36);
+            // Confirmation buttons share the source panel with the two menu rows.
+            for (unsigned i = 0; i < 2; ++i) {
+                const float x = i ? 300.0f : 180.0f;
+                const bool selected = yes_ == bool(i);
+                sprite(regions_[selected], x - 50, 163, 100, 35, 0xffffffff);
+                const auto& r = regions_[7 + i];
+                sprite(r, x - r.w * .6f, 171, r.w * 1.2f, r.h * 1.2f, captionColor_);
+            }
         } else {
-            if (hasLabels_) {
-                text(PauseTitle, {240, points_[0].y - 35}, 1.3f, White);
-                text(PauseHint, {240, points_[1].y + 30}, 1.0f, 0xffded4c9);
-            }
-            const float width = std::min(width_, 324.0f);
-            button(points_[0], !quit_, Continue, width, height_);
-            button(points_[1], quit_, Quit, width, height_);
+            bar(points_[0], !quit_, 2);
+            bar(points_[1], quit_, 3);
         }
 
         sceGuDisable(GU_DEPTH_TEST);
@@ -183,17 +174,15 @@ private:
     }
 
     static constexpr unsigned Size = 256;
-    enum {
-        Continue = 2, Quit, QuitLine1, No = 7, Yes, LegacyRegionCount,
-        PauseTitle = LegacyRegionCount, QuitQuestion, ResultsTitle, PauseHint, QuitHint, ResultsHint,
-        RegionCount,
-    };
     struct Point { float x, y; };
     struct Region { uint16_t x, y, w, h; };
     float width_ = 0, height_ = 0;
     Point points_[2]{};
-    Region regions_[RegionCount]{};
+    Point quitPoints_[2]{}, question_{};
+    Point captionScale_{1.2f, 1.2f}, questionScale_{};
+    Region regions_[9]{};
+    uint32_t captionColor_ = 0xff202020;
     uint16_t* pixels_ = nullptr;
-    bool hasLabels_ = false;
+    bool authored_ = false;
     bool active_ = false, quit_ = false, confirm_ = false, yes_ = false;
 };
