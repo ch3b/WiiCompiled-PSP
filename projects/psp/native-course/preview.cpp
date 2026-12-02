@@ -34,6 +34,9 @@
 #include "guard-clip.h"
 #include "psp_button_edges.h"
 #include "race-log.h"
+#if MKW_PSP_QA_DIRECT_COURSE
+#include "qa-direct-course.h"
+#endif
 #if MKW_PSP_RACE_BENCH
 #include "race-bench-route.h"
 #endif
@@ -777,21 +780,27 @@ constexpr GrandPrixCourse MushroomCup[]{
 
 enum class RaceAction { ReturnToLicence, NextRace };
 
+bool FileAvailable(const char* path)
+{
+    auto* file = fopen(path, "rb");
+    if (!file) return false;
+    fclose(file);
+    return true;
+}
+
 struct GrandPrixSession {
     unsigned round = 0;
     unsigned totals[2]{};
+#if MKW_PSP_QA_DIRECT_COURSE
+    bool singleRace = false;
+#endif
 };
 
 bool HasSuccessor(const GrandPrixSession& cup)
 {
     if (cup.round + 1 >= std::size(MushroomCup)) return false;
     const auto& next = MushroomCup[cup.round + 1];
-    for (const char* path : {next.mesh, next.hud, next.archive}) {
-        auto* file = fopen(path, "rb");
-        if (!file) return false;
-        fclose(file);
-    }
-    return true;
+    return FileAvailable(next.mesh) && FileAvailable(next.hud) && FileAvailable(next.archive);
 }
 }
 
@@ -830,6 +839,10 @@ static bool RunPreview()
     const auto size = loaded.size;
     if (!payload || !Valid(payload, size, variants)) {
         RaceLog("banked-course-load-failed driver=%u vehicle=%u\n", request.driver, request.vehicle);
+#if MKW_PSP_QA_DIRECT_COURSE
+        if (cup.singleRace)
+            std::printf("qa-direct-course invalid-scenery-or-bank-pair path=%s\n", course.mesh);
+#endif
         return false;
     }
 #else
@@ -884,6 +897,12 @@ static bool RunPreview()
         race.driver = variants.pairs[2*(kartSlot - 1)];
         race.vehicle = variants.pairs[2*(kartSlot - 1) + 1];
     }
+#if MKW_PSP_QA_DIRECT_COURSE
+    if (cup.singleRace && (!kartSlot || race.driver != request.driver || race.vehicle != request.vehicle)) {
+        std::puts("qa-direct-course pair-not-packaged");
+        return false;
+    }
+#endif
     const int rivalDriver = race.driver == 0 ? 7 : 0;
     for (unsigned i = 0; i < variants.count; ++i) {
         if (variants.pairs[2*i] == rivalDriver && variants.pairs[2*i + 1] == 1) {
@@ -1174,7 +1193,12 @@ static bool RunPreview()
     enum class ResultStage { Table, LeavingTable, EndMenu };
     ResultStage resultStage = ResultStage::Table;
     unsigned resultFrames = 0, resultExit = 0, resultTimeout = 600;
-    const bool finalRound = cup.round + 1 == std::size(MushroomCup);
+    const bool lastCourse = cup.round + 1 == std::size(MushroomCup);
+#if MKW_PSP_QA_DIRECT_COURSE
+    const bool finalRound = lastCourse || cup.singleRace;
+#else
+    const bool finalRound = lastCourse;
+#endif
     const bool canAdvance = finalRound || HasSuccessor(cup);
     RaceLeaderboard::Row cupRows[2]{};
 #endif
@@ -1902,6 +1926,34 @@ static bool RunPreview()
 }
 
 #if MKW_PSP_NATIVE_DRIVE
+#if MKW_PSP_QA_DIRECT_COURSE
+bool PspDirectCourseQa::Run(const Selection& selection)
+{
+    for (unsigned round = 0; round < std::size(MushroomCup); ++round) {
+        const auto& course = MushroomCup[round];
+        if (course.id != selection.course) continue;
+        for (const char* path : {course.mesh, course.hud, course.archive, course.rival,
+                                 "Race/Common.szs", "pause.ui"
+#if MKW_PSP_KART_BANK
+                                 , "karts.psp"
+#endif
+        }) {
+            if (!FileAvailable(path)) {
+                std::printf("qa-direct-course course-pack-missing path=%s\n", path);
+                return false;
+            }
+        }
+        GrandPrixSession cup;
+        cup.round = round;
+        cup.singleRace = true;
+        auto action = RaceAction::ReturnToLicence;
+        return RunDrive(selection.race, cup, action);
+    }
+    std::puts("qa-direct-course unknown-course");
+    return false;
+}
+#endif
+
 bool PspRunLuigiDrive(const PspRaceRequest& request)
 {
     GrandPrixSession cup;
