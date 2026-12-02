@@ -94,7 +94,7 @@ def pack_texture(image, driving, key):
     return width, height, flags, b"".join(levels)
 
 
-def uv_for(geometry, layer):
+def uv_for(geometry, layer, animated_srt=None):
     texcoord = layer.coordinates - 5
     if layer.map_mode != 0 or texcoord not in range(len(geometry.texcoords)):
         raise ValueError(f"unsupported base coordinates for {geometry.name}")
@@ -102,13 +102,22 @@ def uv_for(geometry, layer):
     coords = stream.points[stream.face_indices].copy()
     # ABMatt exposes OBJ-style v. DDS/GX and the PSP sample from the top.
     coords[..., 1] = 1 - coords[..., 1]
+    if animated_srt is not None:
+        scale, rotation = animated_srt
+        return maya_uv(coords, scale, rotation)
     if not layer.rotation:
         return coords * layer.scale + layer.translation
     if layer.parent.textureMatrixMode != 0 or tuple(layer.translation) != (0.0, 0.0):
         raise ValueError(f"unsupported rotated texture matrix in {geometry.name}")
+    return maya_uv(coords, layer.scale, layer.rotation)
+
+
+def maya_uv(coords, scale, rotation):
     # NW4R Maya rotates about the unit center, then applies the scaled origin.
-    sine, cosine = np.sin(np.deg2rad(layer.rotation)), np.cos(np.deg2rad(layer.rotation))
-    sx, sy = layer.scale
+    if not rotation:
+        return coords * scale + (0, 1 - scale[1])
+    sine, cosine = np.sin(np.deg2rad(rotation)), np.cos(np.deg2rad(rotation))
+    sx, sy = scale
     return (coords - .5) @ np.array(((sx * cosine, -sy * sine), (sx * sine, sy * cosine))) + (
         sx * .5, 1 - sy * .5,
     )
@@ -164,15 +173,16 @@ def boost_scroll(material, layer_index):
     count = animation.framecount
     if material.textureMatrixMode != 0 or not animation.loop or not 0 < count <= 4096 or any(
         len(channels[name].entries) != 1 for name in ("xscale", "yscale", "rot")
-    ) or channels["rot"].entries[0].value != 0:
+    ):
         raise ValueError(f"unsupported boost texture animation in {material.name}")
     scale = np.array([channels[name].entries[0].value for name in ("xscale", "yscale")])
+    rotation = channels["rot"].entries[0].value
     offset = np.column_stack([srt_samples(channels[name], count)
                               for name in ("xtranslation", "ytranslation")])
     # Maya texture translation is scaled and applies in bottom-up SRT space.
     offset *= scale * (-1, 1)
     offset /= [2 if wrap == 2 else 1 for wrap in (layer.uwrap, layer.vwrap)]
-    return scale, struct.pack("<I", count) + offset.astype("<f4").tobytes()
+    return (scale, rotation), struct.pack("<I", count) + offset.astype("<f4").tobytes()
 
 
 def sample_light(image, coords):
@@ -254,6 +264,30 @@ def road_triangles(tex, color, pos, keys):
                     yield key, triangle
 
 
+def vertex_color_surface(material, geometry, textures):
+    stages = material.shader.stages
+    if len(stages) != 1 or len(material.lightChannels) != 1 or not geometry.colors:
+        raise ValueError(f"unsupported untextured material {material.name}")
+    stage, channel = stages[0], material.lightChannels[0]
+    swap_rgba = tuple(command.data & 15 for command in material.shader.swap_table[:2])
+    # GX passes primary raster RGBA through unchanged with these selectors.
+    if ((stage.sel_a, stage.sel_b, stage.sel_c, stage.sel_d) != (10, 15, 15, 15) or
+            (stage.sel_a_a, stage.sel_b_a, stage.sel_c_a, stage.sel_d_a) != (5, 7, 7, 7) or
+            any((stage.raster_color, stage.raster_swap_sel, stage.scale, stage.scale_a,
+                 stage.bias, stage.bias_a, stage.oper, stage.oper_a, stage.dest, stage.dest_a)) or
+            swap_rgba != (4, 14) or not channel.is_vertex_color_enabled() or
+            channel.colorLightControl.enabled or channel.alphaLightControl.enabled or
+            material.constant_alpha_enabled or material.blend_logic_enabled or
+            (material.blend_enabled and (material.blend_subtract or
+                                         (material.blend_source, material.blend_dest) != (4, 5)))):
+        raise ValueError(f"unsupported untextured vertex RGBA stage in {material.name}")
+    # The PSP texture combiner multiplies vertex RGBA by this identity constant.
+    # Eight pixels per side also fit one swizzle tile with no mip levels.
+    key = ("vertex-rgba", 0, 0, "", 0)
+    textures.setdefault(key, (8, 8, 0, b"\xff" * 128))
+    return key, np.zeros((*geometry.vertices.face_indices.shape, 2))
+
+
 def model_batches(brres, sky, images, textures, batches, placement=None,
                   kart_part=None, driving=False, pose=None, wheel=0, driver_frame=0, full_road=False,
                   item_box=False, kart_slot=0, part_transform=None, driver_skin=False):
@@ -264,27 +298,31 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
             material = polygon.material
             geom = polygon.get_decoded()
             # The PSP pass uses the authored arrow gradient from the boost material.
-            is_boost = material.name == "ef_dushBoard"
-            layer = material.layers[2 if is_boost else 0]
-            texture_key = (layer.name, layer.uwrap, layer.vwrap, brres.name, kart_slot)
-            specular = layer.map_mode == 4
+            is_boost = tuple(layer.name for layer in material.layers) == (
+                "ef_rainbowRed2", "ef_arrowBumpS", "ef_arrowGradS",
+            )
+            layer = material.layers[2 if is_boost else 0] if material.layers else None
+            scroll = boost_scroll(material, 2) if is_boost else None
+            specular = layer is not None and layer.map_mode == 4
+            if layer is None:
+                texture_key, uv = vertex_color_surface(material, geom, textures)
+            else:
+                texture_key = (layer.name, layer.uwrap, layer.vwrap, brres.name, kart_slot)
             if specular:
                 if sky or kart_part or item_box or placement is not None:
                     raise ValueError("specular projection requires course geometry in world space")
                 normals, projection = specular_source(brres, geom, layer)
                 uv = np.zeros((*normals.shape[:2], 2))
                 texture_key = (*texture_key, material.name, projection)
-            else:
-                uv = uv_for(geom, layer)
-            scroll = boost_scroll(material, 2) if is_boost else None
+            elif layer is not None:
+                uv = uv_for(geom, layer, scroll[0] if scroll else None)
             if scroll:
-                scale, animation = scroll
-                uv = (uv - layer.translation) / layer.scale * scale + (0, 1 - scale[1])
+                _, animation = scroll
                 texture_key = (*texture_key, material.name)
             road_keys = None
-            if full_road and layer.name == ROAD_NAME:
+            if layer is not None and full_road and layer.name == ROAD_NAME:
                 road_keys = road_textures(images[layer.name], texture_key, textures)
-            elif texture_key not in textures:
+            elif layer is not None and texture_key not in textures:
                 image = images[layer.name]
                 if layer.uwrap == 2 or layer.vwrap == 2:
                     # Mirror the texture itself so the GE can repeat it.
@@ -307,9 +345,9 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
                     width, height, flags, pixels = packed
                     packed = width, height, flags | TEXTURE_SPECULAR, pixels + projection
                 textures[texture_key] = packed
-            if layer.uwrap == 2:
+            if layer is not None and layer.uwrap == 2:
                 uv[..., 0] *= 0.5
-            if layer.vwrap == 2:
+            if layer is not None and layer.vwrap == 2:
                 uv[..., 1] *= 0.5
 
             points = geom.vertices.points if pose is None else posed_vertices(geom, pose)
