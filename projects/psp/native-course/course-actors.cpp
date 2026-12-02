@@ -1,11 +1,14 @@
-#include "farm-actors.h"
+#include "course-actors.h"
 #include <cstdint>
 #include "guard-clip.h"
 
 #include <game/field/BoxColManager.hh>
 #include <game/field/ObjectDirector.hh>
+#include <game/field/ObjectDrivableDirector.hh>
 #include <game/field/obj/ObjectChoropu.hh>
 #include <game/field/obj/ObjectCow.hh>
+#include <game/field/obj/ObjectDrivable.hh>
+#include <game/field/obj/ObjectKuribo.hh>
 #include <game/system/RaceManager.hh>
 
 #include <algorithm>
@@ -13,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <span>
 #include <malloc.h>
 #include <pspgu.h>
 #include <pspgum.h>
@@ -22,12 +26,12 @@ namespace {
 using CourseClip::Vertex;
 using namespace Kinoko::Field;
 constexpr long MaxPackBytes = 512 * 1024;
-constexpr unsigned MaxVertices = 8192;
 constexpr unsigned VertexType = GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF |
                                 GU_INDEX_16BIT | GU_TRANSFORM_3D;
 constexpr unsigned Cutout = 2, Blend = 4, DoubleRgb = 8;
 constexpr float WorldScale = .01f;
-enum ModelId { Cow, Mole, Hole, ModelCount };
+enum FarmModel { Cow, Mole, Hole };
+enum GorgeModel { Red, Green, DarkRed, DarkGreen, Stem, DarkStem, Tall, Goomba };
 enum CowClip { Wait, Walk, EatStart, Eat, EatEnd };
 
 struct Header {
@@ -53,15 +57,20 @@ struct SkinVertex {
     Vertex point;
     unsigned bone;
 };
+struct WeightedVertex {
+    SkinVertex binding;
+    float firstWeight, secondWeight;
+};
 using SkinMatrix = float[3][4];
 static_assert(sizeof(Header) == 28 && sizeof(Model) == 24 && sizeof(Texture) == 12);
 static_assert(sizeof(DrawBatch) == 20 && sizeof(Clip) == 12 && sizeof(SkinVertex) == 28);
+static_assert(sizeof(WeightedVertex) == 36);
 
 struct Tables {
     explicit Tables(const unsigned char* data)
         : header(*reinterpret_cast<const Header*>(data)),
           models(reinterpret_cast<const Model*>(&header + 1)),
-          textures(reinterpret_cast<const Texture*>(models + ModelCount)),
+          textures(reinterpret_cast<const Texture*>(models + header.models)),
           batches(reinterpret_cast<const DrawBatch*>(textures + header.textures)),
           clips(reinterpret_cast<const Clip*>(batches + header.draws)) {}
 
@@ -85,15 +94,20 @@ unsigned TextureBytes(const Texture& tex)
     return bytes;
 }
 
-bool Valid(const unsigned char* data, unsigned size)
+bool Valid(const unsigned char* data, unsigned size, unsigned course)
 {
     if (size < sizeof(Header)) return false;
     const auto& h = *reinterpret_cast<const Header*>(data);
-    if (std::memcmp(h.magic, "WCFARM01", 8) || h.size != size ||
-        h.models != ModelCount || !h.textures || h.textures > 8 ||
-        !h.draws || h.draws > 16 || h.clips != 9)
+    constexpr unsigned FarmClips[]{7, 2, 0};
+    constexpr unsigned GorgeClips[]{0, 0, 0, 0, 0, 0, 1, 2};
+    const bool farm = course == unsigned(Kinoko::Course::Moo_Moo_Meadows);
+    const std::span<const unsigned> expectedClips = farm ?
+        std::span<const unsigned>(FarmClips) : std::span<const unsigned>(GorgeClips);
+    if (std::memcmp(h.magic, farm ? "WCFARM01" : "WCGORG01", 8) || h.size != size ||
+        h.models != expectedClips.size() || !h.textures || h.textures > 8 ||
+        !h.draws || h.draws > 32 || h.clips != (farm ? 9 : 3))
         return false;
-    const unsigned tableEnd = sizeof(Header) + ModelCount * sizeof(Model) +
+    const unsigned tableEnd = sizeof(Header) + h.models * sizeof(Model) +
         h.textures * sizeof(Texture) + h.draws * sizeof(DrawBatch) + h.clips * sizeof(Clip);
     if (tableEnd > size) return false;
     const auto hasBlob = [&](unsigned offset, unsigned count) {
@@ -109,13 +123,13 @@ bool Valid(const unsigned char* data, unsigned size)
             tex.wrapU > 1 || tex.wrapV > 1 || !hasBlob(tex.offset, TextureBytes(tex)))
             return false;
     }
-    constexpr unsigned RequiredClips[]{7, 2, 0};
     unsigned nextBatch = 0, nextClip = 0;
-    for (unsigned i = 0; i < ModelCount; ++i) {
+    const size_t vertexBytes = farm ? sizeof(SkinVertex) : sizeof(WeightedVertex);
+    for (unsigned i = 0; i < h.models; ++i) {
         const auto& model = table.models[i];
         if (model.firstDraw != nextBatch || model.firstClip != nextClip ||
-            model.clipCount != RequiredClips[i] || !model.drawCount ||
-            !model.bones || model.bones > 16 || !(model.radius > 0 && model.radius < 20) ||
+            model.clipCount != expectedClips[i] || !model.drawCount ||
+            !model.bones || model.bones > 16 || !(model.radius > 0 && model.radius < 128) ||
             !Fits(h.draws, model.firstDraw, model.drawCount) ||
             !Fits(h.clips, model.firstClip, model.clipCount))
             return false;
@@ -127,13 +141,25 @@ bool Valid(const unsigned char* data, unsigned size)
                 draw.indexCount > 4096 || draw.indexCount % 3 ||
                 (draw.material & 0xffff) >= h.textures ||
                 (draw.material >> 16) & ~(Cutout | Blend | DoubleRgb) ||
-                !hasBlob(draw.vertices, draw.vertexCount * sizeof(SkinVertex)) ||
+                !hasBlob(draw.vertices, draw.vertexCount * vertexBytes) ||
                 !hasBlob(draw.indices, draw.indexCount * sizeof(uint16_t)))
                 return false;
             const auto* vertices = reinterpret_cast<const SkinVertex*>(data + draw.vertices);
+            const auto* weighted = reinterpret_cast<const WeightedVertex*>(data + draw.vertices);
             const auto* indices = reinterpret_cast<const uint16_t*>(data + draw.indices);
-            for (unsigned vertex = 0; vertex < draw.vertexCount; ++vertex)
-                if (vertices[vertex].bone >= model.bones) return false;
+            for (unsigned vertex = 0; vertex < draw.vertexCount; ++vertex) {
+                if (farm) {
+                    if (vertices[vertex].bone >= model.bones) return false;
+                } else {
+                    const auto& point = weighted[vertex];
+                    const unsigned bones = point.binding.bone;
+                    const float total = point.firstWeight + point.secondWeight;
+                    if ((bones & 255) >= model.bones || (bones >> 8) >= model.bones ||
+                        point.firstWeight < 0 || point.secondWeight < 0 ||
+                        !(total >= .999f && total <= 1.001f))
+                        return false;
+                }
+            }
             for (unsigned index = 0; index < draw.indexCount; ++index)
                 if (indices[index] >= draw.vertexCount) return false;
         }
@@ -152,7 +178,14 @@ float Dot(const ScePspFVector3& a, const ScePspFVector3& b)
     return a.x*b.x + a.y*b.y + a.z*b.z;
 }
 
-bool Visible(const FarmActors::View& view, const ScePspFVector3& position, float radius)
+ScePspFVector3 Apply(const SkinMatrix& m, const ScePspFVector3& v)
+{
+    return {m[0][0]*v.x + m[0][1]*v.y + m[0][2]*v.z + m[0][3],
+            m[1][0]*v.x + m[1][1]*v.y + m[1][2]*v.z + m[1][3],
+            m[2][0]*v.x + m[2][1]*v.y + m[2][2]*v.z + m[2][3]};
+}
+
+bool Visible(const CourseActors::View& view, const ScePspFVector3& position, float radius)
 {
     const ScePspFVector3 relative{position.x - view.eye.x,
                                  position.y - view.eye.y,
@@ -202,12 +235,12 @@ void Bind(const unsigned char* data, const Texture& tex, unsigned flags)
 }
 } // namespace
 
-void FarmActors::Free::operator()(void* ptr) const
+void CourseActors::Free::operator()(void* ptr) const
 {
     std::free(ptr);
 }
 
-bool FarmActors::Load(const char* path)
+bool CourseActors::Load(const char* path, unsigned course)
 {
     auto* file = std::fopen(path, "rb");
     if (!file) return false;
@@ -221,9 +254,11 @@ bool FarmActors::Load(const char* path)
     std::rewind(file);
     const bool read = pack_ && std::fread(pack_.get(), 1, size, file) == static_cast<size_t>(size);
     std::fclose(file);
-    if (read && Valid(pack_.get(), size)) {
-        vertices_.reset(static_cast<unsigned char*>(memalign(64, MaxVertices * sizeof(Vertex))));
+    if (read && Valid(pack_.get(), size, course)) {
+        capacity_ = course == unsigned(Kinoko::Course::Moo_Moo_Meadows) ? 8192 : 16384;
+        vertices_.reset(static_cast<unsigned char*>(memalign(64, capacity_ * sizeof(Vertex))));
         if (vertices_) {
+            course_ = course;
             sceKernelDcacheWritebackRange(pack_.get(), size);
             return true;
         }
@@ -232,12 +267,13 @@ bool FarmActors::Load(const char* path)
     return false;
 }
 
-unsigned FarmActors::Draw(const View& view, bool translucent)
+unsigned CourseActors::Draw(const View& view, bool translucent)
 {
     if (!pack_) return 0;
     const Tables table(pack_.get());
+    const bool gorge = course_ == unsigned(Kinoko::Course::Mushroom_Gorge);
     unsigned triangles = 0;
-    const auto drawActor = [&](ObjectBase& object, ModelId type, unsigned animation, unsigned frame) {
+    const auto drawActor = [&](ObjectBase& object, unsigned type, unsigned animation, unsigned frame) {
         const auto& model = table.models[type];
         const auto& native = object.transform();
         const auto& scale = object.scale();
@@ -260,18 +296,25 @@ unsigned FarmActors::Draw(const View& view, bool translucent)
         for (unsigned i = model.firstDraw; i < model.firstDraw + model.drawCount; ++i) {
             const auto& batch = table.batches[i];
             const unsigned flags = batch.material >> 16;
-            if (bool(flags & Blend) != translucent || written_ + batch.vertexCount > MaxVertices) continue;
+            if (bool(flags & Blend) != translucent || written_ + batch.vertexCount > capacity_) continue;
             const auto* source = reinterpret_cast<const SkinVertex*>(pack_.get() + batch.vertices);
+            const auto* weighted = reinterpret_cast<const WeightedVertex*>(source);
             auto* vertices = reinterpret_cast<Vertex*>(vertices_.get()) + written_;
             written_ += batch.vertexCount;
             for (unsigned j = 0; j < batch.vertexCount; ++j) {
-                vertices[j] = source[j].point;
+                const auto& sourceVertex = gorge ? weighted[j].binding : source[j];
+                vertices[j] = sourceVertex.point;
                 if (!bones) continue;
-                const auto& m = bones[source[j].bone];
-                const auto& v = source[j].point.point;
-                vertices[j].point.x = m[0][0]*v.x + m[0][1]*v.y + m[0][2]*v.z + m[0][3];
-                vertices[j].point.y = m[1][0]*v.x + m[1][1]*v.y + m[1][2]*v.z + m[1][3];
-                vertices[j].point.z = m[2][0]*v.x + m[2][1]*v.y + m[2][2]*v.z + m[2][3];
+                const auto& v = sourceVertex.point.point;
+                auto position = Apply(bones[sourceVertex.bone & 255], v);
+                if (gorge && weighted[j].secondWeight > 0) {
+                    const auto other = Apply(bones[sourceVertex.bone >> 8], v);
+                    const auto& weight = weighted[j];
+                    position = {position.x*weight.firstWeight + other.x*weight.secondWeight,
+                                position.y*weight.firstWeight + other.y*weight.secondWeight,
+                                position.z*weight.firstWeight + other.z*weight.secondWeight};
+                }
+                vertices[j].point = position;
             }
             sceKernelDcacheWritebackRange(vertices, batch.vertexCount * sizeof(Vertex));
             Bind(pack_.get(), table.textures[batch.material & 0xffff], flags);
@@ -283,6 +326,31 @@ unsigned FarmActors::Draw(const View& view, bool translucent)
     };
 
     const auto tick = Kinoko::System::RaceManager::Instance()->timer();
+    if (gorge) {
+        for (auto* object : ObjectDrivableDirector::Instance()->objects()) {
+            const auto id = object->id();
+            if (id != ObjectId::KinokoUd && id != ObjectId::KinokoBend && id != ObjectId::KinokoNm)
+                continue;
+            const auto* cap = object->getKclName();
+            constexpr const char* Caps[]{"kinoko_r", "kinoko_g", "kinoko_d_r", "kinoko_d_g"};
+            for (unsigned i = 0; i < std::size(Caps); ++i) {
+                if (std::strcmp(cap, Caps[i])) continue;
+                drawActor(*object, i, 0, 0);
+                drawActor(*object, i >= DarkRed ? DarkStem : Stem, 0, 0);
+                break;
+            }
+        }
+        for (auto* object : ObjectDirector::Instance()->objects()) {
+            if (object->id() == ObjectId::KinokoT1) {
+                drawActor(*object, Tall, 0, tick);
+            } else if (object->id() == ObjectId::Kuribo) {
+                const auto& goomba = *static_cast<ObjectKuribo*>(object);
+                drawActor(*object, Goomba, 0, unsigned(goomba.visualFrame()));
+            }
+        }
+        if (triangles) sceGumLoadIdentity();
+        return triangles;
+    }
     for (auto* object : ObjectDirector::Instance()->objects()) {
         if (object->id() == ObjectId::Cow && !translucent &&
             !static_cast<ObjectCollidable*>(object)->collision()) {

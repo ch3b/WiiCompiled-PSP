@@ -1,0 +1,24 @@
+--- a/source/game/field/ObjectDrivableDirector.hh
++++ b/source/game/field/ObjectDrivableDirector.hh
+@@ -83,6 +83,10 @@
+         return !m_calcObjects.empty();
+     }
+
++    [[nodiscard]] const fixed_vector<ObjectDrivable *> &objects() const {
++        return m_objects;
++    }
++
+     /// @endGetters
+
+     /// @beginSingletonFuncs
+--- a/source/game/field/obj/ObjectKuribo.hh
++++ b/source/game/field/obj/ObjectKuribo.hh
+@@ -12,6 +12,8 @@
+ public:
+     ObjectKuribo(const System::MapdataGeoObj &params);
+     ~ObjectKuribo() override;
++
++    [[nodiscard]] f32 visualFrame() const { return m_animTimer; }
+
+     void init() override;
+     void calc() override;
