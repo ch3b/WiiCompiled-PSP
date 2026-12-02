@@ -956,7 +956,6 @@ static bool RunPreview()
     RaceLakitu lakitu;
     RacePause pause;
     if (!hud.Load(course.hud) || !pause.Load()) return false;
-    lakitu.Load();
 #else
     Driving driving;
 #endif
@@ -1070,6 +1069,7 @@ static bool RunPreview()
         return false;
     }
 #if MKW_PSP_KINOKO
+    lakitu.Load();
     const unsigned frontWheelCount[] = {
         driving.FrontWheelCount(0), rivalSlot ? driving.FrontWheelCount(1) : 0,
     };
