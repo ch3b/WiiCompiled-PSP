@@ -289,3 +289,28 @@ portraits at 24 × 24 for their 14-pixel display size. The smaller seven-pair
 package fits its extra portraits at the original 32 × 32. The complete set of
 36 starter driver and unlocked kart combinations requires 186 course texture
 entries, above the current cooker limit of 128.
+
+#### Full named-character roster
+
+Set `PSP_KART_BANK=1` when running the same Kinoko `build-drive.sh` command.
+The cooker finds all 288 weight-compatible named-character pairs in the
+directory containing the supplied base kart archive. The existing licence
+unlocks and class rules control which combinations appear in the menus.
+Pass `PSP_KART_ROSTER` as well to cook a subset. A subset includes the
+base Luigi Standard Kart M and needs an explicit Mario Standard Kart M
+entry for the existing rival grid.
+
+Install the package listed in `package.sha256`. This build stores the
+scenery in `course.psp` and the baked pair models in `karts.psp`. At race
+load the PSP reads the selected model and the rival's model into the
+reusable aligned course buffer. The running renderer continues to use its
+existing `WCTRACK6` geometry, texture and batch layout and 128-texture
+limit. The bank changes storage and the race-load path. The same source
+stats, licence rules and grid continue to drive the race.
+
+Blue Falcon uses the three wheel meshes supplied with its models. Bikes
+use the supplied bike wheel limits and authored handle and swingarm
+mounting positions. This build covers the 24 named characters. Personal
+Mii racers need the native avatar-head binding and the associated
+selection work. Dynamic bike suspension and accessory animation remain
+part of the race presentation work.
