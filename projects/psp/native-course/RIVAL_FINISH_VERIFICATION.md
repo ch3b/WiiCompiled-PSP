@@ -89,6 +89,14 @@ Use the private scripts `capture_contact.py` and `capture_pair.py` in that run d
 
 The private native EBOOT in `build-psp/ai-lane/contact-native-run` gates logging on `qa-contact-trace`. The probe refreshes the existing hulls from live poses independent of course-object proximity. It records stable slots 0 and 1, positions, velocities, external velocities, overlap and separation before and after a normal simulation tick. It introduces no force response or effects. Running it in PPSSPP is pending an assigned window. Reference bytes and native tick snapshots do not yet provide a matched side rub, rear tap, or near miss.
 
+### Captured field and banked roster
+
+All 13 non-null iterator returns in the live candidate window immediately supplied the same candidate pointer to `CheckKartCollision`. This confirms the iterator-to-check handoff for the logged candidates. Stable racer indices, accepted contact and nonzero paired force remain unproven.
+
+The same 50cc run logged the same 12 distinct driver/vehicle pairs across two kart initialization passes. All 12 match entries in the integration branch's `combined-stock-roster/karts.psp` at revision `2935712`. The current bank has 288 parcels for 24 drivers. The field therefore has a complete asset source. For the captured field and course, applying the current parcel alignment and metadata layout to 12 slots would require 8,967,312 payload bytes, with 81 texture records and 1,379 batches. These fit the existing 12 MiB, 128-texture and 4,096-batch limits. These figures exclude live heap use, texture traffic and per-frame draw costs.
+
+The current `course-bank.h` selects only the local player and one rival, so the full set is not resident in the existing race. The private `build-psp/ai-lane/contact-reference/check_banked_field.py` reads the PSP parcel headers and the captured Wii kart-stat rows, and writes `banked-field-budget.json`. This audit has not assembled or rendered the 12-kart field.
+
 ## Reproduce
 
 Build `build-kinoko.sh` against a private Kinoko checkout, then run `build-drive.sh` with `PSP_RACE_BENCH=1`, the local Mario archive in `PSP_MARIO_KART_ARCHIVE`, and the normal Luigi, course, Common and menu pack inputs described in the [native course README](README.md). The cooked `EBOOT.PBP` SHA-256 in this run is `bc4a8ea4ef51743ab58af5264def39d0ba27186a6ae012873827a2b83cd9b6d1`. The `rival.route` SHA-256 is `c5901fc99b3a9e6f9083b05f1e64399fbe04a1a8bbe7023e59fcfe0b8c4a370f`.
