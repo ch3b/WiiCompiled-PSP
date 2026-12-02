@@ -49,9 +49,11 @@ public:
     bool Open(std::span<const std::uint8_t> data)
     {
         *this = {};
-        if (data.size() < 8 || std::memcmp(data.data(), "DCHR", 4) != 0 ||
-            Read<std::uint16_t>(data.data() + 4) != 1)
+        if (data.size() < 8 || std::memcmp(data.data(), "DCHR", 4) != 0)
             return false;
+        const auto version = Read<std::uint16_t>(data.data() + 4);
+        if (version != 1 && version != 2) return false;
+        const bool maya = version == 2;
         const auto count = Read<std::uint16_t>(data.data() + 6);
         if (count == 0 || count > MaxBones)
             return false;
@@ -62,7 +64,8 @@ public:
             return false;
         for (unsigned i = 0; i < count; ++i) {
             const auto bone = Read<Bone>(data.data() + 8 + i * sizeof(Bone));
-            if (bone.parent < -1 || bone.parent >= int(i))
+            const int parent = maya && bone.parent >= 0 ? bone.parent & ~CompensateScale : bone.parent;
+            if (parent < -1 || parent >= int(i))
                 return false;
             for (unsigned row = 0; row < 3; ++row)
                 for (unsigned col = 0; col < 4; ++col)
@@ -96,6 +99,7 @@ public:
         clips_ = bytes_ + clipsOffset;
         clipStride_ = ourClipStride;
         count_ = count;
+        maya_ = maya;
         return true;
     }
 
@@ -113,13 +117,35 @@ public:
         const auto* raw = bytes_ + clip.offset;
         const auto* nodes = entry + sizeof(Clip);
         std::array<Matrix, MaxBones> world;
+        std::array<Vector, MaxBones> scale;
         for (unsigned i = 0; i < count_; ++i) {
             const auto bone = Read<Bone>(bytes_ + 8 + i * sizeof(Bone));
             const auto offset = Read<std::uint32_t>(nodes + i * sizeof(std::uint32_t));
-            const auto local = offset ? SampleNode(bone, raw + offset, clip.finalFrame, frame) : bone.local;
-            world[i] = bone.parent < 0 ? local : world[bone.parent].multiplyTo(local);
-            skin[i] = world[i].multiplyTo(bone.inverseBind);
-            if (!joints.empty()) joints[i] = world[i];
+            scale[i] = bone.scale;
+            auto local = offset ? SampleNode(bone, raw + offset, clip.finalFrame, frame, maya_ ? &scale[i] : nullptr)
+                                : bone.local;
+            if (bone.parent < 0) {
+                world[i] = local;
+            } else if (maya_) {
+                const int parent = bone.parent & ~CompensateScale;
+                auto parentWorld = world[parent];
+                if (bone.parent & CompensateScale) {
+                    // CalcWorldMtx_Maya_SSC_App (8006BE00) applies the parent
+                    // scale to the segment translation while keeping its basis rigid.
+                    local[0, 3] *= scale[parent].x;
+                    local[1, 3] *= scale[parent].y;
+                    local[2, 3] *= scale[parent].z;
+                } else {
+                    ScaleBasis(parentWorld, scale[parent]);
+                }
+                world[i] = parentWorld.multiplyTo(local);
+            } else {
+                world[i] = world[bone.parent].multiplyTo(local);
+            }
+            auto joint = world[i];
+            if (maya_) ScaleBasis(joint, scale[i]);
+            skin[i] = joint.multiplyTo(bone.inverseBind);
+            if (!joints.empty()) joints[i] = joint;
         }
         return true;
     }
@@ -141,6 +167,7 @@ private:
 
     static_assert(sizeof(Bone) == 112 && sizeof(Clip) == 16);
     static constexpr unsigned Scale = 0, Rotation = 1, Translation = 2;
+    static constexpr int CompensateScale = 1 << 30;
 
     template<class T>
     static T Read(const std::uint8_t* bytes)
@@ -256,20 +283,27 @@ private:
         return {values[0], values[1], values[2]};
     }
 
-    static Matrix SampleNode(const Bone& bone, const std::uint8_t* node, unsigned last, float frame)
+    static void ScaleBasis(Matrix& matrix, const Vector& scale)
+    {
+        for (unsigned row = 0; row < 3; ++row)
+            matrix.mulRow33(row, scale);
+    }
+
+    static Matrix SampleNode(const Bone& bone, const std::uint8_t* node, unsigned last, float frame,
+                             Vector* separateScale)
     {
         const auto flags = DriverCurveDetail::Read32(node + 4);
         const auto* fields = node + 8;
         const auto scale = SampleChannels(Channels(flags, Scale), node, fields, last, frame, 1.0f);
         const auto rotation = SampleChannels(Channels(flags, Rotation), node, fields, last, frame, 0.0f);
         const auto translation = SampleChannels(Channels(flags, Translation), node, fields, last, frame, 0.0f);
+        const auto& localScale = flags & (1u << 7) ? bone.scale : scale;
         Matrix result = bone.local;
         if (!(flags & (1u << 8))) {
             DriverCurveDetail::SetRotation(result, rotation);
-            const auto& localScale = flags & (1u << 7) ? bone.scale : scale;
-            for (unsigned row = 0; row < 3; ++row)
-                result.mulRow33(row, localScale);
+            if (!separateScale) ScaleBasis(result, localScale);
         }
+        if (separateScale) *separateScale = localScale;
         if (!(flags & (1u << 9)))
             result.setBase(3, translation);
         return result;
@@ -279,6 +313,7 @@ private:
     const std::uint8_t* clips_ = nullptr;
     std::size_t clipStride_ = 0;
     unsigned count_ = 0;
+    bool maya_ = false;
 };
 
 using DriverRig = SkeletalRig<DriverClip>;
