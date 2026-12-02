@@ -2,6 +2,7 @@
 
 #include "race-exhaust-control.h"
 #include "race-log.h"
+#include "race-smoke-burst.h"
 #include "race-smoke-spawn.h"
 
 #include <algorithm>
@@ -22,6 +23,7 @@ constexpr unsigned KartCount = 18;
 constexpr unsigned SocketCount = 4;
 constexpr unsigned RacerCount = 2;
 constexpr unsigned ParticleCount = 12;
+constexpr unsigned BurstParticleCount = 7; // At most one initial birth plus 0.5 per tick over 12 ticks.
 constexpr unsigned Side = 32;
 constexpr float WiiToPsp = 0.01f;
 
@@ -93,7 +95,7 @@ unsigned Modulate(unsigned a, unsigned b)
 struct Particle {
     std::array<float, 3> position{}, velocity{};
     uint16_t age = 0, life = 0, seed = 0;
-    float width = 0, height = 0, rotation = 0;
+    float width = 0, height = 0, rotation = 0, stepScale = 1;
 };
 
 struct Outlet {
@@ -105,6 +107,26 @@ struct Outlet {
     unsigned life = 0, alpha = 255;
     float rate = 0;
     bool active = false;
+};
+
+struct Burst {
+    Matrix34f matrix{};
+    ExhaustEmission emission;
+    std::array<Particle, BurstParticleCount> particles;
+    uint32_t seed = 0;
+    unsigned age = 0, count = 0;
+    bool active = false;
+};
+
+struct Appearance {
+    SmokeAlpha opacity;
+    SmokeDimensions size, growth;
+
+    bool Bind(std::span<const uint8_t> emitter)
+    {
+        return opacity.BindEmitter(emitter) && size.BindEmitter(emitter, SmokeDimensions::Channel::Size) &&
+            growth.BindEmitter(emitter, SmokeDimensions::Channel::Scale);
+    }
 };
 
 struct Racer {
@@ -125,14 +147,15 @@ struct RaceExhaust::Data {
     std::array<Racer, RacerCount> racers;
     std::array<uint8_t, 12 * 1024> archive;
     alignas(64) std::array<uint32_t, Side * Side> texture;
-    alignas(64) std::array<Vertex, RacerCount * SocketCount * ParticleCount * 6> vertices;
+    alignas(64) std::array<Vertex, SocketCount * (RacerCount * ParticleCount + BurstParticleCount) * 6> vertices;
+    std::array<Burst, SocketCount> localBursts;
     ContinuousSmokePoint point;
-    SmokeAlpha opacity;
-    SmokeDimensions size, growth;
+    ExhaustBurstPoint burstPoint;
+    Appearance smokeVisual, burstVisual;
     uint32_t seed = 0;
     uint16_t rotationSalt = 0;
     float rotationBase = 0, rotationSpread = 0;
-    bool loggedEmission = false, loggedDraw = false;
+    bool loggedEmission = false, loggedDraw = false, loggedBurst = false;
 };
 
 RaceExhaust::RaceExhaust() = default;
@@ -157,15 +180,20 @@ bool RaceExhaust::Load()
 
     const auto archive = ReadFile("exhaust.u8", data->archive);
     const auto emitter = ArchiveEntry(archive, "rk_gasSmoke.reff");
+    const auto burst = ArchiveEntry(archive, "rk_gasSmokeOneT.reff");
     const auto texture = ArchiveEntry(archive, "rk_smoke1.rgba8");
     if (texture.size() != sizeof(data->texture) || !data->point.BindEmitter(emitter) ||
-        !data->opacity.BindEmitter(emitter) ||
-        !data->size.BindEmitter(emitter, SmokeDimensions::Channel::Size) ||
-        !data->growth.BindEmitter(emitter, SmokeDimensions::Channel::Scale)) return false;
+        !data->smokeVisual.Bind(emitter) || !data->burstPoint.BindEmitter(burst) ||
+        !data->burstVisual.Bind(burst)) return false;
 
     const auto particle = emitter.subspan(8 + SmokeCurve::EmitterParameters(emitter).size() + 4);
+    const auto burstParticle = burst.subspan(8 + SmokeCurve::EmitterParameters(burst).size() + 4);
+    // Both authored emitters share the two RGB registers and texture.
+    if (particle.size() < 16 || burstParticle.size() < 16 ||
+        std::memcmp(particle.data(), burstParticle.data(), 3) ||
+        std::memcmp(particle.data() + 4, burstParticle.data() + 4, 3)) return false;
     const auto rotation = SmokeCurve::FindParticleCurve(emitter, 6, 32);
-    if (particle.size() < 16 || rotation.size() != 92 || rotation[3] != 7 ||
+    if (rotation.size() != 92 || rotation[3] != 7 ||
         SmokeCurve::Read32(rotation.data() + 12) != 28 ||
         SmokeCurve::Read32(rotation.data() + 16) != 32) return false;
     data->rotationSalt = SmokeCurve::Read16(rotation.data() + 6);
@@ -206,6 +234,8 @@ void RaceExhaust::Step(unsigned racer, const KartExhaustView& view)
     ExhaustInputs inputs{};
     inputs.activeSockets = active;
     inputs.allocatedContinuous = 15;
+    // The supplied one-player GP trace confirms the local pulse palette.
+    inputs.allocatedPulse = racer == 0 ? 15 : 0;
     inputs.stage = view.stage;
     inputs.countdownRemaining = view.countdown;
     inputs.updatesSinceActivation = ++owner.updates;
@@ -214,6 +244,57 @@ void RaceExhaust::Step(unsigned racer, const KartExhaustView& view)
     inputs.inAction = view.inAction;
     const auto commands = SelectExhaustCommands(inputs);
     owner.priorAcceleration = view.accelerateStart;
+    if (racer == 0) {
+        const auto& point = data.burstPoint;
+        for (unsigned i = 0; i < SocketCount; ++i) {
+            const auto bit = 1u << i;
+            auto& burst = data.localBursts[i];
+            // EGG::Effect::Create reuses a handle while it is active.
+            if (!burst.active && (commands.createPulse & bit)) {
+                burst = {};
+                burst.seed = NextSeed(data.seed);
+                burst.active = true;
+            }
+            if (!burst.active) continue;
+            if (active & bit) burst.matrix = sockets[i].emitterMatrix;
+            unsigned remaining = 0;
+            for (unsigned j = 0; j < burst.count; ++j) {
+                auto& particle = burst.particles[j];
+                if (++particle.age >= particle.life) continue;
+                point.Advance(particle.position, particle.velocity, particle.stepScale);
+                burst.particles[remaining++] = particle;
+            }
+            burst.count = remaining;
+            if (burst.age >= point.Duration()) {
+                burst.active = burst.count != 0;
+                continue;
+            }
+            const float rate = point.Rate(burst.age);
+            const auto born = burst.emission.Step(rate, RandomizeExhaustRatio(rate, point.CountSpread(), burst.seed));
+            for (unsigned j = 0; j < born && burst.count < burst.particles.size(); ++j) {
+                const auto birth = point.Spawn(burst.seed, burst.age);
+                const auto& v = birth.velocity;
+                // PAL 800329C4 clears translation and uses the same paired
+                // matrix-vector order for velocity as it does for position.
+                auto basis = burst.matrix;
+                basis.setBase(3, {0.0f, 0.0f, 0.0f});
+                const auto velocity = basis.ps_multVector({v[0], v[1], v[2]});
+                const auto origin = burst.matrix.base(3);
+                auto& particle = burst.particles[burst.count++];
+                particle = {};
+                particle.life = point.Lifetime();
+                particle.stepScale = birth.stepScale;
+                particle.position = {origin.x, origin.y, origin.z};
+                particle.velocity = {velocity.x, velocity.y, velocity.z};
+                particle.seed = NextSeed(burst.seed);
+                NextSeed(burst.seed);
+                const auto size = data.burstVisual.size.Sample(0, particle.life, particle.seed);
+                particle.width = size[0];
+                particle.height = size[1];
+            }
+            ++burst.age;
+        }
+    }
     const auto overrides = UpdateContinuousExhaust(SelectContinuousExhaustRange(false, false),
         {.speed = view.speed, .softSpeedLimit = view.softSpeedLimit,
          .activeSockets = active, .allocatedSockets = 15, .suppressedSockets = 0,
@@ -254,7 +335,7 @@ void RaceExhaust::Step(unsigned racer, const KartExhaustView& view)
             particle.velocity = {velocity.x, velocity.y, velocity.z};
             particle.seed = NextSeed(outlet.seed);
             NextSeed(outlet.seed); // Alpha flicker seed, unused by the supplied material.
-            const auto size = data.size.Sample(0, particle.life, particle.seed);
+            const auto size = data.smokeVisual.size.Sample(0, particle.life, particle.seed);
             particle.width = size[0];
             particle.height = size[1];
             uint32_t seed = SmokeCurve::RangeSeed(data.rotationSalt, 0, particle.seed, 0);
@@ -278,30 +359,33 @@ unsigned RaceExhaust::Draw(const ScePspFVector3& right, const ScePspFVector3& up
     unsigned count = 0;
     constexpr unsigned triangles[]{0, 1, 2, 0, 2, 3};
     constexpr float corners[][2]{{-1, 1}, {1, 1}, {1, -1}, {-1, -1}};
-    for (const auto& racer : data.racers) {
-        for (const auto& outlet : racer.outlets) {
-            for (unsigned j = outlet.count; j > 0; --j) {
-                const auto& particle = outlet.particles[j - 1];
-                const auto alpha = Modulate(data.opacity.Sample(particle.age, particle.life, particle.seed),
-                                            outlet.alpha);
-                const auto scale = data.growth.Sample(particle.age, particle.life, particle.seed);
-                const auto width = particle.width * scale[0] * 0.5f;
-                const auto height = particle.height * scale[1] * 0.5f;
-                // DrawNormalBillboard passes the negated authored angle to
-                // the fixed-index sine/cosine lookup.
-                const auto [sine, cosine] = Kinoko::EGG::Mathf::SinCosFIdx(-particle.rotation * 0x1.45f306p+5f);
-                for (unsigned index : triangles) {
-                    const float x = corners[index][0] * width, y = corners[index][1] * height;
-                    const float sx = cosine * x - sine * y, sy = sine * x + cosine * y;
-                    data.vertices[count++] = {(corners[index][0] + 1) * 0.5f, (1 - corners[index][1]) * 0.5f,
-                        uint32_t(alpha << 24) | 0xffffffu,
-                        (particle.position[0] + sx * right.x + sy * up.x) * WiiToPsp,
-                        (particle.position[1] + sx * right.y + sy * up.y) * WiiToPsp,
-                        (particle.position[2] + sx * right.z + sy * up.z) * WiiToPsp};
-                }
-            }
+    const auto append = [&](const Particle& particle, const Appearance& visual, unsigned modifier) {
+        const auto alpha = Modulate(visual.opacity.Sample(particle.age, particle.life, particle.seed),
+                                    modifier);
+        const auto scale = visual.growth.Sample(particle.age, particle.life, particle.seed);
+        const auto width = particle.width * scale[0] * 0.5f;
+        const auto height = particle.height * scale[1] * 0.5f;
+        // DrawNormalBillboard passes the negated authored angle to
+        // the fixed-index sine/cosine lookup.
+        const auto [sine, cosine] = Kinoko::EGG::Mathf::SinCosFIdx(-particle.rotation * 0x1.45f306p+5f);
+        for (unsigned index : triangles) {
+            const float x = corners[index][0] * width, y = corners[index][1] * height;
+            const float sx = cosine * x - sine * y, sy = sine * x + cosine * y;
+            data.vertices[count++] = {(corners[index][0] + 1) * 0.5f, (1 - corners[index][1]) * 0.5f,
+                uint32_t(alpha << 24) | 0xffffffu,
+                (particle.position[0] + sx * right.x + sy * up.x) * WiiToPsp,
+                (particle.position[1] + sx * right.y + sy * up.y) * WiiToPsp,
+                (particle.position[2] + sx * right.z + sy * up.z) * WiiToPsp};
         }
-    }
+    };
+    for (const auto& racer : data.racers)
+        for (const auto& outlet : racer.outlets)
+            for (unsigned j = outlet.count; j > 0; --j)
+                append(outlet.particles[j - 1], data.smokeVisual, outlet.alpha);
+    const auto continuousVertices = count;
+    for (const auto& burst : data.localBursts)
+        for (unsigned j = burst.count; j > 0; --j)
+            append(burst.particles[j - 1], data.burstVisual, 255);
     if (!count) return 0;
     sceKernelDcacheWritebackRange(data.vertices.data(), count * sizeof(Vertex));
     sceGumMatrixMode(GU_MODEL);
@@ -321,6 +405,10 @@ unsigned RaceExhaust::Draw(const ScePspFVector3& right, const ScePspFVector3& up
     sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D,
                     count, nullptr, data.vertices.data());
     sceGuDepthMask(GU_FALSE);
+    if (!data.loggedBurst && count != continuousVertices) {
+        RaceLog("exhaust draw burst particles=%u\n", (count - continuousVertices) / 6);
+        data.loggedBurst = true;
+    }
     if (!data.loggedDraw) {
         RaceLog("exhaust draw particles=%u\n", count / 6);
         data.loggedDraw = true;
