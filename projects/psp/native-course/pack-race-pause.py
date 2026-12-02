@@ -1,4 +1,4 @@
-"""Cook the Grand Prix pause layout and messages into a PSP atlas."""
+"""Cook the Grand Prix pause and results messages into a PSP atlas."""
 
 import argparse
 from array import array
@@ -11,6 +11,14 @@ from PIL import Image
 SIZE = 256
 BUTTON_WIDTH, BUTTON_HEIGHT = 250, 40
 CHOICES = ("ButtonContinue", "ButtonQuit")
+PSP_LABELS = (
+    "Paused",
+    "Quit race and return to Licence?",
+    "Race Results",
+    "Cross selects   Circle resumes",
+    "Cross selects   Circle cancels",
+    "Cross or Circle",
+)
 
 
 def read_buttons(ctrl):
@@ -97,6 +105,7 @@ def main():
     labels += messages[1114].splitlines() + [messages[1001], messages[1002]]
     if len(labels) != 7:
         raise ValueError("unexpected quit confirmation layout")
+    labels.extend(PSP_LABELS)
     x, y = 1, BUTTON_HEIGHT * 2 + 6
     for message in labels:
         art = text_image(message)
@@ -106,7 +115,7 @@ def main():
               lambda u, v: (art.getpixel((u, v)) >> 4) << 12 | 0xfff)
         x += art.width + 2
     positions = b"".join(struct.pack("<2f", x, y) for _, x, y in buttons)
-    args.output.write_bytes(b"WCPAUSE1" + struct.pack("<2f", *dimensions) + positions + regions + atlas)
+    args.output.write_bytes(b"WCPAUSE2" + struct.pack("<2f", *dimensions) + positions + regions + atlas)
 
 
 if __name__ == "__main__":
