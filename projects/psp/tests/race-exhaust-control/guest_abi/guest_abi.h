@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <cstdlib>
 
-#define MKW_STATIC_TRANSLATED_CALL(address, name, ctx) ((void)0)
+// The final follow-up helper runs after the commands this oracle observes.
+#define MKW_STATIC_TRANSLATED_CALL(address, name, ctx) \
+    static_assert(address == 0x8069C040u)
 
 struct CpuContext {
     std::uint32_t gpr[32]{}, cr = 0, lr = 0, ctr = 0, xer = 0;
