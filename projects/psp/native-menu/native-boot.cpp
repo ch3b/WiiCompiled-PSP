@@ -308,10 +308,11 @@ private:
 
 class Frontend {
 public:
-    Frontend(uint8_t* pixels, std::span<const uint8_t> licenceView,
+    Frontend(uint8_t* pixels, std::span<const uint8_t> licenceView, std::span<const uint8_t> guestView,
              const std::array<Licence, 4>& licences) : pixels_(pixels), licences_(licences)
     {
         extras_.licenceView = licenceView;
+        extras_.guestView = guestView;
         for (unsigned slot = 0; slot < licences.size(); ++slot)
             extras_.licences[slot] = licences[slot].card;
         UseLicence(0);
@@ -770,7 +771,9 @@ bool RunNativeMenu(bool firstFrameOnly = false)
     if (sceGeEdramGetSize() < kAssetOffset + kCupUiBytes) return false;
     const auto base = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
     const auto licences = ReadLicences();
-    std::span<const uint8_t> licenceView;
+    std::span<const uint8_t> licenceView, guestView;
+    struct alignas(64) GuestView { std::array<uint8_t, kGuestViewBytes> data; };
+    std::unique_ptr<GuestView> guest;
 #if MKW_PSP_NATIVE_DRIVE
     SceIoStat stat{};
     if (sceIoGetstat("licence.view", &stat) >= 0 &&
@@ -781,8 +784,24 @@ bool RunNativeMenu(bool firstFrameOnly = false)
         if (ReadAsset(view, "licence.view", bytes) && ValidateLicenceView({view, bytes}))
             licenceView = {view, bytes};
     }
+    if (sceIoGetstat("guest.view", &stat) >= 0 && stat.st_size == kGuestViewBytes) {
+        const auto file = sceIoOpen("guest.view", PSP_O_RDONLY, 0);
+        if (file >= 0) {
+            guest.reset(new (std::nothrow) GuestView);
+            // The atlas is aligned main RAM, so it can be read directly.
+            const bool loaded = guest && sceIoRead(file, guest->data.data(), kGuestViewBytes) == kGuestViewBytes;
+            sceIoClose(file);
+            if (loaded && !std::memcmp(guest->data.data(), "WCMIIG01", 8)) {
+                guestView = guest->data;
+                sceKernelDcacheWritebackRange(guest->data.data(), kGuestViewBytes);
+                Log("guest-portraits", 6);
+            } else {
+                guest.reset();
+            }
+        }
+    }
 #endif
-    Frontend menu(reinterpret_cast<uint8_t*>(base + kAssetOffset), licenceView, licences);
+    Frontend menu(reinterpret_cast<uint8_t*>(base + kAssetOffset), licenceView, guestView, licences);
     if (!menu.ShowLicence()) return false;
     if (sceDisplaySetMode(0, kWidth, kHeight) < 0 || sceGuInit() < 0) return false;
 
