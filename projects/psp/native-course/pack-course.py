@@ -94,7 +94,7 @@ def pack_texture(image, driving, key):
     return width, height, flags, b"".join(levels)
 
 
-def uv_for(geometry, layer):
+def uv_for(geometry, layer, animated_srt=None):
     texcoord = layer.coordinates - 5
     if layer.map_mode != 0 or texcoord not in range(len(geometry.texcoords)):
         raise ValueError(f"unsupported base coordinates for {geometry.name}")
@@ -102,13 +102,22 @@ def uv_for(geometry, layer):
     coords = stream.points[stream.face_indices].copy()
     # ABMatt exposes OBJ-style v. DDS/GX and the PSP sample from the top.
     coords[..., 1] = 1 - coords[..., 1]
+    if animated_srt is not None:
+        scale, rotation = animated_srt
+        return maya_uv(coords, scale, rotation)
     if not layer.rotation:
         return coords * layer.scale + layer.translation
     if layer.parent.textureMatrixMode != 0 or tuple(layer.translation) != (0.0, 0.0):
         raise ValueError(f"unsupported rotated texture matrix in {geometry.name}")
+    return maya_uv(coords, layer.scale, layer.rotation)
+
+
+def maya_uv(coords, scale, rotation):
     # NW4R Maya rotates about the unit center, then applies the scaled origin.
-    sine, cosine = np.sin(np.deg2rad(layer.rotation)), np.cos(np.deg2rad(layer.rotation))
-    sx, sy = layer.scale
+    if not rotation:
+        return coords * scale + (0, 1 - scale[1])
+    sine, cosine = np.sin(np.deg2rad(rotation)), np.cos(np.deg2rad(rotation))
+    sx, sy = scale
     return (coords - .5) @ np.array(((sx * cosine, -sy * sine), (sx * sine, sy * cosine))) + (
         sx * .5, 1 - sy * .5,
     )
@@ -164,15 +173,16 @@ def boost_scroll(material, layer_index):
     count = animation.framecount
     if material.textureMatrixMode != 0 or not animation.loop or not 0 < count <= 4096 or any(
         len(channels[name].entries) != 1 for name in ("xscale", "yscale", "rot")
-    ) or channels["rot"].entries[0].value != 0:
+    ):
         raise ValueError(f"unsupported boost texture animation in {material.name}")
     scale = np.array([channels[name].entries[0].value for name in ("xscale", "yscale")])
+    rotation = channels["rot"].entries[0].value
     offset = np.column_stack([srt_samples(channels[name], count)
                               for name in ("xtranslation", "ytranslation")])
     # Maya texture translation is scaled and applies in bottom-up SRT space.
     offset *= scale * (-1, 1)
     offset /= [2 if wrap == 2 else 1 for wrap in (layer.uwrap, layer.vwrap)]
-    return scale, struct.pack("<I", count) + offset.astype("<f4").tobytes()
+    return (scale, rotation), struct.pack("<I", count) + offset.astype("<f4").tobytes()
 
 
 def sample_light(image, coords):
@@ -287,8 +297,11 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
             material = polygon.material
             geom = polygon.get_decoded()
             # The PSP pass uses the authored arrow gradient from the boost material.
-            is_boost = material.name == "ef_dushBoard"
+            is_boost = tuple(layer.name for layer in material.layers) == (
+                "ef_rainbowRed2", "ef_arrowBumpS", "ef_arrowGradS",
+            )
             layer = material.layers[2 if is_boost else 0] if material.layers else None
+            scroll = boost_scroll(material, 2) if is_boost else None
             specular = layer is not None and layer.map_mode == 4
             if layer is None:
                 texture_key, uv = vertex_color_surface(material, geom, textures)
@@ -301,11 +314,9 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
                 uv = np.zeros((*normals.shape[:2], 2))
                 texture_key = (*texture_key, material.name, projection)
             elif layer is not None:
-                uv = uv_for(geom, layer)
-            scroll = boost_scroll(material, 2) if is_boost else None
+                uv = uv_for(geom, layer, scroll[0] if scroll else None)
             if scroll:
-                scale, animation = scroll
-                uv = (uv - layer.translation) / layer.scale * scale + (0, 1 - scale[1])
+                _, animation = scroll
                 texture_key = (*texture_key, material.name)
             road_keys = None
             if layer is not None and full_road and layer.name == ROAD_NAME:
