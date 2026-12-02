@@ -31,6 +31,8 @@ struct KartView {
 struct LicenceCard {
     std::array<char, 11> name{};
     std::array<uint8_t, 4> completed{};
+    uint8_t cupUnlocks = 0x33;
+    bool mirror = false;
     bool occupied = false;
 };
 struct CupResult {
