@@ -1,0 +1,68 @@
+diff --git a/source/game/kart/KartMove.cc b/source/game/kart/KartMove.cc
+--- a/source/game/kart/KartMove.cc
++++ b/source/game/kart/KartMove.cc
+@@ -360,7 +360,7 @@
+
+     setInitialPhysicsValues(respawnPos, respawnRot);
+
+-    Item::ItemDirector::Instance()->kartItem(0).clear();
++    Item::ItemDirector::Instance()->kartItem(param()->playerIdx()).clear();
+
+     status().resetBit(eStatus::TriggerRespawn).setBit(eStatus::InRespawn);
+ }
+@@ -2306,7 +2306,7 @@
+     }
+
+     action()->start(Action::SpinShrink);
+-    Item::ItemDirector::Instance()->kartItem(0).clear();
++    Item::ItemDirector::Instance()->kartItem(param()->playerIdx()).clear();
+     status.setBit(eStatus::Shocked);
+
+     if (timer > m_shockTimer) {
+diff --git a/source/game/kart/KartAction.cc b/source/game/kart/KartAction.cc
+--- a/source/game/kart/KartAction.cc
++++ b/source/game/kart/KartAction.cc
+@@ -2,6 +2,7 @@
+
+ #include "game/kart/KartDynamics.hh"
+ #include "game/kart/KartMove.hh"
++#include "game/kart/KartParam.hh"
+ #include "game/kart/KartPhysics.hh"
+ #include "game/kart/KartState.hh"
+
+@@ -324,7 +325,7 @@
+ /// @param timer How long the kart remains crushed after the action ends
+ void KartAction::activateCrush(u16 timer) {
+     move()->activateCrush(m_crushActionDuration + timer);
+-    Item::ItemDirector::Instance()->kartItem(0).clear();
++    Item::ItemDirector::Instance()->kartItem(param()->playerIdx()).clear();
+ }
+
+ /// @addr{0x80567C68}
+@@ -388,7 +389,7 @@
+     constexpr f32 NUM_ROTATIONS = 1.0f;
+
+     startLaunch(EXT_VEL_SCALAR, EXT_VEL_KART, EXT_VEL_BIKE, NUM_ROTATIONS, 1);
+-    Item::ItemDirector::Instance()->kartItem(0).clear();
++    Item::ItemDirector::Instance()->kartItem(param()->playerIdx()).clear();
+ }
+
+ /// @addr{0x80568CB8}
+@@ -402,7 +403,7 @@
+     constexpr f32 NUM_ROTATIONS = 2.0f;
+
+     startLaunch(EXT_VEL_SCALAR, EXT_VEL_KART, EXT_VEL_BIKE, NUM_ROTATIONS, 1);
+-    Item::ItemDirector::Instance()->kartItem(0).clear();
++    Item::ItemDirector::Instance()->kartItem(param()->playerIdx()).clear();
+ }
+
+ /// @addr{0x80568FA4}
+@@ -437,7 +438,7 @@
+         dynamics()->setExtVel(extVel() + m_launchDir * -20.0f);
+     }
+
+-    Item::ItemDirector::Instance()->kartItem(0).clear();
++    Item::ItemDirector::Instance()->kartItem(param()->playerIdx()).clear();
+
+     m_pitchTraveled = 0.0f;
+     m_pitch = 0.0f;
