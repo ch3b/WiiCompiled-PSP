@@ -363,6 +363,7 @@ def pack(ui, out, profiles=b""):
     geometry.extend(((left - frame_x) / frame_sx, (upper - frame_y) / frame_sy,
                      portrait_w / frame_sx, portrait_h / frame_sy))
     geometry.extend(back_glyph(fonts["tt_kart_extension_font.brfnt"], art, fw * image_x, fh * image_y))
+    geometry.append(pane(top, b"player")[1][4])
     medals = licence_medals(title, (top, bottom), art)
     header = b"WCLCV002" + struct.pack("<" + "f" * len(geometry), *geometry)
     if len(header) > HEADER:

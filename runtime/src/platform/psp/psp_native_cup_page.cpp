@@ -37,6 +37,7 @@ struct LicenceLayout {
     std::array<float, 2> backArrowSize;
     LicencePaneLayout portrait;
     std::array<float, 2> backButtonSize;
+    float playerPaneWidth;
 };
 static_assert(sizeof(LicenceLayout) + 8 <= kLicenceViewHeader);
 struct LicenceMedalLayout {
@@ -501,7 +502,10 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
             if (!width) continue;
             const auto [x, y, sx, sy] = cardPosition(slot);
             const auto& label = layout.player;
-            const float scale = label.width * sx / names->fontWidth;
+            // Text::GlobalHandler::Calc scales this line horizontally to the pane width.
+            const float paneWidth = layout.playerPaneWidth > 0 ? layout.playerPaneWidth : 129;
+            const float scale = sx * std::min(label.width / names->fontWidth,
+                                              paneWidth / std::max(1u, advance));
             const float height = label.height * sy;
             batch.Sprite(x + label.x * sx + (left - advance / 2.0f) * scale,
                          y - label.y * sy - height / 2, width * scale, height,
@@ -848,6 +852,7 @@ bool ValidateLicenceView(std::span<const uint8_t> view)
         const auto [buttonWidth, buttonHeight] = layout.backButtonSize;
         if (buttonWidth < 0 || buttonWidth > 32 || buttonHeight < 0 || buttonHeight > 32 ||
             ((buttonWidth == 0) != (buttonHeight == 0))) return false;
+        if (layout.playerPaneWidth < 0 || layout.playerPaneWidth > 256) return false;
     }
     return values[0] >= 480 && values[1] >= 272 && values[2] >= 480 &&
            values[3] == 250 && values[4] == 166 &&
