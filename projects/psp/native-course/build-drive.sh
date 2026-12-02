@@ -34,7 +34,7 @@ extra_libs=
 extra_sources=()
 art_options=()
 manifest=(EBOOT.PBP course.psp {cup,driver,kart,licence,mii,start}.ui)
-for optional in licence.view drift.movie; do
+for optional in licence.view drift.movie guest.view; do
   if [[ -f "$4/$optional" ]]; then
     cp "$4/$optional" "$dest/$optional"
     manifest+=("$optional")

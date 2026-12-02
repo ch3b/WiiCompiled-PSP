@@ -47,6 +47,7 @@ struct MenuExtras {
     LicenceCard licence;
     std::array<LicenceCard, 4> licences{};
     std::span<const uint8_t> licenceView{};
+    std::span<const uint8_t> guestView{};
     std::span<const uint8_t> movieFrame{};
     unsigned miiCount = 0, miiTab = 0;
     unsigned miiPortraits = 0;
@@ -59,6 +60,9 @@ inline constexpr unsigned kLicencePortraitHeader = 64, kLicencePortraitTile = 12
 inline constexpr unsigned kLicencePortraitViewBytes = kLicenceViewBytes + kLicencePortraitHeader +
                                                      4 * kLicencePortraitTile * kLicencePortraitTile * 4;
 bool ValidateLicenceView(std::span<const uint8_t> view);
+inline constexpr unsigned kGuestViewHeader = 64, kGuestViewWidth = 512, kGuestViewHeight = 256;
+inline constexpr unsigned kGuestViewBytes = kGuestViewHeader + kGuestViewWidth * kGuestViewHeight * 4;
+
 inline constexpr unsigned kClassSwitchAvailable = 1u << 8;
 
 enum class CupAction { None, Confirm, Back };

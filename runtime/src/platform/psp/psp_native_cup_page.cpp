@@ -471,6 +471,25 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
     return batch.Draw(ui.data() + kCupUiTextureOffset);
 }
 
+std::array<float, 3> MiiTile(unsigned index, float highlight)
+{
+    const float size = 44 + 7 * highlight;
+    return {100 + 70.0f * (index % 5) - size / 2, 112 + 57.0f * (index / 5) - size / 2, size};
+}
+
+bool DrawGuestPortraits(Batch& batch, const CupPage& page, const MenuExtras& extras, uint32_t now)
+{
+    if (extras.guestView.empty() || !extras.miiTab) return true;
+    for (unsigned index = 0; index < extras.miiCount; ++index) {
+        const auto [left, top, size] = MiiTile(index, page.Highlight(index, now));
+        batch.Sprite(left + 4, top + 4, size - 8, size - 8,
+                     kLicencePortraitTile * (index % 4), kLicencePortraitTile * (index / 4),
+                     kLicencePortraitExtent, kLicencePortraitExtent);
+    }
+    return batch.Draw(extras.guestView.data() + kGuestViewHeader, kGuestViewWidth, kGuestViewHeight,
+                      true, GU_PSM_8888);
+}
+
 void DrawMii(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
              const MenuExtras& extras, uint32_t now)
 {
@@ -483,21 +502,18 @@ void DrawMii(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
         Text(batch, ui, Label(ui, 2 + tab), left + 54, 54, 0.95f, kWhite, true);
     }
     for (unsigned index = 0; index < extras.miiCount; ++index) {
-        const float glow = page.Highlight(index, now);
-        const float x = 100 + 70 * (index % 5);
-        const float y = 112 + 57 * (index / 5);
-        const float size = 44 + 7 * glow;
-        const float left = x - size / 2, top = y - size / 2;
+        const auto [left, top, size] = MiiTile(index, page.Highlight(index, now));
         batch.Sprite(left, top, size, size, 511, 95, 1, 1, 0xff40372a);
         DrawSelectionBorder(batch, left, top, size, size);
         if (index == page.Focus()) DrawFocusGlint(batch, left, top, size, now);
+        if (!extras.guestView.empty() && extras.miiTab) continue;
         const bool decoded = extras.miiPortraits & (1u << index);
         batch.Sprite(left + 4, top + 4, size - 8, size - 8,
                      decoded ? 144 + index * 32 : 452, decoded ? 96 : 48,
                      decoded ? 32 : 44, decoded ? 32 : 40);
         if (!decoded) {
             const char number[] = {char('0' + (index + 1) / 10), char('0' + (index + 1) % 10), 0};
-            Text(batch, ui, number + (index < 9), x + size * 0.26f, top + size - 14,
+            Text(batch, ui, number + (index < 9), left + size * 0.76f, top + size - 14,
                  0.75f, kWhite, true);
         }
     }
@@ -639,7 +655,7 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
     if (screen == MenuScreen::Mii) {
         DrawChrome(batch, ui, 0);
         DrawMii(batch, ui, page, extras, now);
-        return batch.Draw(pixels);
+        return batch.Draw(pixels) && DrawGuestPortraits(batch, page, extras, now);
     }
     if (screen == MenuScreen::Licence) {
         if (!extras.licenceView.empty()) return DrawAuthoredLicence(batch, ui, page, extras, now);

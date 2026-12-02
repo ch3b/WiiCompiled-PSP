@@ -3,6 +3,7 @@
 Run LLDB from a private output directory. Import this script with
 `command script import`, then run the desktop build to Select Licence.
 Pass each emitted licence-slot-N.gx to pack-licence.py with the same save.
+Visiting the Guest tab also exports authored guest-0.gx through guest-5.gx.
 """
 from pathlib import Path
 import struct
@@ -16,6 +17,10 @@ RGB5A3 = 5
 PORTRAIT_BYTES = WIDTH * HEIGHT * 2
 PENDING = {}
 CAPTURED = {}
+PAGES = {}
+GUEST_ICONS = {}
+GUEST_FRAMES = 0
+GUEST_DRAW = None
 
 
 def read_guest(process, address, size):
@@ -73,44 +78,115 @@ def capture_start(frame, location, _):
 
 
 def capture_end(frame, location, _):
-    address = PENDING.pop(location.GetBreakpoint().GetID())
+    address = PENDING.pop(location.GetBreakpoint().GetID(), None)
+    if address is None:
+        return False
+    capture_pixels(frame, address)
+    if address in GUEST_ICONS:
+        write_portrait(f"guest-{GUEST_ICONS[address]}", address)
+    return False
+
+
+def capture_pixels(frame, address):
     host = host_call(frame, "GuestToHostPtr", "void*(*)(unsigned int, unsigned long)",
                      f"{address:#x}, {PORTRAIT_BYTES}")
-    copied = host_call(frame, "aurora_flush_efb_copy_to_ram", "bool(*)(void*)", f"(void*){host:#x}")
-    if copied:
+    if host_call(frame, "aurora_flush_efb_copy_to_ram", "bool(*)(void*)", f"(void*){host:#x}"):
         CAPTURED[address] = read_guest(frame.GetThread().GetProcess(), address, PORTRAIT_BYTES)
-    return False
+
+
+def texture_address(process, group, index):
+    texture_array, = struct.unpack(">I", read_guest(process, group + 8, 4))
+    if not texture_array:
+        return None
+    packed, pointer = struct.unpack(">II", read_guest(process, texture_array + 36 * index + 8, 8))
+    w, h, fmt = (packed & 1023) + 1, (packed >> 10 & 1023) + 1, packed >> 20 & 15
+    if (w, h, fmt) == (WIDTH, HEIGHT, RGB5A3):
+        return 0x80000000 | ((pointer & 0xffffff) << 5)
+    return None
+
+
+def write_portrait(stem, address):
+    if address not in CAPTURED:
+        return
+    output = Path(f"{stem}.gx")
+    data = struct.pack("<3H", WIDTH, HEIGHT, RGB5A3) + CAPTURED[address]
+    if not output.exists():
+        output.write_bytes(data)
+        print(f"Exported supplied portrait: {output.resolve()}", flush=True)
+    elif output.read_bytes() != data:
+        print(f"Portrait output already exists with different pixels: {output}", flush=True)
 
 
 def licence_slot(frame, location, _):
     # LicenseSelect::SetControlMii supplies a slot, MiiGroup and icon index.
-    # MiiGroup::GetMiiTexObj indexes the first texture array by 36-byte GXTexObj.
     process = frame.GetThread().GetProcess()
     slot, group, index = arguments(frame, 5, 6, 7)
-    if slot >= 4 or index >= 4 or not group:
+    if slot < 4 and index < 4 and group:
+        write_portrait(f"licence-slot-{slot}", texture_address(process, group, index))
+    return False
+
+
+def mii_icons(frame, location, _):
+    global GUEST_DRAW
+    if GUEST_DRAW is not None:
+        GUEST_DRAW.SetEnabled(False)
+        GUEST_DRAW = None
+    thread = frame.GetThread()
+    process = thread.GetProcess()
+    page, = arguments(frame, 3)
+    GUEST_ICONS.clear()
+    tab, = struct.unpack(">I", read_guest(process, page + 3484, 4))
+    if tab != 1:
         return False
-    textures, = struct.unpack(">I", read_guest(process, group + 8, 4))
-    if not textures:
+    stop = process.GetTarget().BreakpointCreateByAddress(frame.FindRegister("lr").GetValueAsUnsigned())
+    stop.SetThreadID(thread.GetThreadID())
+    stop.SetOneShot(True)
+    stop.SetScriptCallbackFunction(__name__ + ".mii_icons_ready")
+    PAGES[stop.GetID()] = page
+    return False
+
+
+def mii_icons_ready(frame, location, _):
+    global GUEST_DRAW, GUEST_FRAMES
+    # MiiSelect::SetMiiIcons loads RFL's six defaults into the Guest tab's MiiGroup.
+    page = PAGES.pop(location.GetBreakpoint().GetID(), None)
+    if page is None:
         return False
-    packed, pointer = struct.unpack(">II", read_guest(process, textures + 36 * index + 8, 8))
-    address = 0x80000000 | ((pointer & 0xffffff) << 5)
-    w, h, fmt = (packed & 1023) + 1, (packed >> 10 & 1023) + 1, packed >> 20 & 15
-    if (w, h, fmt) == (WIDTH, HEIGHT, RGB5A3) and address in CAPTURED:
-        output = Path(f"licence-slot-{slot}.gx")
-        data = struct.pack("<3H", w, h, fmt) + CAPTURED[address]
-        if not output.exists():
-            output.write_bytes(data)
-        if output.read_bytes() == data:
-            print(f"Licence slot {slot}: {output.resolve()}", flush=True)
-        else:
-            print(f"Licence slot {slot}: output already exists with different pixels", flush=True)
+    process = frame.GetThread().GetProcess()
+    group, = struct.unpack(">I", read_guest(process, page + 68, 4))
+    if not group:
+        return False
+    for index in range(6):
+        address = texture_address(process, group, index)
+        if address is not None:
+            GUEST_ICONS[address] = index
+    # The visible portrait can be copied to the bound texture after SetMiiIcons returns.
+    if len(GUEST_ICONS) == 6:
+        GUEST_FRAMES = 0
+        GUEST_DRAW = process.GetTarget().BreakpointCreateByName("GX__CopyDisp_8016fc38")
+        GUEST_DRAW.SetScriptCallbackFunction(__name__ + ".guest_frame")
+    return False
+
+
+def guest_frame(frame, location, _):
+    global GUEST_FRAMES
+    GUEST_FRAMES += 1
+    if GUEST_FRAMES < 12:
+        return False
+    for address, index in GUEST_ICONS.items():
+        if not Path(f"guest-{index}.gx").exists():
+            capture_pixels(frame, address)
+            write_portrait(f"guest-{index}", address)
+    if GUEST_FRAMES >= 30 or all(Path(f"guest-{index}.gx").is_file() for index in range(6)):
+        location.GetBreakpoint().SetEnabled(False)
     return False
 
 
 def __lldb_init_module(debugger, _):
     debugger.HandleCommand("settings set target.skip-prologue false")
     target = debugger.GetSelectedTarget()
-    for symbol, callback in (("func_80214C74", "capture_start"), ("func_805EAE94", "licence_slot")):
+    for symbol, callback in (("func_80214C74", "capture_start"),
+                             ("func_805EAE94", "licence_slot"), ("func_80848F94", "mii_icons")):
         stop = target.BreakpointCreateByName(symbol)
         if not stop.GetNumLocations():
             raise RuntimeError(f"missing supplied desktop symbol {symbol}")
