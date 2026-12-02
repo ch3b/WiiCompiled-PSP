@@ -39,7 +39,7 @@ public:
     ScePspFMatrix4 Wheel(unsigned index, unsigned player = 0) const;
     float WheelSpin(unsigned index, unsigned player) const { return wheels_[player].spin[index]; }
     unsigned RaceTimeMs() const { return raceTimeMs_; }
-    unsigned DriverFrame() const;
+    unsigned DriverFrame(unsigned player = 0) const;
     const char* LoadError() const { return loadError_; }
     const GrandPrixItems& CourseItems() const { return courseItems_; }
     bool GrandPrix() const { return grandPrix_; }
@@ -47,6 +47,7 @@ public:
     RaceBanner Banner() const { return banner_; }
     unsigned Lap() const { return lap_; }
     float FrontSteer(unsigned player) const;
+    unsigned FrontWheelCount(unsigned player) const;
     bool HasRival() const { return hasRival_; }
     const DriveState& RivalState() const { return rivalState_; }
     unsigned Place() const { return place_; }
@@ -61,8 +62,11 @@ private:
         float target = 0, speed = 0, steerDegrees = 0;
         float spin[4]{};
     };
+    struct DriverMotion {
+        int driftSide = 0, driftTicks = 0;
+    };
     bool LoadWheelMotion();
-    void UpdateWheels(const Kinoko::Kart::KartObject& kart, unsigned player);
+    void UpdateKartMotion(const Kinoko::Kart::KartObject& kart, unsigned player);
     void ReadState();
     const char* loadError_ = "physics-load-failed";
     Kinoko::EGG::ExpHeap* heap_ = nullptr;
@@ -74,9 +78,9 @@ private:
     GrandPrixItems courseItems_;
     RaceBanner banner_{};
     WheelMotion wheels_[2]{};
+    DriverMotion drivers_[2]{};
     unsigned raceTimeMs_ = 0, lap_ = 1, mushrooms_ = 0;
     unsigned place_ = 1;
-    int driftSide_ = 0, driftPoseTicks_ = 0;
     bool grandPrix_ = false;
     bool hasRival_ = false;
     bool rivalRespawning_ = false;
