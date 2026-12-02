@@ -43,6 +43,9 @@
 #if MKW_PSP_KINOKO
 #include "kinoko-drive.h"
 #include "race-driver-pose.h"
+#if MKW_PSP_CONTINUOUS_EXHAUST
+#include "race-exhaust-render.h"
+#endif
 #include "race-hud-details.h"
 #include "race-leaderboard.h"
 #include "race-pause.h"
@@ -1135,6 +1138,10 @@ static bool RunPreview()
         RaceLog("driver-rig load failed\n");
         return false;
     }
+#if MKW_PSP_CONTINUOUS_EXHAUST
+    RaceFx::RaceExhaust exhaust;
+    if (!exhaust.Load()) RaceLog("exhaust load failed\n");
+#endif
     // Radius about the model origin encloses the shell at any spin and tilt,
     // and the question mark at any billboard angle.
     const float itemBoxRadius = std::sqrt(itemBoxRadiusSquared) + 0.02f;
@@ -1603,6 +1610,12 @@ static bool RunPreview()
             }
 #endif
             driving.Step(input);
+#if MKW_PSP_CONTINUOUS_EXHAUST
+            for (unsigned slot = 0; slot < driving.RacerCount(); ++slot) {
+                RaceFx::KartExhaustView outlet;
+                if (driving.KartExhaust(slot, outlet)) exhaust.Step(slot, outlet);
+            }
+#endif
             ++textureTick;
 #if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
             if (launchHoldAt >= 0 && stage != 0 && remaining >= -140)
@@ -1963,6 +1976,9 @@ static bool RunPreview()
             triangles += batch.count / 3;
         }
         if (scrollingTexture) sceGuTexOffset(0, 0);
+#if MKW_PSP_CONTINUOUS_EXHAUST
+        triangles += exhaust.Draw(frustum.right, frustum.up);
+#endif
 #if MKW_PSP_NATIVE_DRIVE
 #if MKW_PSP_KINOKO
         const bool endMenu = results && resultStage == ResultStage::EndMenu;

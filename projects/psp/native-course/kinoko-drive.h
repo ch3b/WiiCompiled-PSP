@@ -17,6 +17,10 @@ namespace Kinoko::Kart {
 class KartObject;
 }
 
+namespace RaceFx {
+struct KartExhaustView;
+}
+
 struct KinokoView {
     ScePspFVector3 eye{}, target{};
     float fov = 55;
@@ -57,6 +61,7 @@ public:
     bool HasRival() const { return hasRival_; }
     unsigned RacerCount() const { return racerCount_; }
     bool RacerModel(unsigned slot, RacerModelIds& ids) const;
+    bool KartExhaust(unsigned slot, RaceFx::KartExhaustView& view) const;
     unsigned RacerPlace(unsigned slot) const { return racerOrder_.Place(slot); }
     const DriveState& RivalState() const { return rivalState_; }
     unsigned Place() const { return place_; }

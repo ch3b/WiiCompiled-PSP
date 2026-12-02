@@ -1,5 +1,8 @@
 #include "kinoko-drive.h"
 #include "race-body-rumble.h"
+#if MKW_PSP_CONTINUOUS_EXHAUST
+#include "race-exhaust-render.h"
+#endif
 #include "race-log.h"
 
 #include <egg/core/ExpHeap.hh>
@@ -209,6 +212,28 @@ bool KinokoDrive::RacerModel(unsigned slot, RacerModelIds& ids) const
     ids = {unsigned(player.character), unsigned(player.vehicle)};
     return true;
 }
+
+#if MKW_PSP_CONTINUOUS_EXHAUST
+bool KinokoDrive::KartExhaust(unsigned slot, RaceFx::KartExhaustView& view) const
+{
+    RacerModelIds ids{};
+    if (!grandPrix_ || slot >= std::size(drivers_) || !RacerModel(slot, ids) || ids.vehicle >= 18)
+        return false;
+    const auto& kart = *Kart::KartObjectManager::Instance()->object(slot);
+    const auto* race = System::RaceManager::Instance();
+    const auto& status = kart.status();
+    view.pose = RaceFx::ApplyBodyRumble(kart.pose(), drivers_[slot].bodyRumble);
+    view.scale = kart.scale();
+    view.speed = kart.velocity().length();
+    view.softSpeedLimit = kart.softSpeedLimit();
+    view.vehicle = ids.vehicle;
+    view.stage = unsigned(race->stage());
+    view.countdown = race->getCountdownTimer();
+    view.accelerateStart = status.onBit(Kart::eStatus::AccelerateStart);
+    view.inAction = status.onBit(Kart::eStatus::InAction);
+    return true;
+}
+#endif
 
 KinokoDrive::~KinokoDrive()
 {

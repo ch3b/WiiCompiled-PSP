@@ -63,6 +63,14 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
     opener_options+=(--driver-skin "$dest/driver.psp")
     manifest+=(driver.psp)
   fi
+  if [[ ${PSP_CONTINUOUS_EXHAUST:-0} == 1 ]]; then
+    cxx+=(-DMKW_PSP_CONTINUOUS_EXHAUST=1)
+    extra_sources+=("$source_dir/race-exhaust-render.cpp")
+    "${PYTHON:-python3}" "$source_dir/pack-race-fx.py" "$3" "$dest/decode-texture" \
+      "$dest/race-fx.atlas" --exhaust-pack "$dest/exhaust.u8"
+    "${PYTHON:-python3}" "$source_dir/pack-kart-exhaust.py" "$3" "$dest/exhaust.kexh"
+    manifest+=(exhaust.u8 exhaust.kexh)
+  fi
   hud_options=()
   if [[ -n $roster ]]; then
     art_options+=(--kart-roster "$roster")
