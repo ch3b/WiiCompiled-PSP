@@ -62,6 +62,15 @@ DRIFT_EFFECTS = (("rk_driftSmoke", "rk_smoke2"),) + tuple(
     for side in ("L", "R") for variant in ("", "S", "B", "BS")
 )
 
+# Effects::Player binds the normal and split-screen roots to +668 for
+# contact. Each root's command 5 spawns its corresponding child.
+CONTACT_EFFECTS = (
+    ("rk_hitA", "rk_spark1"),
+    ("rk_hitAS", "rk_spark1"),
+    ("rk_hitA1", "firechip3"),
+    ("rk_hitA1S", "firechip3"),
+)
+
 
 def read_effect_entries(data, magic, resource_header_size):
     file_magic, byte_order, version, length, section, section_count = struct.unpack_from(
@@ -326,7 +335,8 @@ def write_effect_pack(output, bindings, emitters, textures, decoder, scratch):
     output.write_bytes(pack_u8(files))
 
 
-def cook(common_path, decoder, source_report=None, exhaust_pack=None, startup_pack=None, drift_pack=None):
+def cook(common_path, decoder, source_report=None, exhaust_pack=None, startup_pack=None, drift_pack=None,
+         contact_pack=None):
     menu_cooker = Path(__file__).resolve().parents[1] / "native-menu" / "pack-cup-page.py"
     extract = runpy.run_path(str(menu_cooker))["extract"]
     common = extract(common_path)
@@ -335,7 +345,10 @@ def cook(common_path, decoder, source_report=None, exhaust_pack=None, startup_pa
     pixels = bytearray(ATLAS_WIDTH * ATLAS_HEIGHT * 2)
     regions = bytearray()
     occupied = set()
-    packs = ((exhaust_pack, EXHAUST_EFFECTS), (startup_pack, STARTUP_EFFECTS), (drift_pack, DRIFT_EFFECTS))
+    packs = (
+        (exhaust_pack, EXHAUST_EFFECTS), (startup_pack, STARTUP_EFFECTS),
+        (drift_pack, DRIFT_EFFECTS), (contact_pack, CONTACT_EFFECTS),
+    )
     with tempfile.TemporaryDirectory() as scratch:
         for emitter, name, x, y, width, height in REGIONS:
             if name.encode("ascii") + b"\0" not in bytes(emitters[emitter]):
@@ -381,10 +394,12 @@ def main():
                         help="optional U8 with authored startup emitters and swizzled RGBA8 textures")
     parser.add_argument("--drift-pack", type=Path,
                         help="optional U8 with authored drift dust and Automatic drift effects")
+    parser.add_argument("--contact-pack", type=Path,
+                        help="optional U8 with authored contact effects and swizzled RGBA8 textures")
     args = parser.parse_args()
     try:
-        args.output.write_bytes(cook(args.common, args.decoder.resolve(strict=True),
-                                     args.source_report, args.exhaust_pack, args.startup_pack, args.drift_pack))
+        args.output.write_bytes(cook(args.common, args.decoder.resolve(strict=True), args.source_report,
+                                     args.exhaust_pack, args.startup_pack, args.drift_pack, args.contact_pack))
     except (KeyError, OSError, subprocess.CalledProcessError, ValueError, struct.error) as error:
         parser.exit(1, f"pack-race-fx: {error}\n")
 
