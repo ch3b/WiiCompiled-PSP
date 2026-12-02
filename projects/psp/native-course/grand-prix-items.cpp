@@ -29,7 +29,7 @@ constexpr float RouletteStartSpeed = 1.1f;
 constexpr float RouletteDecay = 0.9675f;
 constexpr float RouletteSpeedFloor = 0.002f;
 // Normal Luigi Circuit boxes use PAL ObjItembox's 150-tick inactive setting.
-// Update compares the old age to that setting before enabling collisions.
+// Update compares the old age to that setting before starting the growth phase.
 constexpr unsigned BoxRespawnFrames = 150 + 1;
 constexpr unsigned BoxCollisionGrowthTick = 10;
 constexpr unsigned BoxGrowthPeakTick = 12;
@@ -43,6 +43,18 @@ constexpr unsigned GoldenMushroom = 0x0a;
 // and records a reuse threshold 12 ticks below the current timer.
 constexpr unsigned GoldenDuration = 450;
 constexpr unsigned GoldenReuseTicks = 12;
+
+struct AwardUnits {
+    uint8_t object, count;
+};
+// Normal PAL GP. 807BCAE0 maps award IDs to object IDs and units.
+// 80790AFC and 80795CCC install the normal holder limits in object order.
+constexpr std::array<uint8_t, 15> ObjectLimits{12, 8, 16, 12, 3, 1, 1, 6, 2, 3, 1, 1, 2, 1, 1};
+constexpr std::array<AwardUnits, 19> AwardObjects{{
+    {0, 1}, {1, 1}, {2, 1}, {7, 1}, {3, 1}, {3, 3}, {9, 1},
+    {5, 1}, {6, 1}, {4, 1}, {12, 1}, {8, 1}, {10, 1}, {11, 1},
+    {14, 1}, {13, 1}, {0, 3}, {1, 3}, {2, 3},
+}};
 
 constexpr bool HasNativeCharges(unsigned item)
 {
@@ -350,6 +362,27 @@ unsigned GrandPrixItems::RollAward(unsigned position, unsigned tableIndex) const
             total -= weights[timer.item];
             weights[timer.item] = 0;
         }
+    }
+
+    // Player::GetHeldCount includes the award reserved by a normal in-progress roulette.
+    std::array<unsigned, ObjectLimits.size()> heldUnits{};
+    const auto countSlot = [&](const Slot& slot, unsigned racer) {
+        const unsigned item = slot.rolling ? slot.award : slot.held;
+        if (item >= AwardObjects.size()) return;
+        const auto award = AwardObjects[item];
+        const unsigned count = !slot.rolling && HasNativeCharges(item)
+            ? Kinoko::Item::ItemDirector::Instance()->kartItem(racer).inventory().currentCount()
+            : award.count;
+        heldUnits[award.object] += count;
+    };
+    countSlot(player_, 0);
+    if (hasRival_) countSlot(rival_, 1);
+    for (unsigned item = 0; item < weights.size(); ++item) {
+        const unsigned object = AwardObjects[item].object;
+        // One remaining unit admits the award, even when it grants three units.
+        if (heldUnits[object] < ObjectLimits[object]) continue;
+        total -= weights[item];
+        weights[item] = 0;
     }
     auto& rng = System::RaceManager::Instance()->random();
     auto value = rng.getU32(total);
