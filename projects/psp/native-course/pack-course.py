@@ -254,6 +254,30 @@ def road_triangles(tex, color, pos, keys):
                     yield key, triangle
 
 
+def vertex_color_surface(material, geometry, textures):
+    stages = material.shader.stages
+    if len(stages) != 1 or len(material.lightChannels) != 1 or not geometry.colors:
+        raise ValueError(f"unsupported untextured material {material.name}")
+    stage, channel = stages[0], material.lightChannels[0]
+    swap_rgba = tuple(command.data & 15 for command in material.shader.swap_table[:2])
+    # GX passes primary raster RGBA through unchanged with these selectors.
+    if ((stage.sel_a, stage.sel_b, stage.sel_c, stage.sel_d) != (10, 15, 15, 15) or
+            (stage.sel_a_a, stage.sel_b_a, stage.sel_c_a, stage.sel_d_a) != (5, 7, 7, 7) or
+            any((stage.raster_color, stage.raster_swap_sel, stage.scale, stage.scale_a,
+                 stage.bias, stage.bias_a, stage.oper, stage.oper_a, stage.dest, stage.dest_a)) or
+            swap_rgba != (4, 14) or not channel.is_vertex_color_enabled() or
+            channel.colorLightControl.enabled or channel.alphaLightControl.enabled or
+            material.constant_alpha_enabled or material.blend_logic_enabled or
+            (material.blend_enabled and (material.blend_subtract or
+                                         (material.blend_source, material.blend_dest) != (4, 5)))):
+        raise ValueError(f"unsupported untextured vertex RGBA stage in {material.name}")
+    # The PSP texture combiner multiplies vertex RGBA by this identity constant.
+    # Eight pixels per side also fit one swizzle tile with no mip levels.
+    key = ("vertex-rgba", 0, 0, "", 0)
+    textures.setdefault(key, (8, 8, 0, b"\xff" * 128))
+    return key, np.zeros((*geometry.vertices.face_indices.shape, 2))
+
+
 def model_batches(brres, sky, images, textures, batches, placement=None,
                   kart_part=None, driving=False, pose=None, wheel=0, driver_frame=0, full_road=False, item_box=False, kart_slot=0, part_transform=None):
     for model in brres.models:
@@ -264,16 +288,19 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
             geom = polygon.get_decoded()
             # The PSP pass uses the authored arrow gradient from the boost material.
             is_boost = material.name == "ef_dushBoard"
-            layer = material.layers[2 if is_boost else 0]
-            texture_key = (layer.name, layer.uwrap, layer.vwrap, brres.name, kart_slot)
-            specular = layer.map_mode == 4
+            layer = material.layers[2 if is_boost else 0] if material.layers else None
+            specular = layer is not None and layer.map_mode == 4
+            if layer is None:
+                texture_key, uv = vertex_color_surface(material, geom, textures)
+            else:
+                texture_key = (layer.name, layer.uwrap, layer.vwrap, brres.name, kart_slot)
             if specular:
                 if sky or kart_part or item_box or placement is not None:
                     raise ValueError("specular projection requires course geometry in world space")
                 normals, projection = specular_source(brres, geom, layer)
                 uv = np.zeros((*normals.shape[:2], 2))
                 texture_key = (*texture_key, material.name, projection)
-            else:
+            elif layer is not None:
                 uv = uv_for(geom, layer)
             scroll = boost_scroll(material, 2) if is_boost else None
             if scroll:
@@ -281,9 +308,9 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
                 uv = (uv - layer.translation) / layer.scale * scale + (0, 1 - scale[1])
                 texture_key = (*texture_key, material.name)
             road_keys = None
-            if full_road and layer.name == ROAD_NAME:
+            if layer is not None and full_road and layer.name == ROAD_NAME:
                 road_keys = road_textures(images[layer.name], texture_key, textures)
-            elif texture_key not in textures:
+            elif layer is not None and texture_key not in textures:
                 image = images[layer.name]
                 if layer.uwrap == 2 or layer.vwrap == 2:
                     # Mirror the texture itself so the GE can repeat it.
@@ -306,9 +333,9 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
                     width, height, flags, pixels = packed
                     packed = width, height, flags | TEXTURE_SPECULAR, pixels + projection
                 textures[texture_key] = packed
-            if layer.uwrap == 2:
+            if layer is not None and layer.uwrap == 2:
                 uv[..., 0] *= 0.5
-            if layer.vwrap == 2:
+            if layer is not None and layer.vwrap == 2:
                 uv[..., 1] *= 0.5
 
             points = geom.vertices.points if pose is None else posed_vertices(geom, pose)
