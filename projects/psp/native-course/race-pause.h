@@ -111,7 +111,7 @@ public:
         return true;
     }
 
-    void Draw(bool results = false) const
+    void Draw(bool results = false, bool dim = true) const
     {
         struct Vertex { float u, v; uint32_t color; float x, y, z; };
         auto* vertices = static_cast<Vertex*>(sceGuGetMemory(16 * sizeof(Vertex)));
@@ -128,7 +128,7 @@ public:
             const float textWidth = r.w * captionScale_.x * scale, textHeight = r.h * captionScale_.y * scale;
             sprite(r, p.x - textWidth / 2, p.y - textHeight / 2, textWidth, textHeight, captionColor_);
         };
-        sprite({0, 0, 0, 0}, 0, 0, 480, 272, 0x8a000000);
+        if (dim) sprite({0, 0, 0, 0}, 0, 0, 480, 272, 0x8a000000);
         if (results) {
             bar({240, 194}, true, 2);
         } else if (confirm_ && authored_) {
