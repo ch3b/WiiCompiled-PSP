@@ -38,6 +38,59 @@ struct ExhaustCommands {
     std::uint8_t killContinuous;
 };
 
+struct ContinuousExhaustRange {
+    float idleRate, fullSpeedRate;
+    float idleLife, fullSpeedLife;
+    std::uint8_t idleAlpha, fullSpeedAlpha;
+};
+
+struct ContinuousExhaustUpdate {
+    float emissionRatio;
+    std::uint16_t particleLife;
+    std::uint8_t alpha;
+    std::uint8_t sockets;
+    bool setRatio, setLife, setColor;
+};
+
+struct ContinuousExhaustInputs {
+    float speed, softSpeedLimit;
+    std::uint8_t activeSockets, allocatedSockets, suppressedSockets;
+    bool halveRate;
+    bool holdRatio, holdLife, holdColor;
+};
+
+// Effects::Player reset selects the original tuning values at 806B13D4.
+// Fields +16/+17/+19 select the reduced profile, followed by +18/+20.
+constexpr ContinuousExhaustRange SelectContinuousExhaustRange(bool reducedView, bool minimumView)
+{
+    if (reducedView)
+        return {0.075f, 0.5f, 12.0f, 3.0f, 135, 78};
+    if (minimumView)
+        return {0.05f, 0.2f, 10.0f, 3.0f, 135, 78};
+    return {0.2f, 1.0f, 12.0f, 4.0f, 135, 30};
+}
+
+// Effects::Player::UpdateValues floors the kart's soft speed limit at 50
+// before 806A3D48 derives the emitter overrides from velocity magnitude.
+constexpr ContinuousExhaustUpdate UpdateContinuousExhaust(
+    const ContinuousExhaustRange& range, const ContinuousExhaustInputs& input)
+{
+    const float speedLimit = input.softSpeedLimit < 50.0f ? 50.0f : input.softSpeedLimit;
+    const float speed = input.speed;
+    const float clampedSpeed = speed >= speedLimit ? speedLimit : (speed < 0.0f ? 0.0f : speed);
+    const float rateIncrease = clampedSpeed * ((range.fullSpeedRate - range.idleRate) / speedLimit);
+    const float lifeDecay = clampedSpeed * ((range.idleLife - range.fullSpeedLife) / speedLimit);
+    const float alphaDecay = clampedSpeed * (float(range.idleAlpha - range.fullSpeedAlpha) / speedLimit);
+    const float ratio = range.idleRate + rateIncrease;
+    return {
+        input.halveRate ? 0.5f * ratio : ratio,
+        static_cast<std::uint16_t>(range.idleLife - lifeDecay),
+        static_cast<std::uint8_t>(float(range.idleAlpha) - alphaDecay),
+        static_cast<std::uint8_t>(input.activeSockets & input.allocatedSockets & ~input.suppressedSockets & 0x0f),
+        !input.holdRatio, !input.holdLife, !input.holdColor,
+    };
+}
+
 // WiiCompiled PAL Effects::Player::UpdateGasSmokeEffects, 8069BB28–8069BD70.
 // These commands precede the original follow/update loops and final helper.
 constexpr ExhaustCommands SelectExhaustCommands(const ExhaustInputs& input)
