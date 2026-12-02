@@ -44,6 +44,9 @@
 #endif
 #if MKW_PSP_KINOKO
 #include "kinoko-drive.h"
+#if MKW_PSP_FARM_ACTORS
+#include "farm-actors.h"
+#endif
 #include "race-hud-details.h"
 #include "race-leaderboard.h"
 #include "race-pause.h"
@@ -1045,6 +1048,13 @@ static bool RunPreview()
     const bool drivingLoaded = driving.Load(start, yaw, race, rivalSlot ? rivalDriver : -1,
                                             course.id, course.archive, course.rival);
     if (!driving.HasRival()) rivalSlot = 0;
+#if MKW_PSP_FARM_ACTORS
+    FarmActors farmActors;
+    if (drivingLoaded && course.id == 1 && !farmActors.Load("courses/farm/actors.psp")) {
+        RaceLog("farm-actors-load-failed path=courses/farm/actors.psp\n");
+        return false;
+    }
+#endif
 #else
     const bool drivingLoaded = driving.Load(start, yaw, race);
 #endif
@@ -1657,6 +1667,14 @@ static bool RunPreview()
 #endif
         uint32_t material = UINT32_MAX;
         bool scrollingTexture = false;
+#if MKW_PSP_FARM_ACTORS
+        const FarmActors::View actorView{
+            frustum.eye, frustum.forward, frustum.right, frustum.up,
+            frustum.tanHalfFov * Aspect, frustum.tanHalfFov,
+        };
+        bool farmOpaquePending = course.id == 1;
+        farmActors.BeginFrame();
+#endif
 #if MKW_PSP_NATIVE_DRIVE
         unsigned modelPart = 0;
         unsigned drawingKart = 0;
@@ -1735,6 +1753,21 @@ static bool RunPreview()
 #endif
             const auto& batch = batches[i];
             const auto flags = batch.material >> 16;
+#if MKW_PSP_FARM_ACTORS
+            if ((flags & Blend) && farmOpaquePending) {
+                farmOpaquePending = false;
+                if (scrollingTexture) {
+                    sceGuTexOffset(0, 0);
+                    scrollingTexture = false;
+                }
+                const unsigned farmTriangles = farmActors.Draw(actorView, false);
+                if (farmTriangles) {
+                    material = UINT32_MAX;
+                    drawingKart = modelPart = 0;
+                    triangles += farmTriangles;
+                }
+            }
+#endif
 #if MKW_PSP_NATIVE_DRIVE
             unsigned kartOwner = (flags & Kart) ? 1 : 0;
 #endif
@@ -1929,6 +1962,12 @@ static bool RunPreview()
             triangles += batch.count / 3;
         }
         if (scrollingTexture) sceGuTexOffset(0, 0);
+#if MKW_PSP_FARM_ACTORS
+        if (course.id == 1) {
+            if (farmOpaquePending) triangles += farmActors.Draw(actorView, false);
+            triangles += farmActors.Draw(actorView, true);
+        }
+#endif
 #if MKW_PSP_NATIVE_DRIVE
 #if MKW_PSP_KINOKO
         const bool endMenu = results && resultStage == ResultStage::EndMenu;
