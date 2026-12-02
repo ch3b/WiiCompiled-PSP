@@ -1,4 +1,4 @@
-"""Compare native opacity samples against the supplied Wii exhaust evaluator."""
+"""Compare native particle curves against the supplied Wii exhaust evaluators."""
 
 import argparse
 import os
@@ -9,19 +9,23 @@ import tempfile
 
 
 def reference_routines(reference):
-    shard = reference / "generated/build_shards/base_common/shard_f818dc72cb0c0a8f7565b37f.cpp"
-    source = shard.read_text()
+    shard_dir = reference / "generated/build_shards/base_common"
+    shards = {
+        "shard_f818dc72cb0c0a8f7565b37f.cpp": ("80029E20", "80021478"),
+        "shard_7db093e5dc9c15b6720d9a3f.cpp": ("8002B100", "8002E9B0"),
+    }
     runtime_headers = {"abi_bridge.h", "memory.h", "ppc_runtime.h", "recomp_mod_loader.h"}
-    for address in ("80029E20", "80021478"):
-        marker = f'#line 1 "func_{address}.cpp"\n'
-        _, found, remainder = source.partition(marker)
-        if not found:
-            raise ValueError(f"missing reference routine {address}")
-        routine = remainder.partition('#line 1 "func_')[0]
-        yield marker + "\n".join(
-            line for line in routine.splitlines()
-            if line not in {f'#include "{header}"' for header in runtime_headers}
-        )
+    drop = {f'#include "{header}"' for header in runtime_headers}
+    drop.add("#undef MKW_STATIC_TRANSLATED_CALL")
+    for shard, addresses in shards.items():
+        source = (shard_dir / shard).read_text()
+        for address in addresses:
+            marker = f'#line 1 "func_{address}.cpp"\n'
+            _, found, remainder = source.partition(marker)
+            if not found:
+                raise ValueError(f"missing reference routine {address}")
+            routine = remainder.partition('#line 1 "func_')[0]
+            yield marker + "\n".join(line for line in routine.splitlines() if line not in drop)
 
 
 def main():
@@ -36,7 +40,7 @@ def main():
     common = extract(args.reference / "Assets/DATA/files/Race/Common.szs")
     emitters = cooker["read_effect_entries"](common["Effect/RKRace.breff"], b"REFF", 0)
 
-    with tempfile.TemporaryDirectory(prefix="psp-smoke-alpha-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="psp-smoke-curves-") as scratch:
         out = Path(scratch)
         (out / "oracle.h").write_text("\n".join(reference_routines(args.reference)))
         blobs = args.reference / "generated/data_sections_init_blobs"
@@ -45,10 +49,11 @@ def main():
         for name, _ in cooker["EXHAUST_EFFECTS"]:
             (out / (name + ".reff")).write_bytes(emitters[name])
             curves, _, _ = cooker["read_curve_tables"](emitters[name])
-            curve = next(curve for curve in curves if curve["target"] == "particle" and
-                         curve.get("parameter_byte_offset") == 3)
-            (out / (name + ".alpha")).write_bytes(
-                bytes.fromhex(curve["header_hex"] + "".join(curve["blocks_hex"])))
+            for curve in curves:
+                offset = curve.get("parameter_byte_offset")
+                if curve["target"] == "particle" and offset in (3, 16, 24):
+                    (out / f"{name}.{offset}.curve").write_bytes(
+                        bytes.fromhex(curve["header_hex"] + "".join(curve["blocks_hex"])))
 
         executable = out / "compare"
         subprocess.run([
