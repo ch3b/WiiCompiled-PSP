@@ -64,6 +64,7 @@ struct MenuExtras {
     std::span<const uint8_t> guestView{};
     std::span<const uint8_t> movieFrame{};
     std::span<const uint8_t> modeView{};
+    std::span<const uint8_t> driverView{};
     const LicenceNameView* licenceNames = nullptr;
     unsigned miiCount = 0, miiTab = 0;
     unsigned miiPortraits = 0;
@@ -132,6 +133,9 @@ constexpr unsigned ClassViewBytes(unsigned rows)
     return kModeViewHeader + kLicenceTextureBytes + kClassViewVariants * rows * kModeStateBytes;
 }
 bool ValidateClassView(std::span<const uint8_t> view, unsigned rows);
+inline constexpr unsigned kDriverViewHeader = 1024, kDriverViewArtBytes = 512 * 512 * 2;
+inline constexpr unsigned kDriverViewBytes = kDriverViewHeader + kLicenceTextureBytes + kDriverViewArtBytes;
+bool ValidateDriverView(std::span<const uint8_t> view);
 unsigned MoveModeFocus(std::span<const uint8_t> view, unsigned focus, int horizontal, int vertical);
 
 inline constexpr unsigned kMenuMovieWidth = 256, kMenuMovieHeight = 128, kMenuMovieHeader = 64;

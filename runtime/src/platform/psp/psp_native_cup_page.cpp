@@ -46,6 +46,15 @@ struct LicenceMedalLayout {
     std::array<float, 4> rows;
 };
 static_assert(sizeof(LicenceMedalLayout) + 8 == kLicenceMedalBytes);
+struct DriverLayout {
+    struct State {
+        LicencePaneLayout frame, portrait;
+    };
+    std::array<std::array<State, 2>, 3> buttons;
+    std::array<std::array<std::array<float, 2>, 24>, 3> centers;
+    std::array<float, 2> name;
+};
+static_assert(sizeof(DriverLayout) + 8 <= kDriverViewHeader);
 
 struct ModePane {
     float x, y, width, height, u0, v0, u1, v1;
@@ -225,8 +234,8 @@ void DrawClass(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
 void DrawDriver(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
                 const DriverView& driver, uint32_t now)
 {
-    const bool narrow = driver.columns == 4;
-    const unsigned count = narrow ? driver.ids.size() : std::size(kDriverRoster);
+    const bool narrow = driver.columns > 2;
+    const unsigned count = driver.columns * 6;
     for (unsigned tile = 0; tile < count; ++tile) {
         const unsigned id = driver.ids[tile];
         const float highlight = page.Highlight(tile, now);
@@ -235,7 +244,8 @@ void DrawDriver(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
         const float halfWidth = (narrow ? 36.0f : 57.5f) + 4 * highlight;
         const float left = center - halfWidth;
         const float height = 26 + 4 * highlight;
-        DrawSelectionBorder(batch, left, top, 2 * halfWidth, height);
+        const auto color = page.Unlocked() & (1u << tile) ? kWhite : kDisabled;
+        DrawSelectionBorder(batch, left, top, 2 * halfWidth, height, color);
         if (tile == page.Focus()) {
             batch.Sprite(left + 3, top + 3, 2 * halfWidth - 6, height - 6,
                          400, 48, 48, 24, 0x735d9c9c);
@@ -244,7 +254,7 @@ void DrawDriver(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
         const float size = 26 + 3 * highlight;
         if (id < kAllDrivers.size()) {
             batch.Sprite(center - size * 0.5f, top + (height - size) * 0.5f, size, size,
-                         144 + id % 12 * 30, 96 + id / 12 * 16, 24, 16);
+                         144 + id % 12 * 30, 96 + id / 12 * 16, 24, 16, color);
         } else {
             Text(batch, ui, "?", center, top + 4, 1.0f, kWhite, true);
         }
@@ -352,6 +362,50 @@ std::array<float, 2> AddAuthoredBack(Batch& batch, const LicenceLayout& layout)
     batch.Sprite(buttonX + buttonWidth + spacing, centerY - backH / 2,
                  backW, backH, 256, 224, backW, backH);
     return {buttonX, centerY - buttonHeight / 2};
+}
+
+bool DrawDetailsBack(Batch& batch, std::span<const uint8_t> ui, std::span<const uint8_t> licence)
+{
+    LicenceLayout layout;
+    std::memcpy(&layout, licence.data() + 8, sizeof(layout));
+    const auto [x, y] = AddAuthoredBack(batch, layout);
+    if (!batch.Draw(licence.data() + kLicenceViewHeader + kLicenceTextureBytes,
+                    kLicenceViewWidth, kLicenceViewHeight, true)) return false;
+    batch.Sprite(x, y, 16, 14, 112, 91, 32, 32);
+    return batch.Draw(ui.data() + kCupUiTextureOffset);
+}
+
+bool DrawAuthoredDriver(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
+                        const MenuExtras& extras)
+{
+    const auto* view = extras.driverView.data();
+    const auto* background = view + kDriverViewHeader;
+    const auto* art = background + kLicenceTextureBytes;
+    DriverLayout layout;
+    std::memcpy(&layout, view + 8, sizeof(layout));
+    batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
+    if (!batch.Draw(background, kLicenceViewWidth, kLicenceViewHeight, true)) return false;
+
+    const unsigned columns = extras.driver.columns;
+    if (columns < 2 || columns > 4) return false;
+    const unsigned style = columns - 2;
+    for (unsigned tile = 0; tile < columns * 6; ++tile) {
+        const auto [x, y] = layout.centers[style][tile];
+        const bool focused = tile == page.Focus();
+        const auto& [frame, portrait] = layout.buttons[style][focused];
+        const auto color = page.Unlocked() & (1u << tile) ? kWhite : kDisabled;
+        batch.Sprite(x + frame.x, y + frame.y, frame.width, frame.height,
+                     style * 160, 256 + 48 * focused, frame.width, frame.height, color);
+        const auto id = std::min<unsigned>(extras.driver.ids[tile], kAllDrivers.size());
+        batch.Sprite(x + portrait.x, y + portrait.y, portrait.width, portrait.height,
+                     64 * (id % 8), 64 * (id / 8), 64, 64, color);
+    }
+    const unsigned id = extras.driver.ids[page.Focus()];
+    if (id < kAllDrivers.size()) {
+        const auto [x, y] = layout.name;
+        batch.Sprite(x, y, 128, 20, 128 * (id % 4), 392 + 20 * (id / 4), 128, 20);
+    }
+    return batch.Draw(art, 512, 512, true) && DrawDetailsBack(batch, ui, extras.licenceView);
 }
 
 bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
@@ -682,13 +736,7 @@ bool DrawMode(Batch& batch, std::span<const uint8_t> ui, const MenuExtras& extra
     if (!drawLayer(extras.modeView.data() + kModeViewHeader) ||
         !DrawModeFilm(state, extras.movieFrame) ||
         !drawLayer(state + kModeStateHeader)) return false;
-    LicenceLayout layout;
-    std::memcpy(&layout, extras.licenceView.data() + 8, sizeof(layout));
-    const auto [x, y] = AddAuthoredBack(batch, layout);
-    if (!batch.Draw(extras.licenceView.data() + kLicenceViewHeader + kLicenceTextureBytes,
-                    kLicenceViewWidth, kLicenceViewHeight, true)) return false;
-    batch.Sprite(x, y, 16, 14, 112, 91, 32, 32);
-    return batch.Draw(ui.data() + kCupUiTextureOffset);
+    return DrawDetailsBack(batch, ui, extras.licenceView);
 }
 
 bool ValidateModeState(const uint8_t* state, unsigned count)
@@ -781,6 +829,29 @@ bool ValidateClassView(std::span<const uint8_t> view, unsigned rows)
     for (unsigned index = 0; index < rows * kClassViewVariants; ++index)
         if (!ValidateModeState(ModeState(view, index), rows)) return false;
     return true;
+}
+
+bool ValidateDriverView(std::span<const uint8_t> view)
+{
+    if (view.size() != kDriverViewBytes || (reinterpret_cast<uintptr_t>(view.data()) & 15) ||
+        std::memcmp(view.data(), "WCDRVV01", 8)) return false;
+    DriverLayout layout;
+    std::memcpy(&layout, view.data() + 8, sizeof(layout));
+    for (unsigned style = 0; style < layout.centers.size(); ++style) {
+        for (const auto& [frame, portrait] : layout.buttons[style]) {
+            if (!(std::abs(frame.x) <= 160 && std::abs(frame.y) <= 64 &&
+                  frame.width > 0 && frame.width <= 160 && frame.height > 0 && frame.height <= 48 &&
+                  std::abs(portrait.x) <= 160 && std::abs(portrait.y) <= 64 &&
+                  portrait.width > 0 && portrait.width <= 64 && portrait.height > 0 && portrait.height <= 64))
+                return false;
+        }
+        for (unsigned tile = 0; tile < (style + 2) * 6; ++tile) {
+            const auto [x, y] = layout.centers[style][tile];
+            if (!(x >= 0 && x <= 480 && y >= 0 && y <= 272)) return false;
+        }
+    }
+    return layout.name[0] >= 0 && layout.name[0] + 128 <= 480 &&
+           layout.name[1] >= 0 && layout.name[1] + 20 <= 272;
 }
 
 unsigned MoveModeFocus(std::span<const uint8_t> view, unsigned focus, int horizontal, int vertical)
@@ -936,6 +1007,7 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
         return batch.Draw(pixels);
     }
     if (screen == MenuScreen::Driver) {
+        if (!extras.driverView.empty()) return DrawAuthoredDriver(batch, ui, page, extras);
         DrawChrome(batch, ui, 0);
         DrawDriver(batch, ui, page, extras.driver, now);
         return batch.Draw(pixels);
