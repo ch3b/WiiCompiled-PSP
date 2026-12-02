@@ -1265,8 +1265,13 @@ static bool RunPreview()
 #if MKW_PSP_RACE_BENCH
     unsigned benchRaceStep = 0;
 #if MKW_PSP_KINOKO
+#if MKW_PSP_QA_DIRECT_COURSE
+    const bool allowBenchInput = !cup.singleRace;
+#else
+    constexpr bool allowBenchInput = true;
+#endif
     bool inputGap = false, snapshotOnly = false;
-    if (auto* marker = fopen("qa-input-gap", "rb")) {
+    if (auto* marker = allowBenchInput ? fopen("qa-input-gap", "rb") : nullptr) {
         inputGap = true;
         snapshotOnly = fgetc(marker) == '0';
         fclose(marker);
@@ -1274,8 +1279,9 @@ static bool RunPreview()
 #endif
     RaceBenchRoute benchRoute;
 #if MKW_PSP_KINOKO
-    const bool benchGrandPrixRoute = !cup.round && driving.GrandPrix() && benchRoute.Load();
-    const bool benchFullRace = cup.round || !driving.GrandPrix() || benchGrandPrixRoute;
+    const bool benchGrandPrixRoute = allowBenchInput && !cup.round &&
+        driving.GrandPrix() && benchRoute.Load();
+    const bool benchFullRace = !allowBenchInput || cup.round || !driving.GrandPrix() || benchGrandPrixRoute;
 #else
     constexpr bool benchGrandPrixRoute = false;
     constexpr bool benchFullRace = false;
@@ -1297,7 +1303,7 @@ static bool RunPreview()
             (driving.RaceTimeMs() * 60 + 500) / 1001 == captureRaceTicks[captureRaceNext];
     };
     int launchHoldAt = -1;
-    if (auto* marker = fopen("qa-gp-launch", "rb")) {
+    if (auto* marker = allowBenchInput ? fopen("qa-gp-launch", "rb") : nullptr) {
         int ticks;
         if (driving.GrandPrix() && fscanf(marker, "%d", &ticks) == 1 && ticks >= 0 &&
             ticks <= driving.CountdownRemaining())
@@ -1305,7 +1311,7 @@ static bool RunPreview()
         fclose(marker);
     }
     unsigned benchRoulettePress = 0, benchRouletteHold = 0, rouletteHoldLeft = 0;
-    if (auto* marker = fopen("qa-gp-roulette-input", "rb")) {
+    if (auto* marker = allowBenchInput ? fopen("qa-gp-roulette-input", "rb") : nullptr) {
         if (fscanf(marker, "%u %u", &benchRoulettePress, &benchRouletteHold) != 2 ||
             benchRoulettePress > 185 || benchRouletteHold > 600)
             benchRoulettePress = 0;
@@ -1313,7 +1319,7 @@ static bool RunPreview()
     }
     bool benchUseItems = false;
     unsigned nextBenchItemUse = 0;
-    if (auto* marker = fopen("qa-gp-item-use", "rb")) {
+    if (auto* marker = allowBenchInput ? fopen("qa-gp-item-use", "rb") : nullptr) {
         fclose(marker);
         benchUseItems = true;
     }
@@ -2089,7 +2095,7 @@ static bool RunPreview()
             windowStart = sceKernelGetSystemTimeLow();
         }
 #if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
-        if (benchFullRace && trialLogged && !benchFinishFlow) break;
+        if (allowBenchInput && benchFullRace && trialLogged && !benchFinishFlow) break;
 #endif
 #else
         if (++frames == 120) {
