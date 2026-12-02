@@ -172,6 +172,13 @@ def main():
         raise ValueError("unexpected Grand Prix pause or quit order")
     question, question_scale = question_layout(common, support)
     messages = dict(support["messages"](localized["message/Race.bmg"]))
+    end_names = ("ButtonNext", "ButtonReplay", "ButtonQuit")
+    regular = read_positions(common["button/ctrl/AfterMenuGrandPrix3.brctr"])
+    final = read_positions(common["button/ctrl/AfterMenuGrandPrix2.brctr"])
+    end_buttons = [regular[name] for name in end_names] + [final[name] for name in end_names[:2]]
+    if [mid for mid, _, _ in end_buttons] != [1009, 1012, 1004, 1010, 1012]:
+        raise ValueError("unexpected Grand Prix end menu variants")
+    end_positions = b"".join(struct.pack("<2f", *screen_point(x, y)) for _, x, y in end_buttons)
     font = extract(args.font)["kart_kanji_font.brfnt"]
     font_pixels = array("H", [0]) * (512 * 128)
     widths = support["add_font"](font, font_pixels)
@@ -208,7 +215,8 @@ def main():
               lambda u, v: panel[v * BUTTON_WIDTH + u])
 
     labels = [messages[buttons[0][0]], messages[buttons[1][0]], messages[1101],
-              messages[buttons[2][0]], messages[buttons[3][0]]]
+              messages[buttons[2][0]], messages[buttons[3][0]],
+              messages[1009], messages[1012], messages[1010]]
     x, y = 1, BUTTON_HEIGHT * 2 + 6
     for message in labels:
         art = text_image(message)
@@ -220,9 +228,9 @@ def main():
     positions = b"".join(struct.pack("<2f", *screen_point(x, y)) for _, x, y in buttons)
     cook_results = runpy.run_path(str(Path(__file__).with_name("pack-race-results.py")))["cook"]
     results = cook_results(common, localized, support, font, read_positions)
-    args.output.write_bytes(b"WCPAUSE3" + struct.pack("<2f", *dimensions) + positions +
+    args.output.write_bytes(b"WCPAUSE4" + struct.pack("<2f", *dimensions) + positions +
                             struct.pack("<6f", *question, *caption_scale, *question_scale) +
-                            caption_color + regions + atlas + results)
+                            caption_color + end_positions + regions + atlas + results)
 
 
 if __name__ == "__main__":
