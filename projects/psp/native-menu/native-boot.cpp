@@ -54,6 +54,16 @@ struct Licence {
     unsigned drift = 0;
 
     bool Unlocked(unsigned bit) const { return flags[bit / 32] & (1u << (bit % 32)); }
+
+    unsigned CupUnlocks(unsigned engine) const
+    {
+        unsigned mask = 0x33;
+        constexpr unsigned cups[] = {2, 3, 6, 7};
+        constexpr unsigned baseBits[] = {14, 18, 22, 26};
+        for (unsigned i = 0; i < std::size(cups); ++i)
+            if (Unlocked(baseBits[i] + engine)) mask |= 1u << cups[i];
+        return mask;
+    }
 };
 
 void Log(const char* event, unsigned value)
@@ -128,6 +138,9 @@ Licence ReadLicence(const uint8_t* data)
         const auto* at = data + 0x38 + 4 * i;
         licence.flags[i] = (uint32_t(Read16(at)) << 16) | Read16(at + 2);
     }
+    card.mirror = licence.Unlocked(52);
+    for (unsigned engine = 0; engine < card.completed.size(); ++engine)
+        card.cupUnlocks |= licence.CupUnlocks(engine);
     licence.engine = (Read16(data + 0x88) >> 14) & 3;
     licence.drift = (Read16(data + 0xf2) >> 14) == 0 ? 0 : 1;
     for (unsigned engine = 0; engine < card.completed.size(); ++engine)
@@ -367,12 +380,7 @@ private:
 #if MKW_PSP_NATIVE_DRIVE
         return 1; // This package has the Mushroom Cup opener, Luigi Circuit.
 #else
-        unsigned mask = 0x33;
-        constexpr unsigned cups[] = {2, 3, 6, 7};
-        constexpr unsigned baseBits[] = {14, 18, 22, 26};
-        for (unsigned i = 0; i < std::size(cups); ++i)
-            if (Profile().Unlocked(baseBits[i] + request_.engine)) mask |= 1u << cups[i];
-        return mask;
+        return Profile().CupUnlocks(request_.engine);
 #endif
     }
 
