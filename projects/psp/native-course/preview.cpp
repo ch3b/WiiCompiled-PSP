@@ -878,6 +878,12 @@ constexpr GrandPrixCourse MushroomCup[]{
 constexpr GrandPrixCourse DirectOnlyCourses[]{
     {7, "courses/truck_course/course.psp", "courses/truck_course/race.ui",
          "Race/Course/truck_course.szs", "courses/truck_course/rival.route"},
+    {16, "courses/old_peach_gc/course.psp", "courses/old_peach_gc/race.ui",
+          "Race/Course/old_peach_gc.szs", "courses/old_peach_gc/rival.route"},
+    {20, "courses/old_falls_ds/course.psp", "courses/old_falls_ds/race.ui",
+          "Race/Course/old_falls_ds.szs", "courses/old_falls_ds/rival.route"},
+    {27, "courses/old_sherbet_64/course.psp", "courses/old_sherbet_64/race.ui",
+          "Race/Course/old_sherbet_64.szs", "courses/old_sherbet_64/rival.route"},
     {28, "courses/old_koopa_64/course.psp", "courses/old_koopa_64/race.ui",
           "Race/Course/old_koopa_64.szs", "courses/old_koopa_64/rival.route"},
 };
