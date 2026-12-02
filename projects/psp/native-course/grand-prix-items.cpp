@@ -28,7 +28,9 @@ constexpr unsigned EarliestRouletteStop = 60;
 constexpr float RouletteStartSpeed = 1.1f;
 constexpr float RouletteDecay = 0.9675f;
 constexpr float RouletteSpeedFloor = 0.002f;
-constexpr unsigned BoxRespawnFrames = 180;
+// Normal Luigi Circuit boxes use PAL ObjItembox's 150-tick inactive setting.
+// Update compares the old age to that setting before enabling collisions.
+constexpr unsigned BoxRespawnFrames = 150 + 1;
 constexpr unsigned Mushroom = 0x04;
 constexpr unsigned TripleMushroom = 0x05;
 constexpr unsigned GoldenMushroom = 0x0a;
