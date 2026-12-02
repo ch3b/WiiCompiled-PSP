@@ -53,6 +53,7 @@
 #endif
 #include "race-hud-details.h"
 #include "race-lakitu.h"
+#include "race-wipe.h"
 #include "race-leaderboard.h"
 #include "race-pause.h"
 #endif
@@ -1009,6 +1010,7 @@ static bool RunPreview()
     KinokoDrive driving;
     RaceHud hud;
     RaceLakitu lakitu;
+    RaceWipe wipe;
     RacePause pause;
 #if MKW_PSP_ORDERED_GP
     const bool reserveOrderedArenasFirst = course.id == MushroomCup[0].id;
@@ -1198,6 +1200,7 @@ static bool RunPreview()
     }
 #if MKW_PSP_KINOKO
     const bool lakituLoaded = lakitu.Load();
+    wipe.Load();
     if (reserveOrderedArenasFirst && !lakituLoaded) {
         RaceLog("ordered-lakitu-assets-load-failed\n");
         return false;
@@ -1880,6 +1883,7 @@ static bool RunPreview()
                 driving.Step(input);
 #if MKW_PSP_KINOKO
                 lakitu.Step(driving.State(), driving.LakituState(), driving.RaceTimeMs());
+                wipe.Step(driving.LakituState().beforeRespawn, driving.RaceTimeMs());
 #endif
                 ++textureTick;
 #if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
@@ -2390,6 +2394,7 @@ static bool RunPreview()
             }
         }
         if (!results) {
+            wipe.Draw(Width, Height);
             if (pause.Active()) pause.Draw();
             else hud.DrawBanner(driving.Banner());
         }
