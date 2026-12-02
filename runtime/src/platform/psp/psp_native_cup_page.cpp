@@ -14,7 +14,7 @@ namespace PspNativeMenu {
 namespace {
 
 constexpr unsigned kLabelOffset = 112;
-constexpr uint32_t kWhite = 0xffffffff, kBlack = 0xff131313;
+constexpr uint32_t kWhite = 0xffffffff, kBlack = 0xff131313, kDisabled = 0x6bffffff;
 struct LicenceSlotLayout {
     float x, y, scaleX, scaleY, parentX, parentY, frameX, frameY;
 };
@@ -36,7 +36,7 @@ struct LicenceLayout {
     LicencePaneLayout back;
     std::array<float, 2> backArrowSize;
     LicencePaneLayout portrait;
-    std::array<float, 2> backButtonSize;
+    std::array<float, 2> reservedBackGlyph;
     float playerPaneWidth;
 };
 static_assert(sizeof(LicenceLayout) + 8 <= kLicenceViewHeader);
@@ -177,12 +177,13 @@ void DrawChrome(Batch& batch, std::span<const uint8_t> ui, unsigned titleIndex,
     if (!authoredText) Text(batch, ui, Label(ui, 1), 65, 237, 1.0f, kBlack);
 }
 
-void DrawSelectionBorder(Batch& batch, float left, float top, float width, float height)
+void DrawSelectionBorder(Batch& batch, float left, float top, float width, float height,
+                         uint32_t color = kWhite)
 {
-    batch.Sprite(left, top, width, 3, 400, 48, 48, 1);
-    batch.Sprite(left, top + height - 3, width, 3, 400, 71, 48, 1);
-    batch.Sprite(left, top + 3, 3, height - 6, 400, 49, 1, 22);
-    batch.Sprite(left + width - 3, top + 3, 3, height - 6, 447, 49, 1, 22);
+    batch.Sprite(left, top, width, 3, 400, 48, 48, 1, color);
+    batch.Sprite(left, top + height - 3, width, 3, 400, 71, 48, 1, color);
+    batch.Sprite(left, top + 3, 3, height - 6, 400, 49, 1, 22, color);
+    batch.Sprite(left + width - 3, top + 3, 3, height - 6, 447, 49, 1, 22, color);
 }
 
 void DrawFocusGlint(Batch& batch, float left, float top, float width, uint32_t now)
@@ -330,10 +331,10 @@ void DrawLicence(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
         }
         if (slot == page.Focus()) DrawFocusGlint(batch, left + 6, top + 2, width - 12, now);
     }
-    const float optionScale = 36 + 6 * page.Highlight(4, now);
+    constexpr float optionScale = 36;
     batch.Sprite(424 - optionScale / 2, 30 - optionScale / 2, optionScale, optionScale,
-                 452, 48, 44, 40);
-    Text(batch, ui, Label(ui, 3), 385, 30, 0.84f, kWhite, true);
+                 452, 48, 44, 40, kDisabled);
+    Text(batch, ui, Label(ui, 3), 385, 30, 0.84f, kDisabled, true);
 }
 
 std::array<float, 2> AddAuthoredBack(Batch& batch, const LicenceLayout& layout)
@@ -341,17 +342,13 @@ std::array<float, 2> AddAuthoredBack(Batch& batch, const LicenceLayout& layout)
     const auto& plate = layout.back;
     const auto [arrowW, arrowH] = layout.backArrowSize;
     const auto [backW, backH] = layout.fixedLabelSizes[2];
-    const bool sourceButton = layout.backButtonSize[0] > 0;
-    const float buttonWidth = sourceButton ? layout.backButtonSize[0] : 16;
-    const float buttonHeight = sourceButton ? layout.backButtonSize[1] : 14;
+    constexpr float buttonWidth = 16, buttonHeight = 14;
     constexpr float spacing = 2;
     const float centerY = plate.y + plate.height / 2;
     const float left = plate.x + (plate.width - arrowW - buttonWidth - backW - spacing * 2) / 2;
     const float buttonX = left + arrowW + spacing;
     batch.Sprite(plate.x, plate.y, plate.width, plate.height, 144, 224, plate.width, plate.height);
     batch.Sprite(left, centerY - arrowH / 2, arrowW, arrowH, 384, 224, arrowW, arrowH);
-    if (sourceButton)
-        batch.Sprite(buttonX, centerY - buttonHeight / 2, buttonWidth, buttonHeight, 208, 192, 16, 16);
     batch.Sprite(buttonX + buttonWidth + spacing, centerY - backH / 2,
                  backW, backH, 256, 224, backW, backH);
     return {buttonX, centerY - buttonHeight / 2};
@@ -448,12 +445,12 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
     }
     const float optionX = 240 + layout.options.x * anchorX;
     const float optionY = 136 - layout.options.y * imageY;
-    const float optionScale = layout.options.width + page.Highlight(4, now) * (1 - layout.options.width);
+    const float optionScale = layout.options.width;
     const auto optionSprite = [&](const LicencePaneLayout& pane, unsigned atlasX) {
         const float sx = imageX * optionScale, sy = imageY * optionScale;
         batch.Sprite(optionX + (pane.x - pane.width / 2) * sx,
                      optionY - (pane.y + pane.height / 2) * sy,
-                     pane.width * sx, pane.height * sy, atlasX, 0, 128, 128);
+                     pane.width * sx, pane.height * sy, atlasX, 0, 128, 128, kDisabled);
     };
     optionSprite(layout.optionIcon, 256);
     optionSprite(layout.optionCapsule, 384);
@@ -470,10 +467,11 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
         if (authoredRails) {
             const auto [width, height] = layout.optionShadowSize;
             const float top = optionY - layout.optionShadowY * scale * imageY - height * scale / 2;
-            batch.Sprite(right - width * scale, top, width * scale, height * scale, 384, 192, width, height);
+            batch.Sprite(right - width * scale, top, width * scale, height * scale, 384, 192, width, height, kDisabled);
         }
         const float top = optionY - layout.optionLabel.y * optionScale * imageY - optionH * scale / 2;
-        batch.Sprite(right - optionW * scale, top, optionW * scale, optionH * scale, 256, 192, optionW, optionH);
+        batch.Sprite(right - optionW * scale, top, optionW * scale, optionH * scale,
+                     256, 192, optionW, optionH, kDisabled);
         if (authoredRails) {
             const auto button = AddAuthoredBack(batch, layout);
             backButtonX = button[0];
@@ -514,7 +512,7 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
         if (!batch.Draw(names->pixels.data(), LicenceNameView::kWidth,
                         LicenceNameView::kBandHeight * names->names.size(), true)) return false;
     }
-    if (authoredRails && layout.backButtonSize[0] == 0)
+    if (authoredRails)
         batch.Sprite(backButtonX, backButtonY, 16, 14, 112, 91, 32, 32);
 
     for (unsigned slot = 0; slot < layout.slots.size(); ++slot) {
@@ -540,7 +538,7 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
         const float size = layout.optionLabel.height * optionScale * imageY / 16;
         const float right = optionX + layout.optionLabel.x * optionScale * imageX;
         Text(batch, ui, label, right - TextWidth(ui, label, size),
-             optionY - layout.optionLabel.y * optionScale * imageY - 8 * size, size, 0xffd29600);
+             optionY - layout.optionLabel.y * optionScale * imageY - 8 * size, size, 0x6bd29600);
     }
     return batch.Draw(ui.data() + kCupUiTextureOffset);
 }
@@ -570,10 +568,10 @@ void DrawMii(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
     for (unsigned tab = 0; tab < 2; ++tab) {
         const float left = 49 + 143 * tab;
         batch.Sprite(left, 48, 108, 26, 511, 95, 1, 1,
-                     tab == extras.miiTab ? 0xff655022 : 0xff303030);
-        DrawSelectionBorder(batch, left, 48, 108, 26);
-        if (page.Focus() == 10 + tab) DrawFocusGlint(batch, left, 48, 108, now);
-        Text(batch, ui, Label(ui, 2 + tab), left + 54, 54, 0.95f, kWhite, true);
+                     tab == extras.miiTab ? 0xff655022 : 0x6b303030);
+        const auto color = tab == extras.miiTab ? kWhite : kDisabled;
+        DrawSelectionBorder(batch, left, 48, 108, 26, color);
+        Text(batch, ui, Label(ui, 2 + tab), left + 54, 54, 0.95f, color, true);
     }
     for (unsigned index = 0; index < extras.miiCount; ++index) {
         const auto [left, top, size] = MiiTile(index, page.Highlight(index, now));
@@ -689,7 +687,7 @@ bool DrawMode(Batch& batch, std::span<const uint8_t> ui, const MenuExtras& extra
     const auto [x, y] = AddAuthoredBack(batch, layout);
     if (!batch.Draw(extras.licenceView.data() + kLicenceViewHeader + kLicenceTextureBytes,
                     kLicenceViewWidth, kLicenceViewHeight, true)) return false;
-    if (layout.backButtonSize[0] == 0) batch.Sprite(x, y, 16, 14, 112, 91, 32, 32);
+    batch.Sprite(x, y, 16, 14, 112, 91, 32, 32);
     return batch.Draw(ui.data() + kCupUiTextureOffset);
 }
 
@@ -864,9 +862,6 @@ bool ValidateLicenceView(std::span<const uint8_t> view)
             return false;
         for (const auto& row : layout.classRows)
             if (row.width <= 0 || row.width > 128 || row.height <= 0 || row.height > 16) return false;
-        const auto [buttonWidth, buttonHeight] = layout.backButtonSize;
-        if (buttonWidth < 0 || buttonWidth > 32 || buttonHeight < 0 || buttonHeight > 32 ||
-            ((buttonWidth == 0) != (buttonHeight == 0))) return false;
         if (layout.playerPaneWidth < 0 || layout.playerPaneWidth > 256) return false;
     }
     return values[0] >= 480 && values[1] >= 272 && values[2] >= 480 &&
@@ -922,12 +917,6 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
     if (screen == MenuScreen::Loading) {
         DrawChrome(batch, ui, 0);
         Text(batch, ui, "Loading race...", 240, 119, 1.42f, kWhite, true);
-        return batch.Draw(pixels);
-    }
-    if (screen == MenuScreen::Records) {
-        DrawChrome(batch, ui, 3);
-        Text(batch, ui, "Grand Prix records", 240, 27, 1.28f, kWhite, true);
-        DrawLicence(batch, ui, page, extras, now);
         return batch.Draw(pixels);
     }
     if (screen == MenuScreen::Mii) {

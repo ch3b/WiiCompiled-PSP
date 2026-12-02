@@ -53,16 +53,6 @@ def controller_glyph(font, code):
     return width, height, cw, ch, cropped
 
 
-def back_glyph(font, art, fw, fh):
-    width, height, cw, ch, pixels = controller_glyph(font, 0xf058)
-    for j in range(16):
-        for i in range(16):
-            u = int((i + .5) * width / 16)
-            v = int((j + .5) * height / 16)
-            art[(192 + j) * WIDTH + 208 + i] = pixels[v * width + u]
-    return fw * width / cw, fh * height / ch
-
-
 def licence_medals(title, layouts, art):
     columns = tuple(f"{index:02}".encode() for index in range(8))
     rows = (b"cc50", b"cc100", b"cc150", b"cc_mirror")
@@ -368,7 +358,7 @@ def pack(ui, out, profiles=b""):
     atlas_picture(art, portrait, 448, 128, 64, 64)
     geometry.extend(((left - frame_x) / frame_sx, (upper - frame_y) / frame_sy,
                      portrait_w / frame_sx, portrait_h / frame_sy))
-    geometry.extend(back_glyph(fonts["tt_kart_extension_font.brfnt"], art, fw * image_x, fh * image_y))
+    geometry.extend((0, 0))  # Reserved fields keep existing Licence views readable.
     geometry.append(pane(top, b"player")[1][4])
     medals = licence_medals(title, (top, bottom), art)
     header = b"WCLCV002" + struct.pack("<" + "f" * len(geometry), *geometry)
