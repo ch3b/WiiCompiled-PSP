@@ -7,6 +7,7 @@ from pathlib import Path
 
 
 WIDTH, HEIGHT = 512, 256
+ROW_FONT_WIDTH, ROW_FONT_HEIGHT = 17, 18
 PORTRAIT_SIZE = 24
 ROW_HALF_WIDTH, ROW_HALF_HEIGHT = 304, 20
 ROW_TEXTURE_WIDTH, ROW_TEXTURE_HEIGHT = 345, 23
@@ -130,54 +131,15 @@ def row_animation(common, support):
     return intro + struct.pack("<11f", *(sample(x, i) * SCREEN_SCALE for i in range(count)))
 
 
-def text_raster(font, support):
-    """Keep the result font's separate intensity and alpha channels."""
-    chunks = list(support["sections"](font, *struct.unpack_from(">HH", font, 12)))
-    tables = dict(chunks)
-    cw, ch, _, _, _, _, fmt, cols, rows, sheet_w, _, sheet = struct.unpack_from(
-        ">4BI6HI", tables[b"TGLP"])
-    ascii_map = next(p for tag, p in chunks if tag == b"CMAP" and
-                     struct.unpack_from(">HHH", p) == (32, 126, 0))
-    first_glyph, = struct.unpack_from(">H", ascii_map, 12)
-    widths = tables[b"CWDH"]
-    first, last = struct.unpack_from(">HH", widths)
-    if fmt != 2 or first_glyph < first or first_glyph + 94 > min(last, cols * rows - 1):
-        raise ValueError("unexpected stock Grand Prix font")
-
-    glyphs = {}
-    for char in range(32, 127):
-        g = first_glyph + char - 32
-        left, inner, advance = struct.unpack_from(">bBB", widths, 8 + 3 * (g - first))
-        start_x, start_y = (cw + 1) * (g % cols) + 1, (ch + 1) * (g // cols) + 1
-        pixels = bytearray(16 * 16)
-        for y in range(16):
-            for x in range(16):
-                u = round((x + .5) * cw / 16 - .5) - left
-                v = round((y + .5) * ch / 16 - .5)
-                if char != 32 and 0 <= u < inner:
-                    pixels[y * 16 + x] = font[support["texel"](
-                        font, sheet, sheet_w, start_x + u, start_y + v, 8, 4, 1)]
-        glyphs[chr(char)] = (max(1, round(advance * 16 / cw)), pixels)
+def text_raster(font, size):
+    """Bake source glyphs through the shared menu converter with transparent gutters."""
+    source = runpy.run_path(str(Path(__file__).resolve().parents[1] / "native-menu" / "wii-ui-source.py"))
+    height = math.ceil(size[1])
 
     def render(text, tint):
-        w = 4 + sum(glyphs[c][0] for c in text)
-        surface = bytearray(w * 16)
-        x = 1
-        for char in text:
-            advance, pixels = glyphs[char]
-            for v in range(16):
-                for u in range(min(16, w - x)):
-                    at = v * w + x + u
-                    p = pixels[v * 16 + u]
-                    if (p >> 4) > (surface[at] >> 4):
-                        surface[at] = p
-            x += advance
-        palette = []
-        for p in range(256):
-            channels = (p & 15, p & 15, p & 15, p >> 4)
-            palette.append(sum(round((tint[c] + (tint[c+4] - tint[c]) * channels[c] / 15) * 15 / 255)
-                               << (4*c) for c in range(4)))
-        return w, 16, lambda u, v: palette[surface[v * w + u]]
+        pixels = [0] * (WIDTH * height)
+        w, h = source["bake_label"](font, text, size, tint, pixels, 2, 0, WIDTH, height)
+        return w + 4, h, lambda x, y: pixels[y * WIDTH + x]
 
     return render
 
@@ -202,9 +164,11 @@ def cook(common, localized, support, font, read_positions):
         pane = panes[name]
         x, y = struct.unpack_from(">2f", pane, 28)
         w, h = struct.unpack_from(">2f", pane, 92)
-        align = (pane[1] % 3) * .5
+        align = (pane[76] % 3) * .5
+        pane_width, = struct.unpack_from(">f", pane, 60)
+        x += pane_width * (align - (pane[1] % 3) * .5)
         return (240 + x * SCREEN_SCALE, -y * SCREEN_SCALE,
-                w * SCREEN_SCALE / 16, h * SCREEN_SCALE / 16, align)
+                w * SCREEN_SCALE / ROW_FONT_WIDTH, h * SCREEN_SCALE / ROW_FONT_HEIGHT, align)
 
     icon = panes[b"chara_icon"]
     x, y = struct.unpack_from(">2f", panes[b"chara_icon_null"], 28)
@@ -217,13 +181,15 @@ def cook(common, localized, support, font, read_positions):
     materials = dict(chunks)[b"mat1"]
     _, player_colors = tracks(common["result/anim/position_12players_1p_color.brlan"], support)
 
-    def text_tint(name, local=False):
+    _, rival_colors = tracks(common["result/anim/position_12players_blue_color.brlan"], support)
+
+    def text_tint(name, colors=None):
         material, = struct.unpack_from(">H", panes[name], 72)
         at = struct.unpack_from(">I", materials, 4 + 4 * material)[0] - 8
         rgb = list(struct.unpack_from(">8h", materials, at + 20))
-        if local:
+        if colors:
             for i in range(8):
-                keys = player_colors.get((name, b"RLMC", 0, 4 + i))
+                keys = colors.get((name, b"RLMC", 0, 4 + i))
                 if keys:
                     rgb[i] = keys[0][1]
         return rgb
@@ -232,23 +198,27 @@ def cook(common, localized, support, font, read_positions):
     drivers = dict(support["messages"](localized["message/Common.bmg"]))
     source = runpy.run_path(str(Path(__file__).with_name("pack-race-hud.py")))
     names = source["DRIVER_PORTRAITS"]
-    regions = []
+    art = []
     atlas = bytearray(WIDTH * HEIGHT * 2)
-    x = y = 1
-    row_height = 0
+    shelves = []
 
     def stamp(w, h, texel):
-        nonlocal x, y, row_height
-        if x + w >= WIDTH:
-            x, y, row_height = 1, y + row_height + 1, 0
-        if y + h >= HEIGHT:
-            raise ValueError("Grand Prix results atlas overflow")
-        regions.append(struct.pack("<4H", x, y, w, h))
+        art.append((w, h, texel))
+
+    def place(index, w, h, texel):
+        shelf = next((row for row in shelves if row[0] + w < WIDTH and h <= row[2]), None)
+        if shelf is None:
+            y = shelves[-1][1] + shelves[-1][2] + 1 if shelves else 1
+            if y + h >= HEIGHT:
+                raise ValueError("Grand Prix results atlas overflow")
+            shelf = [1, y, h]
+            shelves.append(shelf)
+        x, y, _ = shelf
+        regions[index] = struct.pack("<4H", x, y, w, h)
         for v in range(h):
             for u in range(w):
                 struct.pack_into("<H", atlas, 2 * ((y + v) * WIDTH + x + u), texel(u, v))
-        x += w + 1
-        row_height = max(row_height, h)
+        shelf[0] += w + 1
 
     for name in names:
         result_name = "funky" if name == "fuky" else name
@@ -256,7 +226,7 @@ def cook(common, localized, support, font, read_positions):
         stamp(PORTRAIT_SIZE, PORTRAIT_SIZE,
               lambda u, v: read(u * w // PORTRAIT_SIZE, v * h // PORTRAIT_SIZE))
 
-    render = text_raster(font, support)
+    render = text_raster(font, (ROW_FONT_WIDTH, ROW_FONT_HEIGHT))
     titles = [drivers[9000 + i] for i in range(len(names))]
     for title in titles:
         stamp(*render(title, text_tint(b"player_name")))
@@ -271,13 +241,24 @@ def cook(common, localized, support, font, read_positions):
     for local in (False, True):
         stamp(ROW_TEXTURE_WIDTH, ROW_TEXTURE_HEIGHT, lambda u, v: raster(local, u, v))
     for title in titles:
-        stamp(*render(title, text_tint(b"player_name", local=True)))
+        stamp(*render(title, text_tint(b"player_name", player_colors)))
     if messages[1400] != ":.":
         raise ValueError("unexpected stock finish time punctuation")
     for char in "0123456789" + messages[1400]:
         stamp(*render(char, text_tint(b"time")))
+    for char in "0123456789" + messages[1400]:
+        stamp(*render(char, text_tint(b"time", player_colors)))
+    for char in "0123456789+":
+        stamp(*render(char, text_tint(b"get_point", rival_colors)))
+    for char in "0123456789":
+        stamp(*render(char, text_tint(b"total_score", rival_colors)))
+    for mid in (1325, 1326):
+        stamp(*render(messages[mid], text_tint(b"total_point", rival_colors)))
+    regions = [b""] * len(art)
+    for index in sorted(range(len(art)), key=lambda i: (art[i][1], art[i][0]), reverse=True):
+        place(index, *art[index])
     row_shape = (ROW_HALF_WIDTH * 2 * SCREEN_SCALE, ROW_HALF_HEIGHT * 2 * SCREEN_SCALE)
-    return (b"WCGPRSL3" + struct.pack("<12f12B", *rows, *delay) + struct.pack("<4f", *portrait) +
+    return (b"WCGPRSL5" + struct.pack("<12f12B", *rows, *delay) + struct.pack("<4f", *portrait) +
             struct.pack("<2f", *row_shape) +
             b"".join(struct.pack("<5f", *column) for column in columns) + row_animation(common, support) +
             b"".join(regions) + atlas)
