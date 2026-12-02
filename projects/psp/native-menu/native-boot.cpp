@@ -49,6 +49,7 @@ alignas(64) uint32_t commands[8192];
 
 struct Licence {
     LicenceCard card;
+    std::array<char16_t, 11> miiName{};
     std::array<uint32_t, 4> flags{};
     std::array<std::array<CupResult, 8>, 4> cups{};
     unsigned engine = 0;
@@ -131,8 +132,11 @@ Licence ReadLicence(const uint8_t* data)
     card.occupied = true;
     // RKSYS::LicenseMgr::ReadRFLCreateID.
     std::copy_n(data + 48, card.miiId.size(), card.miiId.begin());
+    // RKSYS::LicenseMgr::ReadMiiName copies ten UTF-16 units from slot +28.
+    for (unsigned i = 0; i < licence.miiName.size() - 1; ++i)
+        licence.miiName[i] = char16_t(Read16(data + 28 + i * 2));
     for (unsigned i = 0; i < card.name.size() - 1; ++i) {
-        const unsigned ch = Read16(data + 28 + i * 2);
+        const unsigned ch = licence.miiName[i];
         if (!ch) break;
         card.name[i] = ch >= 32 && ch <= 126 ? char(ch) : '?';
     }
@@ -325,6 +329,7 @@ private:
         request_.engine = Profile().engine;
         request_.drift = Profile().drift;
         request_.mixedVehicles = Profile().Unlocked(30) || Profile().Unlocked(31);
+        request_.localMiiName = Profile().miiName;
     }
 
     static constexpr unsigned kWeights[] = {
@@ -646,10 +651,14 @@ private:
                 driverFocus_ = 0;
             }
             return Profile().card.occupied || request_.guestMii >= 0 ? EnterClass() : EnterMii(1);
-        case MenuScreen::Mii:
+        case MenuScreen::Mii: {
             if (focus >= 10) return EnterMii(focus - 10);
             request_.guestMii = int(focus);
+            // All six supplied RFL default records at 0x8024C4D0 share this name.
+            constexpr char16_t guestName[] = u"no name";
+            std::copy_n(guestName, std::size(guestName), request_.localMiiName.begin());
             return EnterClass();
+        }
         case MenuScreen::Class:
             request_.engine = focus;
             return EnterDriver();
