@@ -158,8 +158,11 @@ host dispatch shards after changes to native trace hooks, using the desktop
 registration sources. The PSP-specific overrides belong to the PSP build.
 
 Driver and kart bonuses, camera parameters, track collision and item-table
-weights come from the supplied Wii data. Unpackaged vehicle selections still
-use the default pair. Grand Prix takes its item odds from the current
+weights come from the supplied Wii data. For a package built with
+`PSP_KART_ROSTER`, the native menus offer packaged pairs that also match the
+licence, weight and class. The race uses the selected pair for physics, the
+model slot and the minimap portrait. Legacy single-model packages use the
+default pair. Grand Prix takes its item odds from the current
 position at pickup. Award and roulette preview draws advance the race's
 primary RNG. The local Grand Prix seed rotates the low PSP system-counter
 word by 24 bits, following the original seed rule. The roulette selects
@@ -252,3 +255,37 @@ This is the solo Luigi Circuit Grand Prix implementation. The remaining cup
 races and standings, item use, broader driver and vehicle selection,
 Mirror geometry, race effects, the opening flyover, AI, sound and hardware
 timing remain open.
+
+#### Starter roster for 50cc
+
+The following optional roster adds a standard kart for every starter driver
+and keeps Luigi's Wild Wing. The cooker adds Luigi's Standard Kart M from
+the base archive argument. Set `race_dir` to the absolute path of the local
+`DATA/files/Race` directory and `roster_file` to the desired local manifest
+path. Pass `PSP_KART_ROSTER="$roster_file"` to `build-drive.sh`.
+
+```sh
+while read -r driver vehicle archive; do
+    printf '%s %s %s/Kart/%s.szs\n' "$driver" "$vehicle" "$race_dir" "$archive"
+done > "$roster_file" <<'ROSTER'
+0 1 mdf_kart-mr
+7 7 mb_kart-lg
+16 1 mdf_kart-pc
+10 1 mdf_kart-ys
+8 0 sdf_kart-ko
+3 2 ldf_kart-kp
+6 0 sdf_kart-bmr
+1 0 sdf_kart-bpc
+14 0 sdf_kart-nk
+11 2 ldf_kart-wr
+2 2 ldf_kart-wl
+9 2 ldf_kart-dk
+ROSTER
+```
+
+The full-road course package for these 13 pairs uses 8,445,655 bytes and 84
+texture entries. The 256 × 256 race HUD atlas stores the ten extra minimap
+portraits at 24 × 24 for their 14-pixel display size. The smaller seven-pair
+package fits its extra portraits at the original 32 × 32. The complete set of
+36 starter driver and unlocked kart combinations requires 186 course texture
+entries, above the current cooker limit of 128.
