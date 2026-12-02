@@ -61,6 +61,10 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
   fi
   physics="$source_dir/kinoko-drive.cpp"
   extra_sources+=("$source_dir/grand-prix-items.cpp")
+  if [[ ${PSP_FARM_ACTORS:-0} == 1 ]]; then
+    cxx+=(-DMKW_PSP_FARM_ACTORS=1)
+    extra_sources+=("$source_dir/farm-actors.cpp")
+  fi
   extra_libs="$KINOKO_PSP_LIB"
   art_options+=(--stock-pose)
   hud_options=()
@@ -116,6 +120,11 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
     "${PYTHON:-python3}" "$source_dir/pack-course.py" "$original" "$dest/decode-texture" \
       "$track_dest/course.psp" "${successor_options[@]}"
     manifest+=("Race/Course/$stem.szs" "courses/$track/"{course.psp,race.ui,rival.route})
+    if [[ $track == farm && ${PSP_FARM_ACTORS:-0} == 1 ]]; then
+      "${PYTHON:-python3}" "$source_dir/pack-farm-actors.py" "$original" "$dest/decode-texture" \
+        "$track_dest/actors.psp"
+      manifest+=("courses/$track/actors.psp")
+    fi
   }
   course_archive="$1"
   common_archive="$3"

@@ -1,0 +1,56 @@
+--- a/source/game/field/obj/ObjectCow.hh
++++ b/source/game/field/obj/ObjectCow.hh
+@@ -15,6 +15,8 @@
+     ~ObjectCow() override;
+
+     void init() override;
++
++    [[nodiscard]] u32 visualStartFrame() const { return m_startFrame; }
+
+     Kart::Reaction onCollision(Kart::KartObject *kartObj, Kart::Reaction reactionOnKart,
+             Kart::Reaction reactionOnObj, EGG::Vector3f &hitDepth) override;
+@@ -53,6 +55,10 @@
+ public:
+     ObjectCowLeader(const System::MapdataGeoObj &params);
+     ~ObjectCowLeader() override;
++
++    [[nodiscard]] u16 visualState() const { return m_currentStateId; }
++    [[nodiscard]] u16 visualFrame() const { return m_currentFrame; }
++    [[nodiscard]] u16 visualEatFrames() const { return m_eatFrames; }
+
+     void init() override;
+     void calc() override;
+@@ -99,6 +105,9 @@
+ public:
+     ObjectCowFollower(const System::MapdataGeoObj &params, const EGG::Vector3f &pos, f32 initRot);
+     ~ObjectCowFollower() override;
++
++    [[nodiscard]] u16 visualState() const { return m_currentStateId; }
++    [[nodiscard]] u16 visualFrame() const { return m_currentFrame; }
+
+     void init() override;
+     void calc() override;
+@@ -147,6 +156,11 @@
+     ObjectCowHerd(const System::MapdataGeoObj &params);
+     ~ObjectCowHerd() override;
+
++    [[nodiscard]] ObjectCowLeader *visualLeader() const { return m_leader; }
++    [[nodiscard]] std::span<ObjectCowFollower *const> visualFollowers() const {
++        return {m_followers.begin(), m_followers.size()};
++    }
++
+     void init() override;
+     void calc() override;
+     void createCollision() override;
+--- a/source/game/field/obj/ObjectChoropu.hh
++++ b/source/game/field/obj/ObjectChoropu.hh
+@@ -23,6 +23,9 @@
+ public:
+     ObjectChoropu(const System::MapdataGeoObj &params);
+     ~ObjectChoropu() override;
++
++    [[nodiscard]] u16 visualState() const { return m_currentStateId; }
++    [[nodiscard]] u16 visualFrame() const { return m_currentFrame; }
+
+     void init() override;
+     void calc() override;
