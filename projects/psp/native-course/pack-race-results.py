@@ -224,7 +224,7 @@ def cook(common, localized, support, font, read_positions):
         result_name = "funky" if name == "fuky" else name
         w, h, read = support["texture"](common[f"result/timg/tt_{result_name}_64x64.tpl"])
         stamp(PORTRAIT_SIZE, PORTRAIT_SIZE,
-              lambda u, v: read(u * w // PORTRAIT_SIZE, v * h // PORTRAIT_SIZE))
+              lambda u, v, read=read, w=w, h=h: read(u * w // PORTRAIT_SIZE, v * h // PORTRAIT_SIZE))
 
     render = text_raster(font, (ROW_FONT_WIDTH, ROW_FONT_HEIGHT))
     titles = [drivers[9000 + i] for i in range(len(names))]
@@ -239,7 +239,7 @@ def cook(common, localized, support, font, read_positions):
 
     raster = row_art(common, chunks, support)
     for local in (False, True):
-        stamp(ROW_TEXTURE_WIDTH, ROW_TEXTURE_HEIGHT, lambda u, v: raster(local, u, v))
+        stamp(ROW_TEXTURE_WIDTH, ROW_TEXTURE_HEIGHT, lambda u, v, local=local: raster(local, u, v))
     for title in titles:
         stamp(*render(title, text_tint(b"player_name", player_colors)))
     if messages[1400] != ":.":
