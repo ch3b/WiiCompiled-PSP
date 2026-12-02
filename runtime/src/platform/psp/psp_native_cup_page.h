@@ -47,6 +47,7 @@ struct MenuExtras {
     LicenceCard licence;
     std::array<LicenceCard, 4> licences{};
     std::span<const uint8_t> licenceView{};
+    std::span<const uint8_t> movieFrame{};
     unsigned miiCount = 0, miiTab = 0;
     unsigned miiPortraits = 0;
 };
@@ -86,6 +87,8 @@ inline constexpr unsigned kCupLabelCount = 79, kCupLabelStride = 64;
 inline constexpr unsigned kCupUiTextureOffset = 16 + 96 + kCupLabelCount * kCupLabelStride;
 inline constexpr unsigned kDriftStillOffset = kCupUiTextureOffset + kCupUiWidth * kCupUiHeight * 2;
 inline constexpr unsigned kDriftStillWidth = 128, kDriftStillHeight = 32;
+inline constexpr unsigned kMenuMovieWidth = 256, kMenuMovieHeight = 128, kMenuMovieHeader = 64;
+inline constexpr unsigned kMenuMovieFrameBytes = kMenuMovieWidth * kMenuMovieHeight * sizeof(uint16_t);
 inline constexpr unsigned kCupUiBytes = kDriftStillOffset + kDriftStillWidth * kDriftStillHeight * 2;
 
 // Verify once when loading. Keep the validated, aligned texture data alive
