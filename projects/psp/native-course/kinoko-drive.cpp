@@ -425,8 +425,12 @@ void KinokoDrive::ReadState()
         banner_ = {};
     }
     state_.checkpoint = race->player().checkpointId();
+    const auto actorForward = kart->mainRot().rotateVector(EGG::Vector3f::ez);
+    const auto& velocityForward = kart->move()->vel1Dir();
     lakitu_ = {race->player().drivingWrongWay(), status.onBit(Kart::eStatus::InAction),
-               status.onBit(Kart::eStatus::BeforeRespawn), status.onBit(Kart::eStatus::InRespawn)};
+               status.onBit(Kart::eStatus::BeforeRespawn), status.onBit(Kart::eStatus::InRespawn),
+               {actorForward.x, actorForward.y, actorForward.z},
+               {velocityForward.x, velocityForward.y, velocityForward.z}};
     const auto milliseconds = [](const System::Timer& timer) {
         return timer.valid ? 60000u * timer.min + 1000u * timer.sec + timer.mil : 0u;
     };
