@@ -1,0 +1,326 @@
+--- a/source/game/kart/KartAction.cc
++++ b/source/game/kart/KartAction.cc
+@@ -419,6 +419,16 @@
+     startLaunch(EXT_VEL_SCALAR, EXT_VEL_KART, EXT_VEL_BIKE, NUM_ROTATIONS, 2);
+ }
+ 
++/// @addr{0x80569024}
++void KartAction::startKartContactLaunch() {
++    constexpr f32 EXT_VEL_SCALAR = 25.0f;
++    constexpr f32 EXT_VEL_KART = 30.0f;
++    constexpr f32 EXT_VEL_BIKE = 30.0f;
++    constexpr f32 NUM_ROTATIONS = 2.0f;
++
++    startLaunch(EXT_VEL_SCALAR, EXT_VEL_KART, EXT_VEL_BIKE, NUM_ROTATIONS, 2);
++}
++
+ /// @addr{0x805690A0}
+ /// @brief Starts a large launch action
+ /// @details The kart launches high into the air with an initial velocity of `60.0f` and flips
+@@ -459,6 +469,21 @@
+ 
+     m_crushActionDuration = ACTION_DURATION;
+     activateCrush(CRUSH_DURATION);
++}
++
++/// @addr{0x80569818}
++void KartAction::startKartContactCrush() {
++    constexpr u32 ACTION_DURATION = 20;
++    constexpr u16 CRUSH_DURATION = 480;
++
++    m_crushActionDuration = ACTION_DURATION;
++    move()->activateCrush(m_crushActionDuration + CRUSH_DURATION);
++    status().setBit(eStatus::CrushAction);
++}
++
++/// @addr{0x80569AD0}
++void KartAction::endKartContactCrush(bool) {
++    status().resetBit(eStatus::CrushAction);
+ }
+ 
+ /// @addr{0x80569978}
+--- a/source/game/kart/KartAction.hh
++++ b/source/game/kart/KartAction.hh
+@@ -20,6 +20,7 @@
+     HighLaunchLoseItem = 8, ///< The kart launches high away from the collision, and loses its items
+     FireSpin = 9,           ///< The kart spins out due to a fireball collision
+     LongCrushLoseItem = 12, ///< The kart is crushed for 8 seconds and loses its items
++    KartContactCrush = 13, ///< Colliding with a protected kart starts a 20-frame crush action.
+     ShortCrushLoseItem = 14, ///< The kart is crushed for 4 seconds and loses its items
+     SpinShrink = 15,         ///< The kart spins out and shrinks in size temporarily
+     CrushRespawn = 16,       ///< The kart is crushed and respawns
+@@ -135,9 +136,12 @@
+     void startActionAwayFlipOnce();
+     void startActionAwayFlipTwice();
+     void startActionSideways();
++    void startKartContactLaunch();
+     void startLargeFlipAction();
+     void startFireSpin();
+     void startLongPressAction();
++    void startKartContactCrush();
++    void endKartContactCrush(bool newActionStarting);
+     void startShortPressAction();
+     void startSpinShrinkAction();
+ 
+@@ -211,7 +215,7 @@
+             {0.98f, 0.98f, 3}, ///< Unused in Kinoko
+             {1.0f, 1.0f, 5},   ///< Unused in Kinoko
+             {0.0f, 0.0f, 3},   ///< @ref Action::LongCrushLoseItem
+-            {0.0f, 0.0f, 3},   ///< Unused in Kinoko
++            {0.0f, 0.0f, 3},   ///< @ref Action::KartContactCrush
+             {0.0f, 0.0f, 3},   ///< @ref Action::ShortCrushLoseItem
+             {0.98f, 0.98f, 3}, ///< @ref Action::SpinShrink
+             {0.0f, 0.0f, 3},   ///< @ref Action::CrushRespawn
+@@ -239,14 +243,14 @@
+             &KartAction::startActionAwayFlipOnce,  ///< @ref Action::AwayFlipOnce
+             &KartAction::startActionAwayFlipTwice, ///< @ref Action::AwayFlipTwice
+             &KartAction::startActionSideways,      ///< @ref Action::Sideways
+-            nullptr,                               ///< @ref Action::LaunchSpinLoseItem
++            &KartAction::startKartContactLaunch, ///< @ref Action::LaunchSpinLoseItem
+             &KartAction::startLargeFlipAction,     ///< @ref Action::ExplosionLoseItem
+             &KartAction::startLargeFlipAction,     ///< @ref Action::HighLaunchLoseItem
+             &KartAction::startFireSpin,            ///< @ref Action::FireSpin
+             nullptr,                               ///< Unused in Kinoko
+             nullptr,                               ///< Unused in Kinoko
+             &KartAction::startLongPressAction,     ///< @ref Action::LongCrushLoseItem
+-            nullptr,                               ///< Unused in Kinoko
++            &KartAction::startKartContactCrush,   ///< @ref Action::KartContactCrush
+             &KartAction::startShortPressAction,    ///< @ref Action::ShortCrushLoseItem
+             &KartAction::startSpinShrinkAction,    ///< @ref Action::SpinShrink
+             nullptr,                               ///< @ref Action::CrushRespawn
+@@ -262,14 +266,14 @@
+             &KartAction::calcLaunchAction,        ///< @ref Action::AwayFlipOnce
+             &KartAction::calcActionAwayFlipTwice, ///< @ref Action::AwayFlipTwice
+             &KartAction::calcLaunchAction,        ///< @ref Action::Sideways
+-            nullptr,                              ///< @ref Action::LaunchSpinLoseItem
++            &KartAction::calcActionAwayFlipTwice, ///< @ref Action::LaunchSpinLoseItem
+             &KartAction::calcLargeFlipAction,     ///< @ref Action::ExplosionLoseItem
+             &KartAction::calcLargeFlipAction,     ///< @ref Action::HighLaunchLoseItem
+             &KartAction::calcSpin,                ///< @ref Action::FireSpin
+             nullptr,                              ///< Unused in Kinoko
+             nullptr,                              ///< Unused in Kinoko
+             &KartAction::calcPressAction,         ///< @ref Action::LongCrushLoseItem
+-            nullptr,                              ///< Unused in Kinoko
++            &KartAction::calcPressAction,         ///< @ref Action::KartContactCrush
+             &KartAction::calcPressAction,         ///< @ref Action::ShortCrushLoseItem
+             &KartAction::calcSpin,                ///< @ref Action::SpinShrink
+             nullptr,                              ///< @ref Action::CrushRespawn
+@@ -285,14 +289,14 @@
+             &KartAction::endLaunchAction, ///< @ref Action::AwayFlipOnce
+             &KartAction::endLaunchAction, ///< @ref Action::AwayFlipTwice
+             &KartAction::endLaunchAction, ///< @ref Action::Sideways
+-            nullptr,                      ///< @ref Action::LaunchSpinLoseItem
++            &KartAction::endLaunchAction, ///< @ref Action::LaunchSpinLoseItem
+             nullptr,                      ///< @ref Action::ExplosionLoseItem
+             nullptr,                      ///< @ref Action::HighLaunchLoseItem
+             &KartAction::endSpin,         ///< @ref Action::FireSpin
+             nullptr,                      ///< Unused in Kinoko
+             nullptr,                      ///< Unused in Kinoko
+             nullptr,                      ///< @ref Action::LongCrushLoseItem
+-            nullptr,                      ///< Unused in Kinoko
++            &KartAction::endKartContactCrush, ///< @ref Action::KartContactCrush
+             nullptr,                      ///< @ref Action::ShortCrushLoseItem
+             &KartAction::endSpin,         ///< @ref Action::SpinShrink
+             nullptr,                      ///< @ref Action::CrushRespawn
+--- a/source/game/kart/KartObjectManager.cc
++++ b/source/game/kart/KartObjectManager.cc
+@@ -1,7 +1,9 @@
+ #include "KartObjectManager.hh"
+ 
++#include "game/kart/KartAction.hh"
+ #include "game/kart/KartCollide.hh"
+ #include "game/kart/KartContactForce.hh"
++#include "game/kart/KartSpecialContactSource.hh"
+ #include "game/kart/KartParamFileManager.hh"
+ #include "game/system/RaceConfig.hh"
+ #include "game/system/ResourceManager.hh"
+@@ -33,13 +35,6 @@
+ 
+ void ApplyStandardGrandPrixContactForce(KartObject &owner, KartObject &other,
+         const KartBodyOverlap &overlap) {
+-    if (System::RaceConfig::Instance()->raceScenario().mode !=
+-                    System::RaceConfig::Scenario::GameMode::Grand_Prix ||
+-            !HasStandardGrandPrixContactStatus(owner.status()) ||
+-            !HasStandardGrandPrixContactStatus(other.status())) {
+-        return;
+-    }
+-
+     auto normal = overlap.separation.min + overlap.separation.max;
+     normal.normalise();
+     const auto otherSide = other.physics()->xAxis().perpInPlane(other.move()->dir(), true);
+@@ -122,8 +117,29 @@
+     if (m_kartContactEffectSink) {
+         m_kartContactEffectSink(self, other, KartContactEffectOrigin(overlap, offset));
+     }
+-    if (m_standardGrandPrixContactForceEnabled) {
+-        ApplyStandardGrandPrixContactForce(*first, candidate, overlap);
++    if (System::RaceConfig::Instance()->raceScenario().mode ==
++            System::RaceConfig::Scenario::GameMode::Grand_Prix) {
++        bool pairForce = HasStandardGrandPrixContactStatus(first->status()) &&
++                HasStandardGrandPrixContactStatus(candidate.status());
++        if (m_kartContactActionProbe) {
++            auto normal = overlap.separation.min + overlap.separation.max;
++            normal.normalise();
++            // This diagnostic only runs in the current non-team Grand Prix runner.
++            const auto response = SelectKartContactStatusResponse(first->status(), candidate.status(), false);
++            pairForce = KartContactAllowsPairedForce(response, self, other, normal,
++                    [this](unsigned receiver, const EGG::Vector3f &hitDepth) {
++                        object(receiver)->action()->setHitDepth(hitDepth);
++                    }, [this](const KartContactHitRequest &request) {
++                        const bool accepted = object(request.receiverSlot)->action()->start(
++                                static_cast<Action>(request.action));
++                        m_kartContactActionProbe(request.receiverSlot, request.attackerSlot,
++                                request.action, accepted);
++                        return accepted;
++                    }, [](const KartContactHitRequest &) {});
++        }
++        if (m_standardGrandPrixContactForceEnabled && pairForce) {
++            ApplyStandardGrandPrixContactForce(*first, candidate, overlap);
++        }
+     }
+     if (m_kartOverlapProbe) {
+         m_kartOverlapProbe(self, other, overlap);
+--- a/source/game/kart/KartObjectManager.hh
++++ b/source/game/kart/KartObjectManager.hh
+@@ -48,9 +48,14 @@
+         m_standardGrandPrixContactForceEnabled = enabled;
+     }
+ 
++    using KartContactActionProbe = void (*)(u8 receiver, u8 attacker, unsigned action, bool started);
++    void setKartContactActionProbe(KartContactActionProbe probe) {
++        m_kartContactActionProbe = probe;
++    }
++
+     [[nodiscard]] bool checksKartContact() const {
+         return m_count > 1 && (m_kartContactDisplacementEnabled || m_kartOverlapProbe ||
+-                m_kartContactEffectSink || m_standardGrandPrixContactForceEnabled);
++                m_kartContactEffectSink || m_kartContactActionProbe || m_standardGrandPrixContactForceEnabled);
+     }
+ 
+     void checkKartContact(u8 self, KartObject &candidate);
+@@ -95,6 +100,7 @@
+     KartObject **m_objects;
+     KartOverlapProbe m_kartOverlapProbe = nullptr;
+     KartContactEffectSink m_kartContactEffectSink = nullptr;
++    KartContactActionProbe m_kartContactActionProbe = nullptr;
+     bool m_kartContactDisplacementEnabled = false;
+     bool m_standardGrandPrixContactForceEnabled = false;
+     std::array<u16, std::tuple_size_v<decltype(System::RaceConfig::Scenario::players)>> m_kartPairsChecked{};
+--- /dev/null
++++ b/source/game/kart/KartSpecialContactSource.hh
+@@ -0,0 +1,105 @@
++#pragma once
++
++#include "game/kart/Status.hh"
++
++#include <egg/math/Vector.hh>
++
++namespace Kinoko::Kart {
++
++enum class KartContactStatusEffect { None, Bit91, Bit63, Bit79 };
++enum class KartContactEffectSource { None, Owner, Candidate };
++
++struct KartContactStatusResponse {
++    KartContactStatusEffect effect = KartContactStatusEffect::None;
++    KartContactEffectSource source = KartContactEffectSource::None;
++    bool operator==(const KartContactStatusResponse &) const = default;
++};
++
++// Source 8056FD34 through 80570410. Same-team contact takes the standard response.
++// This selects the source's special gates. Only the no-special-hit paths
++// set the flag that enables both ordinary force applications.
++[[nodiscard]] inline KartContactStatusResponse SelectKartContactStatusResponse(
++        const Status &owner, const Status &candidate, bool sameTeam) {
++    using Effect = KartContactStatusEffect;
++    using Side = KartContactEffectSource;
++    const auto bit63 = static_cast<eStatus>(63);
++    const auto bit79 = static_cast<eStatus>(79);
++    const auto bit91 = static_cast<eStatus>(91);
++
++    if (sameTeam) {
++        return {};
++    }
++    if (owner.onBit(bit91) != candidate.onBit(bit91)) {
++        if (owner.onBit(bit91) && candidate.offBit(bit63)) {
++            return {Effect::Bit91, Side::Owner};
++        }
++        if (candidate.onBit(bit91) && owner.offBit(bit63)) {
++            return {Effect::Bit91, Side::Candidate};
++        }
++        return {};
++    }
++    if (owner.onBit(bit63) != candidate.onBit(bit63)) {
++        if (owner.onBit(bit63) && candidate.offBit(bit91)) {
++            return {Effect::Bit63, Side::Owner};
++        }
++        if (candidate.onBit(bit63) && owner.offBit(bit91)) {
++            return {Effect::Bit63, Side::Candidate};
++        }
++        return {};
++    }
++    if (owner.onBit(bit79) && candidate.offAllBit(bit79, eStatus::Crushed)) {
++        return {Effect::Bit79, Side::Owner};
++    }
++    if (candidate.onBit(bit79) && owner.offAllBit(bit79, eStatus::Crushed)) {
++        return {Effect::Bit79, Side::Candidate};
++    }
++    return {};
++}
++struct KartContactHitRequest {
++    unsigned action;
++    unsigned receiverSlot;
++    unsigned attackerSlot;
++    bool setDepth;
++    bool actionFlag6;
++    EGG::Vector3f depth;
++};
++
++// Source 8056FE70, 8056FF38, 80570030, 80570208, 80570410 and 805705A0.
++// A false return from the action skips feedback. Both action outcomes skip paired force.
++template<class SetHitDepth, class StartHitAction, class OnAcceptedHit>
++[[nodiscard]] inline bool KartContactAllowsPairedForce(const KartContactStatusResponse &response,
++        unsigned ownerSlot, unsigned candidateSlot, const EGG::Vector3f &normal,
++        SetHitDepth setHitDepth, StartHitAction startHitAction, OnAcceptedHit onAcceptedHit) {
++    using Effect = KartContactStatusEffect;
++    unsigned action = 0;
++    bool setDepth = true;
++    switch (response.effect) {
++    case Effect::None:
++        return true;
++    case Effect::Bit91:
++        action = 6;
++        break;
++    case Effect::Bit63:
++        action = 3;
++        break;
++    case Effect::Bit79:
++        action = 13;
++        setDepth = false;
++        break;
++    }
++
++    const bool ownerAttacks = response.source == KartContactEffectSource::Owner;
++    const unsigned attacker = ownerAttacks ? ownerSlot : candidateSlot;
++    const unsigned receiver = ownerAttacks ? candidateSlot : ownerSlot;
++    const KartContactHitRequest request{
++        action, receiver, attacker, setDepth, setDepth, ownerAttacks ? normal : -normal,
++    };
++    if (request.setDepth) {
++        setHitDepth(receiver, request.depth);
++    }
++    if (startHitAction(request)) {
++        onAcceptedHit(request);
++    }
++    return false;
++}
++} // namespace Kinoko::Kart
+--- a/source/game/kart/Status.hh
++++ b/source/game/kart/Status.hh
+@@ -76,6 +76,7 @@
+     InRespawn = 77,
+     AfterRespawn = 78,
+     Crushed = 80,
++    CrushAction = 81, ///< Set while the source crush response is in its initial action.
+     JumpPadFixedSpeed = 84,
+     MovingWaterDecaySpeed = 85,
+     JumpPadDisableYsusForce = 86,
