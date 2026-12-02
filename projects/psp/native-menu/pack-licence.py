@@ -1,5 +1,6 @@
 """Convert the English WiiCompiled TitleBack and Licence resources for PSP GU."""
 import argparse
+import math
 from pathlib import Path
 import runpy
 import struct
@@ -195,6 +196,65 @@ def new_glyphs(font, art, label, material):
     return advances
 
 
+def bake_label(font, label, font_size, material, art, x, y):
+    """Evaluate the source BRFNT glyphs and pane material at PSP pixel size."""
+    resource = dict(chunks(font))
+    cw, ch, _, _, sheet_bytes, sheets, fmt, cols, rows, sheet_w, _, sheet = struct.unpack_from(
+        ">4BI6HI", resource[b"TGLP"])
+    if fmt != 2:
+        raise ValueError("expected an IA4 English bitmap font")
+    indices = {}
+    for kind, cmap in chunks(font):
+        if kind != b"CMAP":
+            continue
+        first, last, method = struct.unpack_from(">HHH", cmap)
+        if method == 0:
+            start = struct.unpack_from(">H", cmap, 12)[0]
+            indices.update((c, start + c - first) for c in range(first, last + 1))
+        elif method == 2:
+            n = struct.unpack_from(">H", cmap, 12)[0]
+            indices.update(struct.iter_unpack(">HH", cmap[14:14 + 4 * n]))
+    cwdh = resource[b"CWDH"]
+    first, last = struct.unpack_from(">HH", cwdh)
+    sx, sy = font_size[0] / cw, font_size[1] / ch
+    height = math.ceil(font_size[1])
+    if not 0 < height <= 32:
+        raise ValueError("Licence label exceeds its atlas row")
+    cursor = 0.0
+    width = 0
+    for letter in label:
+        glyph = indices[ord(letter)]
+        if not first <= glyph <= last:
+            raise ValueError(f"no BRFNT metrics for {letter!r}")
+        left, inner, advance = struct.unpack_from(">bBB", cwdh, 8 + 3 * (glyph - first))
+        sheet_index, cell = divmod(glyph, cols * rows)
+        if sheet_index >= sheets:
+            raise ValueError("missing BRFNT sheet")
+        start_x = (cw + 1) * (cell % cols) + 1
+        start_y = (ch + 1) * (cell // cols) + 1
+        if letter != " ":
+            start = max(0, math.ceil(cursor + left * sx - 0.5))
+            end = math.ceil(cursor + (left + inner) * sx - 0.5)
+            if x + end > WIDTH or y + height > HEIGHT:
+                raise ValueError("Licence label exceeds its atlas")
+            for iy in range(height):
+                py = min(ch - 1, int((iy + 0.5) / sy))
+                for ix in range(start, end):
+                    px = min(inner - 1, max(0, int((ix + 0.5 - cursor) / sx) - left))
+                    at = _cup["texel"](font, sheet + sheet_index * sheet_bytes, sheet_w,
+                                       start_x + px, start_y + py, 8, 4, 1)
+                    value = font[at]
+                    samples = (value & 15,) * 3 + (value >> 4,)
+                    mapped = [material[i] + (material[i + 4] - material[i]) * channel / 15
+                              for i, channel in enumerate(samples)]
+                    color = sum(round(min(255, max(0, c)) / 17) << (4 * i)
+                                for i, c in enumerate(mapped))
+                    art[(y + iy) * WIDTH + x + ix] = color
+            width = max(width, end)
+        cursor += advance * sx
+    return max(width, math.ceil(cursor)), height
+
+
 def pack(ui, out):
     title, english = (extract(ui / f"{name}.szs") for name in ("Title", "Title_E"))
     fonts = extract(ui / "Font.szs")
@@ -240,6 +300,20 @@ def pack(ui, out):
         raise ValueError("unexpected English Licence NEW text")
     material = text_material(top, pane(top, b"new")[0])
     geometry.extend(new_glyphs(fonts["tt_kart_font_rodan_ntlg_pro_b.brfnt"], art, new, material))
+    messages = dict(_cup["messages"](english["message/Common.bmg"]))
+    messages.update(_cup["messages"](english["message/Menu.bmg"]))
+    fallback = fonts["kart_kanji_font.brfnt"]
+    for path, label, x, y, scale in (
+        ("bg/blyt/obi_top_text.brlyt", messages[2104], 256, 160, 1.0),
+        ("button/blyt/open_icon_option.brlyt", messages[7000], 256, 192, 0.8 * 1.2),
+        ("button/blyt/common_w008_back.brlyt", messages[2001].removeprefix("←"), 256, 224, 1.0),
+    ):
+        layout = title[path]
+        record, _ = pane(layout, b"text")
+        fw, fh = struct.unpack_from(">2f", record, 92)
+        geometry.extend(bake_label(fallback, label, (fw * 480 / image_width * scale,
+                                                   fh * 272 / height * scale),
+                                   text_material(layout, record), art, x, y))
     header = (b"WCLCV001" + struct.pack("<" + "f" * len(geometry), *geometry)).ljust(HEADER, b"\0")
     with out.open("wb") as file:
         file.write(header)
