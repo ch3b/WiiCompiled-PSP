@@ -5,14 +5,25 @@
 #include <pspgum.h>
 #include <pspkernel.h>
 
+#include "course-format.h"
+
+#ifndef MKW_PSP_KART_BANK
+#define MKW_PSP_KART_BANK 0
+#endif
+#if MKW_PSP_KART_BANK
+#include "course-bank.h"
+#endif
+
 #include <algorithm>
 #include <cstdarg>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <malloc.h>
 #include <iterator>
+#include <memory>
 
 #ifndef MKW_PSP_NATIVE_DRIVE
 #define MKW_PSP_NATIVE_DRIVE 0
@@ -344,22 +355,9 @@ struct RaceHud {
 };
 #endif
 
-struct Header {
-    char version[8];
-    uint32_t bytes, textureCount, batchCount, triangles, reserved;
-    float start[3], heading;
-};
-
-struct Texture {
-    uint32_t offset;
-    uint16_t width, height, flags;
-    uint8_t repeatU, repeatV;
-};
-
-struct Batch {
-    uint32_t vertices, indices, count, material;
-    float center[3], radius;
-};
+using Header = CourseHeader;
+using Texture = CourseTexture;
+using Batch = CourseBatch;
 
 struct KartVariants {
     const uint8_t* pairs = nullptr;
@@ -367,7 +365,22 @@ struct KartVariants {
     unsigned count = 0;
 };
 
-static_assert(sizeof(Header) == 44 && sizeof(Texture) == 12 && sizeof(Batch) == 32);
+class CourseBuffer {
+public:
+    uint8_t* Reserve(size_t bytes)
+    {
+        if (bytes > capacity) {
+            data.reset();
+            data.reset(static_cast<uint8_t*>(memalign(64, bytes)));
+            capacity = data ? bytes : 0;
+        }
+        return data.get();
+    }
+
+private:
+    std::unique_ptr<uint8_t, decltype(&std::free)> data{nullptr, &std::free};
+    size_t capacity = 0;
+};
 
 struct Camera {
     ScePspFVector3 eye, target;
@@ -638,7 +651,8 @@ bool Valid(const uint8_t* payload, size_t size, KartVariants& variants)
         if (!count || !Fits(size, offset, 1 + 2 * count + header.batchCount)) return false;
         variants = {payload + offset + 1, payload + offset + 1 + 2 * count, count};
         for (unsigned i = 0; i < count; ++i) {
-            if (variants.pairs[2*i] >= 24 || variants.pairs[2*i + 1] >= 18) return false;
+            constexpr unsigned VehicleCount = MKW_PSP_KART_BANK ? 36 : 18;
+            if (variants.pairs[2*i] >= 24 || variants.pairs[2*i + 1] >= VehicleCount) return false;
         }
     }
     const auto* textures = reinterpret_cast<const Texture*>(payload + sizeof(Header));
@@ -802,6 +816,23 @@ static bool RunPreview()
     RaceLog("gp-course id=%u round=%u\n", course.id, cup.round + 1);
     LogDrive("loading", 0, 0, 0, 0, driving.State());
 #endif
+#if MKW_PSP_KINOKO
+    // Keep the aligned course buffer across menu visits, as the physics
+    // arena does. Reallocating it can fail once the PSP heap fragments.
+    static CourseBuffer courseStorage;
+#else
+    CourseBuffer courseStorage;
+#endif
+    KartVariants variants;
+#if MKW_PSP_KART_BANK
+    const auto loaded = PspCourseBank::Load(courseStorage, request.driver, request.vehicle, course.mesh);
+    auto* payload = loaded.payload;
+    const auto size = loaded.size;
+    if (!payload || !Valid(payload, size, variants)) {
+        RaceLog("banked-course-load-failed driver=%u vehicle=%u\n", request.driver, request.vehicle);
+        return false;
+    }
+#else
 #if MKW_PSP_NATIVE_DRIVE
     auto* file = fopen(course.mesh, "rb");
 #else
@@ -817,14 +848,18 @@ static bool RunPreview()
         fclose(file);
         return false;
     }
-    auto* payload = static_cast<uint8_t*>(memalign(64, size));
-    const auto bytes = payload ? fread(payload, 1, size, file) : 0;
-    fclose(file);
-    KartVariants variants;
-    if (bytes != size_t(size) || !Valid(payload, size, variants)) {
-        free(payload);
+    auto* payload = courseStorage.Reserve(size);
+    if (!payload) {
+        fclose(file);
+#if MKW_PSP_NATIVE_DRIVE
+        RaceLog("course-buffer-allocation-failed bytes=%ld\n", size);
+#endif
         return false;
     }
+    const auto bytes = fread(payload, 1, size, file);
+    fclose(file);
+    if (bytes != size_t(size) || !Valid(payload, size, variants)) return false;
+#endif
     sceKernelDcacheWritebackRange(payload, size);
     const auto& header = *reinterpret_cast<const Header*>(payload);
     const auto* textures = reinterpret_cast<const Texture*>(payload + sizeof(Header));
@@ -868,9 +903,13 @@ static bool RunPreview()
 #else
         LogDrive("collision-load-failed", 0, 0, 0, 0, driving.State());
 #endif
-        free(payload);
         return false;
     }
+#if MKW_PSP_KINOKO
+    const unsigned frontWheelCount[] = {
+        driving.FrontWheelCount(0), rivalSlot ? driving.FrontWheelCount(1) : 0,
+    };
+#endif
     const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr());
     const uint8_t* textureData[128]{};
 #if MKW_PSP_KINOKO
@@ -1097,10 +1136,11 @@ static bool RunPreview()
         fclose(marker);
     }
 #endif
-    bool benchWheelSteering = false;
+    int benchWheelSteering = 0;
     if (auto* marker = fopen("qa-gp-wheel-steer", "rb")) {
+        const int mode = fgetc(marker);
+        benchWheelSteering = mode == 'r' ? 1 : mode == 'a' ? 2 : -1;
         fclose(marker);
-        benchWheelSteering = true;
     }
     bool benchSteering = false;
     if (auto* marker = fopen("qa-gp-steer", "rb")) {
@@ -1323,10 +1363,14 @@ static bool RunPreview()
             } else if (!benchFullRace) {
                 if (driving.State().stage == 2) ++benchRaceStep;
                 if (benchRaceStep >= 60 && benchRaceStep < 400) input.Buttons = PSP_CTRL_CROSS;
-                if (benchWheelSteering) {
-                    if (benchRaceStep >= 70 && benchRaceStep < 85) input.Lx = 167;
+                if (benchWheelSteering == 2) {
+                    if (benchRaceStep >= 80 && benchRaceStep < 120) input.Lx = 0;
+                    if (benchRaceStep >= 145 && benchRaceStep < 185) input.Lx = 255;
+                } else if (benchWheelSteering) {
+                    if (benchRaceStep >= 70 && benchRaceStep < 85)
+                        input.Lx = 128 - 39 * benchWheelSteering;
                     if (benchRaceStep >= 85 && benchRaceStep < 120) {
-                        input.Lx = 70;
+                        input.Lx = 128 + 58 * benchWheelSteering;
                         input.Buttons |= PSP_CTRL_RTRIGGER;
                     }
                 }
@@ -1453,6 +1497,7 @@ static bool RunPreview()
         unsigned drawingKart = 0;
 #if MKW_PSP_KINOKO
         const unsigned driverFrame = driving.DriverFrame();
+        const unsigned rivalDriverFrame = rivalSlot ? driving.DriverFrame(1) : 1;
         Batch rivalBounds{};
         const auto& rivalPosition = driving.RivalState().position;
         rivalBounds.center[0] = rivalPosition.x;
@@ -1534,7 +1579,7 @@ static bool RunPreview()
                 kartOwner = 2;
             }
             const auto frame = (flags >> DriverFrameShift) & 7;
-            if (frame && frame != (kartOwner == 2 ? 1u : driverFrame)) continue;
+            if (frame && frame != (kartOwner == 2 ? rivalDriverFrame : driverFrame)) continue;
             if ((flags & ItemBox) && !boxCount) continue;
             if ((flags & ItemBox) && !(flags & ItemQuestion) &&
                 ((flags & ItemFar) ? !distantCount : distantCount == boxCount)) continue;
@@ -1558,7 +1603,7 @@ static bool RunPreview()
                     auto model = part ? driving.Wheel(part - 1, player) : driving.Model(player);
                     sceGumLoadMatrix(&model);
                     if (part) {
-                        if (part <= 2) {
+                        if (part <= frontWheelCount[player]) {
                             const auto angle = driving.FrontSteer(player);
                             if (angle != 0.f) sceGumRotateY(angle);
                         }
@@ -1760,8 +1805,10 @@ static bool RunPreview()
         if (raceCaptureDue()) {
             const auto tick = captureRaceTicks[captureRaceNext++];
             Capture(tick, true, displayed);
-            RaceLog("race-tick-capture tick=%u race_ms=%u checkpoint=%u triangles=%u driver_frame=%u drift_steps=%u\n",
-                    tick, driving.RaceTimeMs(), kart.checkpoint, triangles, driverFrame, kart.driftSteps);
+            RaceLog("race-tick-capture tick=%u race_ms=%u checkpoint=%u triangles=%u driver_frame=%u "
+                    "drift_steps=%u rival_driver_frame=%u\n",
+                    tick, driving.RaceTimeMs(), kart.checkpoint, triangles, driverFrame, kart.driftSteps,
+                    rivalDriverFrame);
         }
 #endif
         if (captureBanners && displayedBanner.id && displayedBanner.frame >= 12 &&
@@ -1851,7 +1898,6 @@ static bool RunPreview()
 #endif
 #endif
     sceGuTerm();
-    free(payload);
     return true;
 }
 

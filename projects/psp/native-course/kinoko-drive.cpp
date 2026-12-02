@@ -249,8 +249,8 @@ void KinokoDrive::Step(const SceCtrlData& input)
         RaceLog("item-use remaining=%u race_ms=%u boost=%u\n", mushrooms_, raceTimeMs_,
                 unsigned(karts->object(0)->status().onBit(Kart::eStatus::MushroomBoost)));
 #endif
-    UpdateWheels(*karts->object(0), 0);
-    if (hasRival_) UpdateWheels(*karts->object(1), 1);
+    UpdateKartMotion(*karts->object(0), 0);
+    if (hasRival_) UpdateKartMotion(*karts->object(1), 1);
     if (grandPrix_ && state_.stage == 2)
         courseItems_.Step(*karts->object(0), raceTimeMs_, place_);
 }
@@ -279,20 +279,22 @@ void KinokoDrive::LogLaunchFrame(int preStepCountdown, bool throttle) const
 
 bool KinokoDrive::LoadWheelMotion()
 {
-    constexpr unsigned RecordSize = 336; // KartPartsDispParam::GetEntry (80592558).
-    size_t size = 0;
-    const auto* file = System::ResourceManager::Instance()->getFile(
-        "kartPartsDispParam.bin", &size, System::ArchiveId::Core);
-    if (!file || size < 4) return false;
-    EGG::RamStream stream(file, size);
-    stream.setEndian(std::endian::big);
-    const auto count = stream.read_u32();
-    if ((size - 4) % RecordSize != 0 || (size - 4) / RecordSize != count) return false;
     const auto& scenario = System::RaceConfig::Instance()->raceScenario();
     for (unsigned i = 0; i < (hasRival_ ? 2u : 1u); ++i) {
         const unsigned vehicle = unsigned(scenario.players[i].vehicle);
-        if (vehicle >= count) return false;
-        stream.jump(4 + vehicle * RecordSize + 4);
+        const bool bike = vehicle >= 18;
+        const unsigned recordBytes = bike ? 176 : 336; // PAL GetBike/KartPartsDispEntry.
+        size_t size = 0;
+        const auto* file = System::ResourceManager::Instance()->getFile(
+            bike ? "bikePartsDispParam.bin" : "kartPartsDispParam.bin", &size, System::ArchiveId::Core);
+        if (!file || size < 4) return false;
+        EGG::RamStream stream(file, size);
+        stream.setEndian(std::endian::big);
+        const auto count = stream.read_u32();
+        const auto index = vehicle - (bike ? 18 : 0);
+        if ((size - 4) % recordBytes != 0 || (size - 4) / recordBytes != count || index >= count)
+            return false;
+        stream.jump(4 + index * recordBytes + 4);
         auto& wheels = wheels_[i];
         wheels.maxSpeed = stream.read_f32();
         wheels.minSpeed = stream.read_f32();
@@ -302,7 +304,7 @@ bool KinokoDrive::LoadWheelMotion()
     return true;
 }
 
-void KinokoDrive::UpdateWheels(const Kart::KartObject& kart, unsigned player)
+void KinokoDrive::UpdateKartMotion(const Kart::KartObject& kart, unsigned player)
 {
     using Kart::eStatus;
     const auto& status = kart.status();
@@ -337,21 +339,38 @@ void KinokoDrive::UpdateWheels(const Kart::KartObject& kart, unsigned player)
         else if (wheels.spin[i] < -Tau) wheels.spin[i] += Tau;
     }
 
-    // PAL DriverController (807CB198, 807CD32C), ordinary local kart path.
+    // PAL DriverController (807CB198) reads the hop side in both drift modes.
+    const auto* move = kart.move();
+    const int side = move->hopStickX();
+    auto& driver = drivers_[player];
+    if (status.onBit(eStatus::DriftManual, eStatus::DriftAuto) && side) {
+        if (side != driver.driftSide) driver.driftTicks = 0;
+        driver.driftSide = side;
+        driver.driftTicks = std::min(driver.driftTicks + 1, 29);
+    } else {
+        driver.driftTicks = std::max(driver.driftTicks - 2, 0);
+    }
+
+    // PAL DriverController (807CD32C), ordinary local kart path.
     // The extra analog term is disabled in this race mode. Drift flags
     // supply the local yaw offset independently of kart physics steering.
     if (status.onBit(eStatus::Burnout, eStatus::BeforeRespawn, eStatus::InRespawn, eStatus::InCannon))
         return;
-    const auto* move = kart.move();
     const bool drifting = status.onBit(eStatus::DriftManual, eStatus::DriftAuto) ||
         move->getAppliedHopStickX() != 0;
     const bool standstillSteer = status.onBit(eStatus::ChargingSSMT) &&
         status.onBit(eStatus::StickLeft, eStatus::StickRight);
-    const int side = move->hopStickX();
     const bool left = side == 1 || (side != -1 && status.onBit(eStatus::StickLeft));
     const float target = drifting || standstillSteer ? (left ? 5.0f : -5.0f) : 0.0f;
     const float step = drifting ? 3.0f : 2.0f;
     wheels.steerDegrees += std::clamp(target - wheels.steerDegrees, -step, step);
+}
+
+unsigned KinokoDrive::FrontWheelCount(unsigned player) const
+{
+    const auto* kart = Kart::KartObjectManager::Instance()->object(player);
+    using Body = Kart::KartParam::Stats::Body;
+    return kart->param()->stats().body == Body::Four_Wheel_Kart ? 2 : 1;
 }
 
 float KinokoDrive::FrontSteer(unsigned player) const
@@ -378,12 +397,6 @@ void KinokoDrive::ReadState()
     state_.hopHeight = std::max(state_.hopHeight, kart->move()->hopPosY() * WiiToPsp);
     const bool drifting = kart->move()->driftState() != Kart::KartMove::DriftState::NotDrifting;
     state_.driftSteps += drifting;
-    if (drifting || status.onBit(Kart::eStatus::DriftManual)) {
-        if (const int side = kart->move()->hopStickX()) driftSide_ = side;
-        driftPoseTicks_ = std::min(driftPoseTicks_ + 1, 29);
-    } else {
-        driftPoseTicks_ = std::max(driftPoseTicks_ - 2, 0);
-    }
     const auto* race = System::RaceManager::Instance();
     using Stage = System::RaceManager::Stage;
     const auto stage = race->stage();
@@ -450,11 +463,12 @@ void KinokoDrive::ReadState()
     lap_ = std::clamp(int(race->player().raceCompletion()), 1, 3);
 }
 
-unsigned KinokoDrive::DriverFrame() const
+unsigned KinokoDrive::DriverFrame(unsigned player) const
 {
-    if (!driftSide_ || !driftPoseTicks_) return 1;
-    const unsigned phase = driftPoseTicks_ <= 10 ? 0 : driftPoseTicks_ <= 22 ? 1 : 2;
-    return (driftSide_ > 0 ? 2 : 5) + phase;
+    const auto& driver = drivers_[player];
+    if (!driver.driftTicks) return 1;
+    const unsigned phase = driver.driftTicks <= 10 ? 0 : driver.driftTicks <= 22 ? 1 : 2;
+    return (driver.driftSide > 0 ? 2 : 5) + phase;
 }
 
 KinokoView KinokoDrive::View(bool rear) const

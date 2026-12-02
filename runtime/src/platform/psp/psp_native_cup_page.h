@@ -31,6 +31,8 @@ struct KartView {
 struct LicenceCard {
     std::array<char, 11> name{};
     std::array<uint8_t, 4> completed{};
+    uint8_t cupUnlocks = 0x33;
+    bool mirror = false;
     bool occupied = false;
 };
 struct CupResult {
@@ -42,9 +44,16 @@ struct MenuExtras {
     KartView kart;
     DriverView driver;
     LicenceCard licence;
+    std::array<LicenceCard, 4> licences{};
+    std::span<const uint8_t> licenceView{};
     unsigned miiCount = 0, miiTab = 0;
     unsigned miiPortraits = 0;
 };
+inline constexpr unsigned kLicenceViewHeader = 512;
+inline constexpr unsigned kLicenceViewWidth = 512, kLicenceViewHeight = 256;
+inline constexpr unsigned kLicenceTextureBytes = kLicenceViewWidth * kLicenceViewHeight * 2;
+inline constexpr unsigned kLicenceViewBytes = kLicenceViewHeader + 2 * kLicenceTextureBytes;
+bool ValidateLicenceView(std::span<const uint8_t> view);
 inline constexpr unsigned kClassSwitchAvailable = 1u << 8;
 
 enum class CupAction { None, Confirm, Back };
