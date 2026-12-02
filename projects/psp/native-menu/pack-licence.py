@@ -26,6 +26,44 @@ def atlas_picture(art, layer, x, y, width, height):
         art[at:at + width] = pixels[row * width:(row + 1) * width]
 
 
+def licence_medals(title, layouts, art):
+    columns = tuple(f"{index:02}".encode() for index in range(8))
+    rows = (b"cc50", b"cc100", b"cc150", b"cc_mirror")
+    top, bottom = layouts
+
+    def grid(layout):
+        transforms = pane_transforms(layout)
+        frame_x, frame_y, frame_sx, frame_sy = transforms[b"waku"]
+        result = []
+        for row in rows:
+            positions = []
+            for column in columns:
+                stamp = row + b"_" + column
+                layer = picture(layout, title, "button/timg/", stamp, transforms[stamp])
+                x, y, w, h = layer[0]
+                positions.append(((x - frame_x) / frame_sx, (y - frame_y) / frame_sy,
+                                  w / frame_sx, h / frame_sy))
+            result.append(positions)
+        return result
+
+    bounds = grid(top)
+    w, h = bounds[0][0][2:]
+    xs = [cell[0] for cell in bounds[0]]
+    ys = [row[0][1] for row in bounds]
+    for layout in (bounds, grid(bottom)):
+        for row, y in zip(layout, ys, strict=True):
+            for cell, x in zip(row, xs, strict=True):
+                if any(not math.isclose(a, b, abs_tol=0.001) for a, b in zip(cell, (x, y, w, h))):
+                    raise ValueError("unexpected Licence medal pane grid")
+    transform = pane_transforms(top)
+    stamp = picture(top, title, "button/timg/", b"cc50_00", transform[b"cc50_00"])
+    for index, name in enumerate((b"gold_color", b"silver_color", b"bronze_color")):
+        palette = picture(top, title, "button/timg/", name, transform[name])[2]
+        layer = (*stamp[:2], palette, *stamp[3:])
+        atlas_picture(art, layer, 144 + 16 * index, 192, 10, 10)
+    return struct.pack("<8s14f", b"WCLMED01", w, h, *xs, *ys)
+
+
 def chrome(title, canvas_width, image_width):
     layers = []
     padding = (image_width - canvas_width) / 2
@@ -71,14 +109,14 @@ def backdrop(english, title):
     return canvas[4], canvas_height, image_width, pixels
 
 
-def authored_scale(data):
+def authored_scale(data, target=b"null_all"):
     clip = dict(chunks(data))[b"pai1"]
     _, _, count, offsets = struct.unpack_from(">H2xHHI", clip)
     for i in range(count):
-        target = struct.unpack_from(">I", clip, offsets - 8 + 4 * i)[0] - 8
-        if bytes(clip[target:target + 20]).split(b"\0", 1)[0] != b"null_all":
+        entry = struct.unpack_from(">I", clip, offsets - 8 + 4 * i)[0] - 8
+        if bytes(clip[entry:entry + 20]).split(b"\0", 1)[0] != target:
             continue
-        info = target + struct.unpack_from(">I", clip, target + 24)[0]
+        info = entry + struct.unpack_from(">I", clip, entry + 24)[0]
         if bytes(clip[info:info + 4]) == b"RLPA":
             track = info + struct.unpack_from(">I", clip, info + 8)[0]
             _, kind, mode, keys, key = struct.unpack_from(">BBBxH2xI", clip, track)
@@ -293,6 +331,7 @@ def pack(ui, out, profiles=b""):
     atlas_picture(art, portrait, 448, 128, 64, 64)
     geometry.extend(((left - frame_x) / frame_sx, (upper - frame_y) / frame_sy,
                      portrait_w / frame_sx, portrait_h / frame_sy))
+    medals = licence_medals(title, (top, bottom), art)
     header = b"WCLCV002" + struct.pack("<" + "f" * len(geometry), *geometry)
     if len(header) > HEADER:
         raise ValueError("Licence geometry exceeds its view header")
@@ -302,6 +341,7 @@ def pack(ui, out, profiles=b""):
         for pixels in (background, art):
             file.write(struct.pack("<" + "H" * len(pixels), *pixels))
         file.write(profiles)
+        file.write(medals)
 
 
 if __name__ == "__main__":
