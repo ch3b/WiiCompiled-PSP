@@ -40,9 +40,21 @@ REGIONS = (
 
 # Effects::Player initialization binds the three variants to the exhaust
 # sockets. The test emitter in RKRace.breff is outside those bindings.
-EXHAUST_EMITTERS = ("rk_gasSmoke", "rk_gasSmokeOneT", "rk_gasSmokeOneTS")
-EXHAUST_TEXTURE = "rk_smoke1"
-EXHAUST_TEXTURE_SIZE = 32
+EXHAUST_EFFECTS = (
+    ("rk_gasSmoke", "rk_smoke1"),
+    ("rk_gasSmokeOneT", "rk_smoke1"),
+    ("rk_gasSmokeOneTS", "rk_smoke1"),
+)
+
+# LoadEffects fills the kart and alternate startup slots read by
+# UpdateStartUpEffects (0x8069B394) with these same source aliases.
+STARTUP_EFFECTS = (
+    ("rk_start0", "rk_smokeQrt"),
+    ("rk_start1", "rk_smokeDir"),
+    ("rk_start2", "rk_wave"),
+    ("rk_startS", "rk_smokeDir"),
+)
+FX_PACK_TEXTURE_SIZE = 32
 
 
 def read_effect_entries(data, magic, resource_header_size):
@@ -224,7 +236,7 @@ def make_source_report(emitters):
         "rk_driftSpark1R_Spark01S", "rk_driftSpark2R_Spark01S",
     }
     names.update(emitter for emitter, *_ in REGIONS)
-    names.update(EXHAUST_EMITTERS)
+    names.update(emitter for emitter, _ in EXHAUST_EFFECTS + STARTUP_EFFECTS)
     report = {
         "pickup": {
             "pal_event": "Objects::Itembox::OnCollision 0x80828CB8",
@@ -288,24 +300,24 @@ def swizzle(pixels, row_bytes, height):
     return result
 
 
-def write_exhaust_pack(output, emitters, textures, decoder, scratch):
-    size = EXHAUST_TEXTURE_SIZE
-    texture_name = EXHAUST_TEXTURE.encode("ascii") + b"\0"
+def write_effect_pack(output, bindings, emitters, textures, decoder, scratch):
+    size = FX_PACK_TEXTURE_SIZE
     files = {}
-    for emitter in EXHAUST_EMITTERS:
+    for emitter, texture in bindings:
         resource = bytes(emitters[emitter])
-        if texture_name not in resource:
-            raise ValueError(f"effect emitter {emitter!r} does not reference {EXHAUST_TEXTURE!r}")
+        if texture.encode("ascii") + b"\0" not in resource:
+            raise ValueError(f"effect emitter {emitter!r} does not reference {texture!r}")
         files[f"{emitter}.reff"] = resource
-    rgba = decode_texture(textures[EXHAUST_TEXTURE], decoder, scratch, size, size)
-    # Keep the original eight-bit intensity and alpha in GU_PSM_8888.
-    files[f"{EXHAUST_TEXTURE}.rgba8"] = swizzle(rgba, size * 4, size)
+    for texture in sorted({texture for _, texture in bindings}):
+        rgba = decode_texture(textures[texture], decoder, scratch, size, size)
+        # Keep the original eight-bit intensity and alpha in GU_PSM_8888.
+        files[f"{texture}.rgba8"] = swizzle(rgba, size * 4, size)
     physics_cooker = Path(__file__).with_name("pack-physics-archives.py")
     pack_u8 = runpy.run_path(str(physics_cooker))["pack_u8"]
     output.write_bytes(pack_u8(files))
 
 
-def cook(common_path, decoder, source_report=None, exhaust_pack=None):
+def cook(common_path, decoder, source_report=None, exhaust_pack=None, startup_pack=None):
     menu_cooker = Path(__file__).resolve().parents[1] / "native-menu" / "pack-cup-page.py"
     extract = runpy.run_path(str(menu_cooker))["extract"]
     common = extract(common_path)
@@ -333,7 +345,9 @@ def cook(common_path, decoder, source_report=None, exhaust_pack=None):
                     struct.pack_into("<H", pixels, dest, r | (g << 4) | (b << 8) | (a << 12))
             regions.extend(REGION.pack(x, y, width, height))
         if exhaust_pack is not None:
-            write_exhaust_pack(exhaust_pack, emitters, textures, decoder, Path(scratch))
+            write_effect_pack(exhaust_pack, EXHAUST_EFFECTS, emitters, textures, decoder, Path(scratch))
+        if startup_pack is not None:
+            write_effect_pack(startup_pack, STARTUP_EFFECTS, emitters, textures, decoder, Path(scratch))
 
     pixel_offset = (HEADER.size + len(regions) + 63) & ~63
     header = HEADER.pack(b"WCRFX001", ATLAS_WIDTH, ATLAS_HEIGHT, len(REGIONS), pixel_offset)
@@ -353,10 +367,12 @@ def main():
                         help="optional REFF parameter and curve audit JSON")
     parser.add_argument("--exhaust-pack", type=Path,
                         help="optional U8 with authored exhaust emitters and swizzled RGBA8 smoke")
+    parser.add_argument("--startup-pack", type=Path,
+                        help="optional U8 with authored startup emitters and swizzled RGBA8 textures")
     args = parser.parse_args()
     try:
         args.output.write_bytes(cook(args.common, args.decoder.resolve(strict=True),
-                                     args.source_report, args.exhaust_pack))
+                                     args.source_report, args.exhaust_pack, args.startup_pack))
     except (KeyError, OSError, subprocess.CalledProcessError, ValueError, struct.error) as error:
         parser.exit(1, f"pack-race-fx: {error}\n")
 
