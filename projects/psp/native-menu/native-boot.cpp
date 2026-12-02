@@ -29,7 +29,13 @@ bool racePending = false;
 #if MKW_PSP_NATIVE_BOOT
 constexpr unsigned kWidth = 480, kHeight = 272, kStride = 512;
 constexpr unsigned kSurfaceBytes = kStride * kHeight * sizeof(uint32_t);
+// The standalone 2D front end uses only its two scanout buffers.
+#if MKW_PSP_NATIVE_DRIVE
+constexpr unsigned kAssetOffset = 2 * kSurfaceBytes;
+constexpr unsigned kLicenceViewOffset = (kAssetOffset + kCupUiBytes + 63) & ~63u;
+#else
 constexpr unsigned kAssetOffset = 3 * kSurfaceBytes + kStride * kHeight * sizeof(uint16_t);
+#endif
 constexpr auto kDirections = PSP_CTRL_LEFT | PSP_CTRL_RIGHT | PSP_CTRL_UP | PSP_CTRL_DOWN;
 constexpr const char* kClassNames[] = {"50cc", "100cc", "150cc", "Mirror"};
 constexpr size_t kKartStatsOffset = kDriftStillOffset + 8;
@@ -65,6 +71,24 @@ MenuScreen AssetPack(MenuScreen screen)
     }
 }
 
+bool ReadAsset(uint8_t* destination, const char* path, size_t length)
+{
+    const auto file = sceIoOpen(path, PSP_O_RDONLY, 0);
+    if (file < 0) return false;
+    alignas(64) uint8_t staging[4096];
+    size_t offset = 0;
+    while (offset < length) {
+        const auto size = std::min(sizeof(staging), length - offset);
+        const int bytes = sceIoRead(file, staging, size);
+        if (bytes <= 0) break;
+        std::memcpy(destination + offset, staging, bytes);
+        offset += bytes;
+    }
+    const bool exact = offset == length && sceIoRead(file, staging, 1) == 0;
+    sceIoClose(file);
+    return exact;
+}
+
 bool LoadUi(uint8_t* destination, MenuScreen screen)
 {
     const auto pack = AssetPack(screen);
@@ -73,20 +97,8 @@ bool LoadUi(uint8_t* destination, MenuScreen screen)
                        pack == MenuScreen::Licence ? "licence.ui" :
                        pack == MenuScreen::Mii ? "mii.ui" :
                        pack == MenuScreen::Start ? "start.ui" : "cup.ui";
-    const auto file = sceIoOpen(path, PSP_O_RDONLY, 0);
-    if (file < 0) return false;
-    alignas(64) uint8_t staging[4096];
-    size_t offset = 0;
-    while (offset < kCupUiBytes) {
-        const auto size = std::min(sizeof(staging), size_t(kCupUiBytes) - offset);
-        const int bytes = sceIoRead(file, staging, size);
-        if (bytes <= 0) break;
-        std::memcpy(destination + offset, staging, bytes);
-        offset += bytes;
-    }
-    const bool exact = offset == kCupUiBytes && sceIoRead(file, staging, 1) == 0;
-    sceIoClose(file);
-    return exact && ValidateCupUi({destination, kCupUiBytes}, pack) &&
+    return ReadAsset(destination, path, kCupUiBytes) &&
+           ValidateCupUi({destination, kCupUiBytes}, pack) &&
            (pack != MenuScreen::Kart || !std::memcmp(destination + kDriftStillOffset, "WCSTAT01", 8));
 }
 
@@ -95,16 +107,10 @@ uint16_t Read16(const uint8_t* at)
     return (uint16_t(at[0]) << 8) | at[1];
 }
 
-Licence ReadLicence()
+Licence ReadLicence(const uint8_t* data)
 {
     Licence licence;
-    const auto file = sceIoOpen(kSavePath, PSP_O_RDONLY, 0);
-    if (file < 0) return licence;
-    // All menu defaults, unlock flags and cup results are in the first 4 KiB.
-    alignas(64) uint8_t data[4096];
-    const int size = sceIoRead(file, data, sizeof(data));
-    sceIoClose(file);
-    if (size != sizeof(data) || std::memcmp(data, "RKSD0006RKPD", 12)) return licence;
+    if (std::memcmp(data + 8, "RKPD", 4)) return licence;
 
     auto& card = licence.card;
     card.occupied = true;
@@ -132,6 +138,24 @@ Licence ReadLicence()
             };
         }
     return licence;
+}
+
+std::array<Licence, 4> ReadLicences()
+{
+    std::array<Licence, 4> licences{};
+    const auto file = sceIoOpen(kSavePath, PSP_O_RDONLY, 0);
+    if (file < 0) return licences;
+    // PAL's LicenceManager stores four records with this stride.
+    constexpr int stride = 37872;
+    alignas(64) uint8_t data[4096];
+    for (unsigned slot = 0; slot < licences.size(); ++slot) {
+        if (sceIoLseek32(file, slot * stride, PSP_SEEK_SET) != int(slot * stride) ||
+            sceIoRead(file, data, sizeof(data)) != sizeof(data)) break;
+        if (!slot && std::memcmp(data, "RKSD0006", 8)) break;
+        licences[slot] = ReadLicence(data);
+    }
+    sceIoClose(file);
+    return licences;
 }
 
 struct CourseRoster {
@@ -190,12 +214,13 @@ private:
 
 class Frontend {
 public:
-    Frontend(uint8_t* pixels, const Licence& licence) : pixels_(pixels), licence_(licence)
+    Frontend(uint8_t* pixels, std::span<const uint8_t> licenceView,
+             const std::array<Licence, 4>& licences) : pixels_(pixels), licences_(licences)
     {
-        extras_.licence = licence.card;
-        request_.engine = licence.engine;
-        request_.drift = licence.drift;
-        request_.mixedVehicles = licence.Unlocked(30) || licence.Unlocked(31);
+        extras_.licenceView = licenceView;
+        for (unsigned slot = 0; slot < licences.size(); ++slot)
+            extras_.licences[slot] = licences[slot].card;
+        UseLicence(0);
 #if MKW_PSP_RACE_BENCH
         if (auto* file = std::fopen("qa-gp-selection", "rb")) {
             const bool read = std::fread(qaSelection_.data(), 1, qaSelection_.size(), file) ==
@@ -218,7 +243,7 @@ public:
         loaded_ = true;
         pack_ = pack;
         screen_ = screen;
-        extras_.cupResults = licence_.cups[request_.engine];
+        extras_.cupResults = Profile().cups[request_.engine];
         page_.Reset(initial, available);
         enteredAt_ = sceKernelGetSystemTimeLow();
         frame_ = 0;
@@ -258,8 +283,24 @@ public:
 
     bool Launch() const { return launch_; }
     const PspRaceRequest& Request() const { return request_; }
+    bool ShowLicence(unsigned slot = 0)
+    {
+        return Enter(MenuScreen::Licence, slot, extras_.licenceView.empty() ? 0x11 : 0x1f);
+    }
 
 private:
+    const Licence& Profile() const { return licences_[licenceSlot_]; }
+
+    void UseLicence(unsigned slot)
+    {
+        licenceSlot_ = slot;
+        extras_.licence = Profile().card;
+        request_ = {};
+        request_.engine = Profile().engine;
+        request_.drift = Profile().drift;
+        request_.mixedVehicles = Profile().Unlocked(30) || Profile().Unlocked(31);
+    }
+
     static constexpr unsigned kWeights[] = {
         1, 0, 2, 2, 0, 0, 0, 1, 0, 2, 1, 2, 0, 0, 0, 1, 1, 1, 1, 2, 1, 2, 2, 2,
     };
@@ -270,7 +311,7 @@ private:
         uint32_t available = 0;
         for (const auto id : kDriverRoster) available |= 1u << id;
         for (unsigned i = 0; i < std::size(lockedIds); ++i)
-            if (licence_.Unlocked(i)) available |= 1u << lockedIds[i];
+            if (Profile().Unlocked(i)) available |= 1u << lockedIds[i];
         return available;
     }
 
@@ -279,7 +320,7 @@ private:
         constexpr unsigned unlocks[] = {34, 37, 40, 35, 38, 41, 36, 39, 42,
                                         43, 46, 49, 44, 47, 50, 45, 48, 51};
         const unsigned kart = vehicle % 18;
-        return kart < 9 || licence_.Unlocked(unlocks[vehicle / 18 * 9 + kart - 9]);
+        return kart < 9 || Profile().Unlocked(unlocks[vehicle / 18 * 9 + kart - 9]);
     }
 
     bool MixedClass(unsigned engine) const
@@ -307,7 +348,7 @@ private:
 
     unsigned ClassOptions() const
     {
-        const unsigned available = (licence_.Unlocked(30) ? 1 : 0) | (licence_.Unlocked(31) ? 2 : 0);
+        const unsigned available = (Profile().Unlocked(30) ? 1 : 0) | (Profile().Unlocked(31) ? 2 : 0);
         return available ? kClassSwitchAvailable | (request_.mixedVehicles ? available : 0) : 0;
     }
 
@@ -320,14 +361,14 @@ private:
         constexpr unsigned cups[] = {2, 3, 6, 7};
         constexpr unsigned baseBits[] = {14, 18, 22, 26};
         for (unsigned i = 0; i < std::size(cups); ++i)
-            if (licence_.Unlocked(baseBits[i] + request_.engine)) mask |= 1u << cups[i];
+            if (Profile().Unlocked(baseBits[i] + request_.engine)) mask |= 1u << cups[i];
         return mask;
 #endif
     }
 
     unsigned RaceClasses() const
     {
-        unsigned classes = licence_.Unlocked(20) ? 15 : 7;
+        unsigned classes = Profile().Unlocked(20) ? 15 : 7;
         if (roster_.restricted) {
             for (unsigned engine = 0; engine < 4; ++engine)
                 if (!RaceDrivers(engine)) classes &= ~(1u << engine);
@@ -484,8 +525,20 @@ private:
         const auto current = page_.Focus();
         switch (screen_) {
         case MenuScreen::Licence:
-            if (up || right) page_.MoveTo(4, now);
-            if (down || left) page_.MoveTo(0, now);
+            if (extras_.licenceView.empty()) {
+                if (up || right) page_.MoveTo(4, now);
+                if (down || left) page_.MoveTo(0, now);
+            } else if (current == 4) {
+                if (down || left) page_.MoveTo(1, now);
+            } else if (up) {
+                page_.MoveTo(current >= 2 ? current - 2 : 4, now);
+            } else if (down && current < 2) {
+                page_.MoveTo(current + 2, now);
+            } else if (left && current % 2) {
+                page_.MoveTo(current - 1, now);
+            } else if (right && !(current % 2)) {
+                page_.MoveTo(current + 1, now);
+            }
             break;
         case MenuScreen::Mii:
             if (current >= 10) {
@@ -549,9 +602,9 @@ private:
         case MenuScreen::Licence:
             sceKernelExitGame();
             return false;
-        case MenuScreen::Records: return Enter(MenuScreen::Licence, 4, 0x11);
-        case MenuScreen::Mii: return Enter(MenuScreen::Licence, 0, 0x11);
-        case MenuScreen::Class: return Enter(MenuScreen::Licence, 0, 0x11);
+        case MenuScreen::Records: return ShowLicence(4);
+        case MenuScreen::Mii:
+        case MenuScreen::Class: return ShowLicence(licenceSlot_);
         case MenuScreen::Driver: return EnterClass();
         case MenuScreen::Kart: return EnterDriver();
         case MenuScreen::Drift: return EnterKart();
@@ -567,7 +620,11 @@ private:
         switch (screen_) {
         case MenuScreen::Licence:
             if (focus == 4) return Enter(MenuScreen::Records, 0, 1);
-            return licence_.card.occupied || request_.guestMii >= 0 ? EnterClass() : EnterMii(1);
+            if (focus != licenceSlot_) {
+                UseLicence(focus);
+                driverFocus_ = 0;
+            }
+            return Profile().card.occupied || request_.guestMii >= 0 ? EnterClass() : EnterMii(1);
         case MenuScreen::Mii:
             if (focus >= 10) return EnterMii(focus - 10);
             request_.guestMii = int(focus);
@@ -596,14 +653,14 @@ private:
     }
 
     uint8_t* pixels_;
-    const Licence& licence_;
+    const std::array<Licence, 4>& licences_;
     CourseRoster roster_;
     MenuExtras extras_;
     CupPage page_;
     PspRaceRequest request_;
     MenuScreen screen_{}, pack_{};
     uint32_t enteredAt_ = 0, firstFrameAt_ = 0;
-    unsigned frame_ = 0, driverFocus_ = 0;
+    unsigned frame_ = 0, driverFocus_ = 0, licenceSlot_ = 0;
     bool loaded_ = false, launch_ = false, rosterLoaded_ = false;
 #if MKW_PSP_RACE_BENCH
     std::array<uint8_t, 2> qaSelection_{};
@@ -616,9 +673,18 @@ bool RunNativeMenu(bool firstFrameOnly = false)
     const auto started = sceKernelGetSystemTimeLow();
     if (sceGeEdramGetSize() < kAssetOffset + kCupUiBytes) return false;
     const auto base = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
-    const auto licence = ReadLicence();
-    Frontend menu(reinterpret_cast<uint8_t*>(base + kAssetOffset), licence);
-    if (!menu.Enter(MenuScreen::Licence, 0, 0x11)) return false;
+    const auto licences = ReadLicences();
+    std::span<const uint8_t> licenceView;
+#if MKW_PSP_NATIVE_DRIVE
+    if (sceGeEdramGetSize() >= kLicenceViewOffset + kLicenceViewBytes) {
+        auto* view = reinterpret_cast<uint8_t*>(base + kLicenceViewOffset);
+        if (ReadAsset(view, "licence.view", kLicenceViewBytes) &&
+            ValidateLicenceView({view, kLicenceViewBytes}))
+            licenceView = {view, kLicenceViewBytes};
+    }
+#endif
+    Frontend menu(reinterpret_cast<uint8_t*>(base + kAssetOffset), licenceView, licences);
+    if (!menu.ShowLicence()) return false;
     if (sceDisplaySetMode(0, kWidth, kHeight) < 0 || sceGuInit() < 0) return false;
 
     sceGuStart(GU_DIRECT, commands);
