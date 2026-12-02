@@ -64,7 +64,9 @@ private:
     void AdvanceBoxes();
     void CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot, unsigned raceMs, unsigned position,
                       unsigned index);
-    void UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot, unsigned raceMs, unsigned index);
+    void UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot, unsigned raceMs, unsigned index,
+                    unsigned place);
+    void UseLightning(unsigned racer, unsigned place, unsigned raceMs);
     unsigned RollAward(unsigned position, unsigned tableIndex) const;
     unsigned RollPreview(unsigned previous, unsigned racer) const;
     static void Log(const char* event, unsigned id, unsigned raceMs);
@@ -73,7 +75,7 @@ private:
     std::array<BoxCollision, MaxBoxes> boxCollisions_{};
     std::array<ItemTable, 2> tables_{};
     Slot player_{}, rival_{};
-    unsigned boxCount_ = 0, frame_ = 0;
+    unsigned boxCount_ = 0, frame_ = 0, lightningLockUntil_ = 0;
     bool hasRival_ = false;
 #if MKW_PSP_RACE_BENCH
     unsigned qaPosition_ = 0, qaCharges_ = 0;
