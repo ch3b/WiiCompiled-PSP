@@ -342,8 +342,17 @@ package and have matching weight classes.
 Mushroom Cup course IDs are `8` (Luigi Circuit), `1` (Moo Moo Meadows),
 `2` (Mushroom Gorge) and `4` (Toad’s Factory). Build the desired successor
 with `PSP_GP_SUCCESSORS` (`farm`, `kinoko` or `factory`).
-`PSP_QA_EXTRA_COURSES="truck_course old_koopa_64"` also cooks Wario’s Gold
-Mine (`7`) and N64 Bowser’s Castle (`28`) for direct launches.
+Set `PSP_QA_EXTRA_COURSES` to a space-separated list of archive stems
+to include extra courses for direct launches.
+
+| Archive stem | Course | ID |
+| --- | --- | --- |
+| `truck_course` | Wario’s Gold Mine | `7` |
+| `old_peach_gc` | GCN Peach Beach | `16` |
+| `old_falls_ds` | DS Yoshi Falls | `20` |
+| `old_sherbet_64` | N64 Sherbet Land | `27` |
+| `old_koopa_64` | N64 Bowser’s Castle | `28` |
+
 Each direct launch ends after the selected race. Request
 and package errors are written to `luigi-physics.log`. Remove the request
 file to start at the usual menu. The release build omits the request
