@@ -38,6 +38,12 @@ REGIONS = (
     ("rk_driftSpark2L_Spark01S", "flash7_O", 64, 64, 32, 64),
 )
 
+# Effects::Player initialization binds the three variants to the exhaust
+# sockets. The test emitter in RKRace.breff is outside those bindings.
+EXHAUST_EMITTERS = ("rk_gasSmoke", "rk_gasSmokeOneT", "rk_gasSmokeOneTS")
+EXHAUST_TEXTURE = "rk_smoke1"
+EXHAUST_TEXTURE_SIZE = 32
+
 
 def read_effect_entries(data, magic, resource_header_size):
     file_magic, byte_order, version, length, section, section_count = struct.unpack_from(
@@ -218,6 +224,7 @@ def make_source_report(emitters):
         "rk_driftSpark1R_Spark01S", "rk_driftSpark2R_Spark01S",
     }
     names.update(emitter for emitter, *_ in REGIONS)
+    names.update(EXHAUST_EMITTERS)
     report = {
         "pickup": {
             "pal_event": "Objects::Itembox::OnCollision 0x80828CB8",
@@ -270,11 +277,10 @@ def make_source_report(emitters):
     return report
 
 
-def swizzle_4444(pixels):
+def swizzle(pixels, row_bytes, height):
     # The GE's swizzle layout uses tiles of eight rows and sixteen bytes per row.
-    row_bytes = ATLAS_WIDTH * 2
     result = bytearray()
-    for tile_y in range(0, ATLAS_HEIGHT, 8):
+    for tile_y in range(0, height, 8):
         for tile_x in range(0, row_bytes, 16):
             for row in range(tile_y, tile_y + 8):
                 start = row * row_bytes + tile_x
@@ -282,7 +288,24 @@ def swizzle_4444(pixels):
     return result
 
 
-def cook(common_path, decoder, source_report=None):
+def write_exhaust_pack(output, emitters, textures, decoder, scratch):
+    size = EXHAUST_TEXTURE_SIZE
+    texture_name = EXHAUST_TEXTURE.encode("ascii") + b"\0"
+    files = {}
+    for emitter in EXHAUST_EMITTERS:
+        resource = bytes(emitters[emitter])
+        if texture_name not in resource:
+            raise ValueError(f"effect emitter {emitter!r} does not reference {EXHAUST_TEXTURE!r}")
+        files[f"{emitter}.reff"] = resource
+    rgba = decode_texture(textures[EXHAUST_TEXTURE], decoder, scratch, size, size)
+    # Keep the original eight-bit intensity and alpha in GU_PSM_8888.
+    files[f"{EXHAUST_TEXTURE}.rgba8"] = swizzle(rgba, size * 4, size)
+    physics_cooker = Path(__file__).with_name("pack-physics-archives.py")
+    pack_u8 = runpy.run_path(str(physics_cooker))["pack_u8"]
+    output.write_bytes(pack_u8(files))
+
+
+def cook(common_path, decoder, source_report=None, exhaust_pack=None):
     menu_cooker = Path(__file__).resolve().parents[1] / "native-menu" / "pack-cup-page.py"
     extract = runpy.run_path(str(menu_cooker))["extract"]
     common = extract(common_path)
@@ -309,10 +332,12 @@ def cook(common_path, decoder, source_report=None):
                     dest = ((y + row) * ATLAS_WIDTH + x + column) * 2
                     struct.pack_into("<H", pixels, dest, r | (g << 4) | (b << 8) | (a << 12))
             regions.extend(REGION.pack(x, y, width, height))
+        if exhaust_pack is not None:
+            write_exhaust_pack(exhaust_pack, emitters, textures, decoder, Path(scratch))
 
     pixel_offset = (HEADER.size + len(regions) + 63) & ~63
     header = HEADER.pack(b"WCRFX001", ATLAS_WIDTH, ATLAS_HEIGHT, len(REGIONS), pixel_offset)
-    atlas = (header + regions).ljust(pixel_offset, b"\0") + swizzle_4444(pixels)
+    atlas = (header + regions).ljust(pixel_offset, b"\0") + swizzle(pixels, ATLAS_WIDTH * 2, ATLAS_HEIGHT)
     if source_report is not None:
         source_report.write_text(json.dumps(make_source_report(emitters), indent=2) + "\n",
                                  encoding="utf-8")
@@ -326,9 +351,12 @@ def main():
     parser.add_argument("output", type=Path, help="destination race FX atlas")
     parser.add_argument("--source-report", type=Path,
                         help="optional REFF parameter and curve audit JSON")
+    parser.add_argument("--exhaust-pack", type=Path,
+                        help="optional U8 with authored exhaust emitters and swizzled RGBA8 smoke")
     args = parser.parse_args()
     try:
-        args.output.write_bytes(cook(args.common, args.decoder.resolve(strict=True), args.source_report))
+        args.output.write_bytes(cook(args.common, args.decoder.resolve(strict=True),
+                                     args.source_report, args.exhaust_pack))
     except (KeyError, OSError, subprocess.CalledProcessError, ValueError, struct.error) as error:
         parser.exit(1, f"pack-race-fx: {error}\n")
 
