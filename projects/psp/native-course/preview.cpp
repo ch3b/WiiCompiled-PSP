@@ -6,6 +6,7 @@
 #include <pspkernel.h>
 
 #include "course-format.h"
+#include "guard-clip.h"
 
 #ifndef MKW_PSP_KART_BANK
 #define MKW_PSP_KART_BANK 0
@@ -31,7 +32,6 @@
 
 #if MKW_PSP_NATIVE_DRIVE
 #include "driving.h"
-#include "guard-clip.h"
 #include "psp_button_edges.h"
 #include "race-log.h"
 #if MKW_PSP_QA_DIRECT_COURSE
@@ -113,6 +113,7 @@ alignas(16) ScePspFMatrix4 itemShellMatrices[GrandPrixItems::MaxBoxes];
 #endif
 constexpr unsigned RoadTexture = 1 << 8;
 constexpr unsigned TextureScroll = 1 << 9;
+constexpr unsigned TextureSpecular = 1 << 10;
 constexpr unsigned MaxScrollFrames = 4096;
 struct ScrollOffset { float u, v; };
 static_assert(sizeof(ScrollOffset) == 8);
@@ -432,9 +433,45 @@ struct Frustum {
 
 constexpr unsigned VertexType = GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D;
 
+using CourseClip::Vertex;
+struct SpecularProjection {
+    ScePspFVector3 towardLight;
+    float shiftU, shiftV;
+};
+static_assert(sizeof(SpecularProjection) == 20);
+constexpr unsigned MaxProjectedVertices = 2048;
+alignas(64) Vertex projected[MaxProjectedVertices];
+
+const Vertex* ProjectSpecular(const Vertex* vertices, unsigned count, unsigned& used,
+                              const SpecularProjection& material, const ScePspFVector3& forward)
+{
+    const auto& light = material.towardLight;
+    // Mode 4 orients the texture around the camera/light half angle in world
+    // space. The source changes its up axis when the half vector is vertical.
+    auto half = ScePspFVector3{light.x - forward.x, light.y - forward.y, light.z - forward.z};
+    ScePspFVector3 right{}, up{};
+    if (Dot(half, half) > 0.f) {
+        half = Normalize(half);
+        up = {0, 1, 0};
+        if (std::abs(half.x) < 1e-6f && std::abs(half.z) < 1e-6f)
+            up = {0, 0, half.y > 0 ? 1.f : -1.f};
+        right = Normalize(Cross(up, half));
+        up = Cross(half, right);
+    }
+    const auto* normals = reinterpret_cast<const ScePspFVector3*>(vertices + count);
+    auto* out = projected + used;
+    used += count;
+    for (unsigned i = 0; i < count; ++i) {
+        out[i] = vertices[i];
+        out[i].u = .5f + .5f * Dot(right, normals[i]) + material.shiftU;
+        out[i].v = .5f - .5f * Dot(up, normals[i]) + material.shiftV;
+    }
+    sceKernelDcacheWritebackRange(out, count * sizeof(Vertex));
+    return out;
+}
+
 #if MKW_PSP_NATIVE_DRIVE
 using CourseClip::Plane;
-using CourseClip::Vertex;
 alignas(64) Vertex clipped[32768];
 alignas(64) uint16_t visibleIndices[65536];
 uint16_t batchMaxIndex[MaxBatches];
@@ -517,9 +554,8 @@ unsigned Outcode(const Vertex& vertex, const Plane (&planes)[5], unsigned mask)
 }
 
 unsigned SubmitWorld(const Batch& batch, unsigned vertexCount, const uint8_t* payload,
-                     const Plane (&planes)[5], ClipBuffers& buffers)
+                     const Vertex* vertices, const Plane (&planes)[5], ClipBuffers& buffers)
 {
-    const auto* vertices = reinterpret_cast<const Vertex*>(payload + batch.vertices);
     const auto* indices = reinterpret_cast<const uint16_t*>(payload + batch.indices);
     unsigned mask = 0;
     const ScePspFVector3 center{batch.center[0], batch.center[1], batch.center[2]};
@@ -696,8 +732,18 @@ bool Valid(const uint8_t* payload, size_t size, KartVariants& variants)
         if (mips || (tex.flags & RoadTexture)) return false;
 #endif
         const auto bytes = TextureBytes(tex);
-        if ((tex.flags & ~(TextureScroll | RoadTexture | 7u)) || !Fits(size, tex.offset, bytes))
+        if ((tex.flags & ~(TextureSpecular | TextureScroll | RoadTexture | 7u)) ||
+            !Fits(size, tex.offset, bytes))
             return false;
+        if (tex.flags & TextureSpecular) {
+            if ((tex.flags & (TextureScroll | RoadTexture)) ||
+                !Fits(size, tex.offset, bytes + sizeof(SpecularProjection))) return false;
+            SpecularProjection material;
+            std::memcpy(&material, ScrollFrames(payload, tex), sizeof(material));
+            const float squared = Dot(material.towardLight, material.towardLight);
+            if (!(squared >= .999f && squared <= 1.001f) ||
+                !std::isfinite(material.shiftU) || !std::isfinite(material.shiftV)) return false;
+        }
         if (tex.flags & TextureScroll) {
             if (!Fits(size, tex.offset, bytes + sizeof(uint32_t))) return false;
             uint32_t count;
@@ -713,6 +759,7 @@ bool Valid(const uint8_t* payload, size_t size, KartVariants& variants)
         }
     }
     const auto* batches = reinterpret_cast<const Batch*>(payload + batchesAt);
+    unsigned projectedCount = 0;
     for (unsigned i = 0; i < header.batchCount; ++i) {
         const auto& batch = batches[i];
         if (variants.slots && (variants.slots[i] > variants.count ||
@@ -723,7 +770,22 @@ bool Valid(const uint8_t* payload, size_t size, KartVariants& variants)
             !Fits(size, batch.indices, batch.count * 2))
             return false;
         const auto maxIndex = MaxIndex(payload, batch);
-        if (!Fits(size, batch.vertices, (maxIndex + 1) * 24)) return false;
+        const auto vertexCount = maxIndex + 1;
+        const auto& texture = textures[batch.material & 0xffff];
+        if (!Fits(size, batch.vertices, vertexCount * sizeof(Vertex))) return false;
+        if (texture.flags & TextureSpecular) {
+            if ((batch.material >> 16 & (Sky | Kart | ItemBox)) ||
+                vertexCount > MaxProjectedVertices - projectedCount ||
+                !Fits(size, batch.vertices, vertexCount * (sizeof(Vertex) + sizeof(ScePspFVector3))))
+                return false;
+            const auto* normal = reinterpret_cast<const ScePspFVector3*>(
+                payload + batch.vertices + vertexCount * sizeof(Vertex));
+            for (unsigned j = 0; j < vertexCount; ++j) {
+                const float squared = Dot(normal[j], normal[j]);
+                if (!(squared >= .999f && squared <= 1.001f)) return false;
+            }
+            projectedCount += vertexCount;
+        }
 #if MKW_PSP_NATIVE_DRIVE
         batchMaxIndex[i] = maxIndex;
         if (!(batch.material >> 16 & (Sky | Kart | ItemBox))) {
@@ -813,18 +875,17 @@ public:
 
     bool Active() const { return vertices_ != nullptr; }
 
-    const void* Apply(unsigned batch, unsigned player, unsigned frame, const uint8_t* vertices)
+    const Vertex* Apply(unsigned batch, unsigned player, unsigned frame, const Vertex* vertices)
     {
         const auto record = batches_[batch];
         if (!record.count || Padded(record.count) > capacity_ - used_) return vertices;
         if (!Prepare(player, frame)) return vertices;
 
-        const auto* source = reinterpret_cast<const Vertex*>(vertices);
         const auto* bones = bytes_ + record.offset;
         auto* destination = vertices_ + used_;
         used_ += Padded(record.count);
         for (unsigned i = 0; i < record.count; ++i) {
-            const auto& v = source[i];
+            const auto& v = vertices[i];
             const auto point = skin_[player][bones[i]].multVector({v.point.x, v.point.y, v.point.z});
             destination[i] = {v.u, v.v, v.color, {point.x, point.y, point.z}};
         }
@@ -1700,7 +1761,7 @@ static bool RunPreview()
         sceGumMatrixMode(GU_MODEL);
         sceGumLoadIdentity();
 
-        unsigned submitted = 0, triangles = 0;
+        unsigned submitted = 0, triangles = 0, projectedUsed = 0;
 #if MKW_PSP_NATIVE_DRIVE && MKW_PSP_RACE_BENCH
         const bool traceTerrainFrame = traceTerrain && frames == 59 && kart.stage == 2 &&
             kart.checkpoint >= 9 && kart.checkpoint <= 11;
@@ -1838,6 +1899,18 @@ static bool RunPreview()
                 }
             }
 #endif
+            const auto& texture = textures[batch.material & 0xffff];
+            const auto* vertices = reinterpret_cast<const Vertex*>(payload + batch.vertices);
+            if (texture.flags & TextureSpecular) {
+#if MKW_PSP_NATIVE_DRIVE
+                const unsigned count = batchMaxIndex[i] + 1;
+#else
+                const unsigned count = MaxIndex(payload, batch) + 1;
+#endif
+                SpecularProjection specular;
+                std::memcpy(&specular, ScrollFrames(payload, texture), sizeof(specular));
+                vertices = ProjectSpecular(vertices, count, projectedUsed, specular, facing);
+            }
             if (material != batch.material) {
 #if MKW_PSP_NATIVE_DRIVE
                 const bool firstMaterial = material == UINT32_MAX;
@@ -1875,7 +1948,7 @@ static bool RunPreview()
                     } else sceGuDisable(GU_BLEND);
                 }
                 if (bindTexture) {
-                    const auto& tex = textures[material & 0xffff];
+                    const auto& tex = texture;
                     if (tex.flags & TextureScroll) {
                         const auto offset = TextureOffset(ScrollFrames(payload, tex), textureTick);
                         sceGuTexOffset(offset.u, offset.v);
@@ -1951,7 +2024,8 @@ static bool RunPreview()
             }
 #endif
             if (!(flags & (Sky | Kart))) {
-                const auto drawn = SubmitWorld(batch, batchMaxIndex[i] + 1, payload, planes, clipBuffers);
+                const auto drawn = SubmitWorld(batch, batchMaxIndex[i] + 1, payload, vertices,
+                                               planes, clipBuffers);
                 triangles += drawn;
 #if MKW_PSP_RACE_BENCH
                 if (traceTerrainFrame) {
@@ -1964,11 +2038,10 @@ static bool RunPreview()
                 continue;
             }
 #endif
-            const void* vertices = payload + batch.vertices;
 #if MKW_PSP_KINOKO
             if (frame && driverSkin.Active())
                 vertices = driverSkin.Apply(i, kartOwner - 1, kartOwner == 2 ? rivalDriverFrame : driverFrame,
-                                            payload + batch.vertices);
+                                            vertices);
 #endif
             sceGumDrawArray(GU_TRIANGLES, VertexType | GU_INDEX_16BIT,
                             batch.count, payload + batch.indices, vertices);
