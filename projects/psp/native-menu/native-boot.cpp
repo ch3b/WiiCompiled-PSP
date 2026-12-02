@@ -367,10 +367,12 @@ private:
 class Frontend {
 public:
     Frontend(uint8_t* pixels, std::span<const uint8_t> licenceView, std::span<const uint8_t> guestView,
-             const std::array<Licence, 4>& licences) : pixels_(pixels), licences_(licences)
+             const std::array<Licence, 4>& licences, const LicenceNameView* licenceNames)
+        : pixels_(pixels), licences_(licences)
     {
         extras_.licenceView = licenceView;
         extras_.guestView = guestView;
+        extras_.licenceNames = licenceNames;
         for (unsigned slot = 0; slot < licences.size(); ++slot)
             extras_.licences[slot] = licences[slot].card;
         UseLicence(0);
@@ -888,6 +890,7 @@ bool RunNativeMenu(bool firstFrameOnly = false)
     const auto base = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
     const auto licences = ReadLicences();
     std::span<const uint8_t> licenceView, guestView;
+    std::unique_ptr<LicenceNameView> licenceNames;
     struct alignas(64) GuestView { std::array<uint8_t, kGuestViewBytes> data; };
     std::unique_ptr<GuestView> guest;
 #if MKW_PSP_NATIVE_DRIVE
@@ -917,8 +920,31 @@ bool RunNativeMenu(bool firstFrameOnly = false)
             }
         }
     }
+    if (!licenceView.empty() && licenceView[7] == '2' &&
+        std::any_of(licences.begin(), licences.end(), [](const auto& licence) { return licence.card.occupied; })) {
+        if (auto* file = std::fopen("ui-name.font", "rb")) {
+            licenceNames.reset(new (std::nothrow) LicenceNameView);
+            std::array<std::array<char16_t, 11>, 4> names{};
+            for (unsigned slot = 0; slot < licences.size(); ++slot) {
+                const auto& licence = licences[slot];
+                if (!licence.card.occupied) continue;
+                if (licence.card.name[0])
+                    names[slot] = licence.miiName;
+                else
+                    std::copy_n(u"Player", 7, names[slot].begin());
+            }
+            const bool prepared = licenceNames && PrepareLicenceNames(*file, names, *licenceNames);
+            std::fclose(file);
+            if (prepared) {
+                sceKernelDcacheWritebackRange(licenceNames->pixels.data(), sizeof(licenceNames->pixels));
+                Log("licence-name-font", 1);
+            } else {
+                licenceNames.reset();
+            }
+        }
+    }
 #endif
-    Frontend menu(reinterpret_cast<uint8_t*>(base + kAssetOffset), licenceView, guestView, licences);
+    Frontend menu(reinterpret_cast<uint8_t*>(base + kAssetOffset), licenceView, guestView, licences, licenceNames.get());
     if (!menu.ShowLicence()) return false;
     if (sceDisplaySetMode(0, kWidth, kHeight) < 0 || sceGuInit() < 0) return false;
 

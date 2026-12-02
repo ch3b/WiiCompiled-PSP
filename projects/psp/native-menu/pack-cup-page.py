@@ -88,6 +88,13 @@ def texel(data, offset, width, x, y, block_width, block_height, bytes_per_pixel)
     return offset + pixel * bytes_per_pixel
 
 
+def rgb5a3_to_4444(pixel):
+    if pixel & 0x8000:
+        return 0xf000 | (pixel >> 11 & 15) | (pixel >> 6 & 15) << 4 | (pixel >> 1 & 15) << 8
+    alpha = ((pixel >> 12) * 15 + 3) // 7
+    return (alpha << 12) | (pixel >> 8 & 15) | (pixel & 0xf0) | (pixel & 15) << 8
+
+
 def texture(data):
     header = struct.unpack_from(">I", data, 12)[0]
     h, w, fmt, at = struct.unpack_from(">HHII", data, header)
@@ -108,9 +115,7 @@ def texture(data):
             return (v >> 12) << 12 | ((v & 255) * 15 + 127) // 255 * 0x111
         if fmt == 4:
             return 0xf000 | (v >> 12) | ((v >> 7 & 15) << 4) | ((v >> 1 & 15) << 8)
-        if v & 0x8000:
-            return ((v >> 11) & 15) | ((v >> 6 & 15) << 4) | ((v >> 1 & 15) << 8) | 0xf000
-        return (v >> 8 & 15) | ((v >> 4 & 15) << 4) | ((v & 15) << 8) | (((v >> 12) * 15 + 3) // 7 << 12)
+        return rgb5a3_to_4444(v)
 
     return w, h, read
 

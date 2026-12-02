@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <span>
 
 namespace PspNativeMenu {
@@ -41,6 +42,18 @@ struct CupResult {
     uint8_t trophy = 0, rank = 0;
     bool played = false;
 };
+struct LicenceNameView {
+    static constexpr unsigned kWidth = 512, kBandHeight = 64;
+    struct Name {
+        int left = 0;
+        unsigned width = 0, advance = 0;
+    };
+    std::array<Name, 4> names{};
+    unsigned fontWidth = 0, fontHeight = 0;
+    alignas(64) std::array<uint16_t, kWidth * kBandHeight * 4> pixels{};
+};
+bool PrepareLicenceNames(std::FILE& font,
+                         const std::array<std::array<char16_t, 11>, 4>& names, LicenceNameView& view);
 struct MenuExtras {
     std::array<CupResult, 8> cupResults;
     KartView kart;
@@ -51,6 +64,7 @@ struct MenuExtras {
     std::span<const uint8_t> guestView{};
     std::span<const uint8_t> movieFrame{};
     std::span<const uint8_t> modeView{};
+    const LicenceNameView* licenceNames = nullptr;
     unsigned miiCount = 0, miiTab = 0;
     unsigned miiPortraits = 0;
 };
