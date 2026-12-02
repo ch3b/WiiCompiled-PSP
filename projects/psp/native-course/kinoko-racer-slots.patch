@@ -1,0 +1,251 @@
+diff --git a/source/game/system/KPadController.cc b/source/game/system/KPadController.cc
+index e3c46a1..c69b065 100644
+--- a/source/game/system/KPadController.cc
++++ b/source/game/system/KPadController.cc
+@@ -264,7 +264,7 @@ void KPadPlayer::setGhostController(KPadGhostController *controller, const u8 *i
+     controller->readGhostBuffer(m_ghostBuffer, driftIsAuto);
+ }
+ 
+-void KPadPlayer::setHostController(KPadHostController *controller, bool driftIsAuto) {
++void KPad::setHostController(KPadHostController *controller, bool driftIsAuto) {
+     m_controller = controller;
+     m_controller->setDriftIsAuto(driftIsAuto);
+ }
+diff --git a/source/game/system/KPadController.hh b/source/game/system/KPadController.hh
+index c64fde4..d4461ea 100644
+--- a/source/game/system/KPadController.hh
++++ b/source/game/system/KPadController.hh
+@@ -328,6 +328,7 @@ public:
+ 
+     void calc();
+     void reset();
++    void setHostController(KPadHostController *controller, bool driftIsAuto);
+ 
+     [[nodiscard]] const RaceInputState &currentState() const {
+         return m_currentInputState;
+@@ -354,7 +355,6 @@ public:
+     ~KPadPlayer();
+ 
+     void setGhostController(KPadGhostController *controller, const u8 *inputs, bool driftIsAuto);
+-    void setHostController(KPadHostController *controller, bool driftIsAuto);
+ 
+     void startGhostProxy(); ///< Signals to start reading ghost data after fade-in.
+     void endGhostProxy();   ///< Signals to stop reading ghost data after race completion.
+diff --git a/source/game/system/KPadDirector.cc b/source/game/system/KPadDirector.cc
+index bfc3727..ba3b90f 100644
+--- a/source/game/system/KPadDirector.cc
++++ b/source/game/system/KPadDirector.cc
+@@ -6,8 +6,8 @@ namespace Kinoko::System {
+ void KPadDirector::calc() {
+     calcPads();
+     m_playerInput.calc();
+-    if (m_rivalController) {
+-        m_rivalInput.calc();
++    for (size_t i = 0; i < m_rivalCount; ++i) {
++        m_rivalInputs[i].calc();
+     }
+ }
+ 
+@@ -15,16 +15,16 @@ void KPadDirector::calc() {
+ void KPadDirector::calcPads() {
+     m_ghostController->calc();
+     m_hostController->calc();
+-    if (m_rivalController) {
+-        m_rivalController->calc();
++    for (size_t i = 0; i < m_rivalCount; ++i) {
++        m_rivalControllers[i].calc();
+     }
+ }
+ 
+ /// @addr{0x80523690}
+ void KPadDirector::reset() {
+     m_playerInput.reset();
+-    if (m_rivalController) {
+-        m_rivalInput.reset();
++    for (size_t i = 0; i < m_rivalCount; ++i) {
++        m_rivalInputs[i].reset();
+     }
+ }
+ 
+@@ -48,8 +48,11 @@ void KPadDirector::setHostPad(bool driftIsAuto) {
+ }
+ 
+ void KPadDirector::setRivalPad(bool driftIsAuto) {
+-    m_rivalController = EGG::egg_new<KPadHostController>();
+-    m_rivalInput.setHostController(m_rivalController, driftIsAuto);
++    ASSERT(m_rivalCount < MaxRivals);
++    auto &pad = m_rivalInputs[m_rivalCount];
++    pad = KPad{};
++    pad.setHostController(&m_rivalControllers[m_rivalCount], driftIsAuto);
++    ++m_rivalCount;
+ }
+ 
+ /// @addr{0x8052313C}
+diff --git a/source/game/system/KPadDirector.hh b/source/game/system/KPadDirector.hh
+index 3e2fc8b..e53a77e 100644
+--- a/source/game/system/KPadDirector.hh
++++ b/source/game/system/KPadDirector.hh
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "game/system/KPadController.hh"
++#include "game/system/RaceConfig.hh"
+ 
+ namespace Kinoko {
+ 
+@@ -22,18 +23,22 @@ public:
+     void calcPads();
+ 
+     /// @addr{0x80523724}
+-    void clear() {}
++    void clear() { m_rivalCount = 0; }
+ 
+     void reset();
+     void startGhostProxies();
+     void endGhostProxies();
+ 
+-    [[nodiscard]] const KPadPlayer &playerInput(unsigned index = 0) const {
+-        return index == 0 ? m_playerInput : m_rivalInput;
++    [[nodiscard]] const KPad &playerInput(unsigned index = 0) const {
++        ASSERT(index <= m_rivalCount);
++        return index == 0 ? static_cast<const KPad &>(m_playerInput) : m_rivalInputs[index - 1];
+     }
+ 
+     [[nodiscard]] KPadHostController *hostController(unsigned index = 0) {
+-        return index == 0 ? m_hostController : m_rivalController;
++        if (index == 0) {
++            return m_hostController;
++        }
++        return index <= m_rivalCount ? &m_rivalControllers[index - 1] : nullptr;
+     }
+ 
+     void setGhostPad(const u8 *inputs, bool driftIsAuto);
+@@ -54,8 +59,11 @@ private:
+     ~KPadDirector() override;
+ 
+     KPadPlayer m_playerInput;
+-    KPadPlayer m_rivalInput;
+-    KPadHostController *m_rivalController = nullptr;
++    static constexpr size_t MaxRivals = RaceConfig::Scenario::MaxRacers - 1;
++    // Only the local pad needs ghost replay storage.
++    std::array<KPad, MaxRivals> m_rivalInputs;
++    std::array<KPadHostController, MaxRivals> m_rivalControllers;
++    size_t m_rivalCount = 0;
+     KPadGhostController *m_ghostController;
+     KPadHostController *m_hostController;
+ 
+diff --git a/source/game/system/RaceConfig.cc b/source/game/system/RaceConfig.cc
+index 369ce60..a8a85cc 100644
+--- a/source/game/system/RaceConfig.cc
++++ b/source/game/system/RaceConfig.cc
+@@ -21,9 +21,12 @@ void RaceConfig::initRace() {
+         s_onInitCallback(this, s_onInitCallbackArg);
+     }
+ 
++    ASSERT(m_raceScenario.playerCount >= 1 && m_raceScenario.playerCount <= Scenario::MaxRacers);
++    auto *pads = KPadDirector::Instance();
++    pads->clear();
+     initControllers();
+-    if (m_raceScenario.playerCount == 2) {
+-        KPadDirector::Instance()->setRivalPad(m_raceScenario.players[1].driftIsAuto);
++    for (u8 i = 1; i < m_raceScenario.playerCount; ++i) {
++        pads->setRivalPad(m_raceScenario.players[i].driftIsAuto);
+     }
+ }
+ 
+diff --git a/source/game/system/RaceConfig.hh b/source/game/system/RaceConfig.hh
+index c661d6a..eee9455 100644
+--- a/source/game/system/RaceConfig.hh
++++ b/source/game/system/RaceConfig.hh
+@@ -48,7 +48,8 @@ public:
+ 
+         void init();
+ 
+-        std::array<Player, 12> players;
++        static constexpr size_t MaxRacers = 12;
++        std::array<Player, MaxRacers> players;
+         u8 playerCount;
+         Course course;
+         f32 engineSpeedFactor = 1.0f;
+diff --git a/source/game/system/RaceManager.cc b/source/game/system/RaceManager.cc
+index 37b3672..6aa92a6 100644
+--- a/source/game/system/RaceManager.cc
++++ b/source/game/system/RaceManager.cc
+@@ -13,10 +13,8 @@ namespace Kinoko::System {
+ 
+ /// @addr{0x80532F88}
+ void RaceManager::init() {
+-    m_player.init();
+-    m_hasRival = RaceConfig::Instance()->raceScenario().playerCount == 2;
+-    if (m_hasRival) {
+-        m_rival.init();
++    for (u8 i = 0; i < m_playerCount; ++i) {
++        m_players[i]->init();
+     }
+ }
+ 
+@@ -47,9 +45,8 @@ void RaceManager::calc() {
+     constexpr u16 STAGE_INTRO_DURATION = 172;
+ 
+     m_timerManager.calc();
+-    m_player.calc();
+-    if (m_hasRival) {
+-        m_rival.calc();
++    for (u8 i = 0; i < m_playerCount; ++i) {
++        m_players[i]->calc();
+     }
+ 
+     switch (m_stage) {
+@@ -98,6 +95,10 @@ void RaceManager::DestroyInstance() {
+ RaceManager::RaceManager()
+     : m_random(RNG_SEED), m_stage(Stage::Intro), m_introTimer(0), m_timer(0) {
+     const auto *config = RaceConfig::Instance();
++    m_playerCount = config->raceScenario().playerCount;
++    for (u8 i = 0; i < m_playerCount; ++i) {
++        m_players[i].emplace(i);
++    }
+     if (config->raceScenario().mode == RaceConfig::Scenario::GameMode::Grand_Prix) {
+         m_random = Random(config->grandPrixSeed());
+     }
+diff --git a/source/game/system/RaceManager.hh b/source/game/system/RaceManager.hh
+index 745ed4f..ddcbede 100644
+--- a/source/game/system/RaceManager.hh
++++ b/source/game/system/RaceManager.hh
+@@ -1,12 +1,15 @@
+ #pragma once
+ 
+ #include "game/system/KPadController.hh"
++#include "game/system/RaceConfig.hh"
+ #include "game/system/Random.hh"
+ #include "game/system/map/MapdataCheckPoint.hh"
+ #include "game/system/map/MapdataJugemPoint.hh"
+ 
+ #include <egg/math/Vector.hh>
+ 
++#include <optional>
++
+ namespace Kinoko {
+ 
+ namespace Host {
+@@ -134,7 +137,8 @@ public:
+     }
+ 
+     [[nodiscard]] const Player &player(u8 index = 0) const {
+-        return index == 0 ? m_player : m_rival;
++        ASSERT(index < m_playerCount);
++        return *m_players[index];
+     }
+ 
+     [[nodiscard]] const TimerManager &timerManager() const {
+@@ -165,9 +169,8 @@ private:
+     ~RaceManager() override;
+ 
+     Random m_random;
+-    Player m_player{0};
+-    Player m_rival{1};
+-    bool m_hasRival = false;
++    std::array<std::optional<Player>, RaceConfig::Scenario::MaxRacers> m_players;
++    u8 m_playerCount = 0;
+     TimerManager m_timerManager;
+     Stage m_stage;
+     u16 m_introTimer;

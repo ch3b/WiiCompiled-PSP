@@ -46,6 +46,30 @@ Run `python3 projects/psp/tests/report_course_roster.py /path/to/course.psp --mi
 
 CPU owns input, race progression, finish ordering and contact detection. The proposed shared handoff is a stable racer index, read-only model and race state for presentation, and a bounded stream of contact events for Race FX. Roster supplies and verifies 12 distinct packaged character/vehicle bindings. Grand Prix UI owns all-place HUD and Results support. Items owns per-racer inventory and use eligibility. Keep the existing two-kart Items patch independently verifiable. Integration must agree on the shared interfaces in `kinoko-drive.h`, `kinoko-drive.cpp` and `preview.cpp` before any changes land.
 
+## Native racer-slot compatibility patch
+
+`kinoko-racer-slots.patch` extends the existing native Kinoko pad and progress storage to the capacity already declared in `RaceConfig::Scenario`. It binds each active racer to the existing controller and checkpoint methods. Only the local pad retains the ghost buffer. The original native race scene still advances each controller and progress entry once per tick. The terminal timer guard and slot-0 finish condition come from the existing patch chain.
+
+Apply the existing chain with `build-kinoko.sh` in a paired private source and build directory. Then apply this patch in that Kinoko source checkout and rebuild the same output with `cmake --build /path/to/kinoko-build --target libkinoko`. The patch follows `kinoko-finish-latch.patch`. The production build script and the shared draw, Items and Effects interfaces continue to use their current entry points.
+
+The private PPSSPP diagnostic loaded 1, 2, 4, 8 and 12 racers at 333 MHz and advanced into racing. In each run, the logged grid had one distinct finite position per racer and every progress object held its own controller. Each rival received a different pair of raw stick values across two ticks, and the logs matched the expected current and previous values. On the PSP build the controller director is 11,244 bytes and the progress manager is 920 bytes, excluding their referenced objects.
+
+The test runner is `build-psp/ai-lane/run-slots-probe.zsh`. Individual logs are under that directory's `slots-1.*`, `slots-2.*`, `slots-4.*`, `slots-8.*` and `slots-12.*` runs. The marker `qa-racer-slots` sets the diagnostic count. The diagnostic repeats an already packaged model for extra simulation slots and retains the existing two-model renderer. The drive trace validates slot capacity and binding. A 12-character presentation, distinct CPU policies and collision remain separate checks.
+
+The full two-kart control used the candidate EBOOT with the diagnostic marker absent. It reproduced the rival finish at 153,070 ms and the local finish at 153,420 ms in second place. The terminal checker passed. At 333 MHz it recorded 59.940 FPS on the PSP clock and 59.913 FPS on the host clock over 9,120 frames. All 601 host polls saw one PPSSPP process. Find the run under `build-psp/ai-lane/slots-control-333` (EBOOT SHA-256 `4ac64ed6dad54be5cde3dae8428ff35109b00fddc7421f59cffb55232e764355`).
+
+### Source dependencies
+
+Paths in this table are relative to the supplied WiiCompiled reference worktree. The generated routines are reference evidence. The native candidate links the PSP-compiled Kinoko library and runs in the standalone GU renderer.
+
+| Work | Local source | Native integration dependency |
+| --- | --- | --- |
+| CPU direction and route | `build-psp/physical-hardware/wii-reference-host/translated/shards/base_common/shard_17f587af09227da733c08df8.cpp`, functions `80732A70` and `8073B690`. The local course archive provides ENPT/ENPH, and the existing cooker can pack its closed paths. | The generated routine takes `CpuContext` and reads the Wii AI objects, route-controller state, and shared guest RNG. The native port lacks those inputs and equivalents for its indirect action calls. The racer-slot patch provides isolated controller holders and keeps the existing waypoint input. |
+| Progress and ordering | `build-psp/physical-hardware/wii-reference-host/translated/shards/base_common/shard_995a3b5212543fb3a91af3e0.cpp`, functions `805336D8` and `80535F28`. The existing native `RaceManager.cc` already has reusable per-racer checkpoints and finish latches. | The slot patch runs the existing checkpoint methods for each configured racer. The PSP wrapper and Results renderer still expose the two-racer order. An all-racer terminal view needs an agreed shared interface and verification against the reference's unfinished-racer handling. |
+| Pair contact and cues | `build-psp/physical-hardware/wii-reference-host/translated/shards/base_common/shard_66bef60458a9d8b7f524490d.cpp` (`8056F7F0`), `shard_ed97300fd326ff54ed7595db.cpp` (`80597D4C`), and `shard_39b257e1414c9e7195078381.cpp` (`806A1660`). The native Kinoko library has reusable hull and physics classes. | Its native contact path handles course and object contacts. Racer-pair filtering, native force dispatch, and a contact event consumed by Race FX have no shared binding in the current port. A direct reference call would depend on guest physics and effect objects. |
+
+The unmodified native `ObjectCollisionBase::check` also passed a host probe with three overlapping sphere pairs on separate axes and one separated pair. It returned the expected finite separation vectors. The probe source and output are in `build-psp/ai-lane/contact-primitive-probe.cpp` and `contact-primitive-probe.log`. This checks a reusable geometric primitive. It does not exercise kart-pair filtering, force response or impact effects.
+
 ## Reproduce
 
 Build `build-kinoko.sh` against a private Kinoko checkout, then run `build-drive.sh` with `PSP_RACE_BENCH=1`, the local Mario archive in `PSP_MARIO_KART_ARCHIVE`, and the normal Luigi, course, Common and menu pack inputs described in the [native course README](README.md). The cooked `EBOOT.PBP` SHA-256 in this run is `bc4a8ea4ef51743ab58af5264def39d0ba27186a6ae012873827a2b83cd9b6d1`. The `rival.route` SHA-256 is `c5901fc99b3a9e6f9083b05f1e64399fbe04a1a8bbe7023e59fcfe0b8c4a370f`.
