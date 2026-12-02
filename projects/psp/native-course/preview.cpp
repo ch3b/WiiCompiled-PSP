@@ -881,24 +881,33 @@ constexpr GrandPrixCourse DirectOnlyCourses[]{
     {unsigned(Kinoko::Course::Wario_Gold_Mine),
      "courses/truck_course/course.psp", "courses/truck_course/race.ui",
      "Race/Course/truck_course.szs", "courses/truck_course/rival.route"},
+    {unsigned(Kinoko::Course::GCN_Peach_Beach),
+     "courses/old_peach_gc/course.psp", "courses/old_peach_gc/race.ui",
+     "Race/Course/old_peach_gc.szs", "courses/old_peach_gc/rival.route"},
+    {unsigned(Kinoko::Course::DS_Yoshi_Falls),
+     "courses/old_falls_ds/course.psp", "courses/old_falls_ds/race.ui",
+     "Race/Course/old_falls_ds.szs", "courses/old_falls_ds/rival.route"},
+    {unsigned(Kinoko::Course::N64_Sherbet_Land),
+     "courses/old_sherbet_64/course.psp", "courses/old_sherbet_64/race.ui",
+     "Race/Course/old_sherbet_64.szs", "courses/old_sherbet_64/rival.route"},
     {unsigned(Kinoko::Course::N64_Bowsers_Castle),
      "courses/old_koopa_64/course.psp", "courses/old_koopa_64/race.ui",
      "Race/Course/old_koopa_64.szs", "courses/old_koopa_64/rival.route"},
 };
 
-static_assert([] {
-    constexpr std::string_view directory = "Race/Course/";
-    constexpr std::string_view extension = ".szs";
-    for (const auto& course : DirectOnlyCourses) {
-        const std::string_view archive = course.archive;
-        if (!archive.starts_with(directory) || !archive.ends_with(extension) ||
-            archive.substr(directory.size(), archive.size() - directory.size() - extension.size()) !=
-                Kinoko::COURSE_NAMES[course.id]) {
-            return false;
-        }
-    }
-    return true;
-}());
+constexpr bool ArchiveMatchesCourse(const GrandPrixCourse& course)
+{
+    constexpr std::string_view prefix = "Race/Course/";
+    constexpr std::string_view suffix = ".szs";
+    const std::string_view archive = course.archive;
+    return course.id < std::size(Kinoko::COURSE_NAMES) &&
+        archive.starts_with(prefix) && archive.ends_with(suffix) &&
+        archive.substr(prefix.size(), archive.size() - prefix.size() - suffix.size()) ==
+            Kinoko::COURSE_NAMES[course.id];
+}
+
+static_assert(std::all_of(std::begin(MushroomCup), std::end(MushroomCup), ArchiveMatchesCourse));
+static_assert(std::all_of(std::begin(DirectOnlyCourses), std::end(DirectOnlyCourses), ArchiveMatchesCourse));
 #endif
 
 enum class RaceAction { ReturnToLicence, NextRace };
