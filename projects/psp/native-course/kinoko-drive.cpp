@@ -175,23 +175,35 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
         loadError_ = "grand-prix-item-data-invalid";
         return false;
     }
+    constexpr size_t ScenarioCapacity = std::tuple_size_v<decltype(System::RaceConfig::Scenario::players)>;
+    static_assert(RaceOrder::MaxRacers == ScenarioCapacity);
+    racerCount_ = System::RaceConfig::Instance()->raceScenario().playerCount;
+    racerOrder_.Reset(racerCount_);
     ReadState();
     if (hasRival_) RaceLog("rival-loaded driver=%d vehicle=1\n", rivalDriver);
 #if MKW_PSP_RACE_BENCH
     if (Exists("qa-kart-stat-trace")) {
-        const auto& scenario = System::RaceConfig::Instance()->raceScenario();
-        for (unsigned i = 0; i < scenario.playerCount; ++i) {
-            const auto& player = scenario.players[i];
+        for (unsigned i = 0; i < RacerCount(); ++i) {
+            RacerModelIds ids{};
+            if (!RacerModel(i, ids)) break;
             const auto& stats = Kart::KartObjectManager::Instance()->object(i)->param()->stats();
             using StatWords = std::array<uint32_t, 99>;
             const auto words = std::bit_cast<StatWords>(stats);
             for (unsigned j = 0; j < words.size(); ++j) {
-                RaceLog("kart-stat sample=%u vehicle=%u driver=%u byte_offset=%u word_hex=%08x\n",
-                        i, unsigned(player.vehicle), unsigned(player.character), 4 * j, words[j]);
+                RaceLog("kart-stat sample=%u vehicle=%u driver=%u byte_offset=%u word_hex=%08lx\n",
+                        i, ids.vehicle, ids.driver, 4 * j, static_cast<unsigned long>(words[j]));
             }
         }
     }
 #endif
+    return true;
+}
+
+bool KinokoDrive::RacerModel(unsigned slot, RacerModelIds& ids) const
+{
+    if (slot >= racerCount_) return false;
+    const auto& player = System::RaceConfig::Instance()->raceScenario().players[slot];
+    ids = {unsigned(player.character), unsigned(player.vehicle)};
     return true;
 }
 
@@ -431,17 +443,6 @@ void KinokoDrive::ReadState()
         rivalState_.speed = rival.speed() * 60 * WiiToPsp;
         const auto& rivalProgress = race->player(1);
         const unsigned rivalFinishMs = milliseconds(rivalProgress.raceTimer());
-        if (!placeFinalized) {
-            // The original tracker orders finishers by time, then higher racer slot.
-            const bool rivalAhead = rivalFinishMs
-                ? !state_.finishMs || rivalFinishMs <= state_.finishMs
-                : !state_.finishMs && rivalProgress.raceCompletion() > race->player().raceCompletion();
-            const unsigned place = rivalAhead ? 2 : 1;
-#if MKW_PSP_RACE_BENCH
-            if (place != place_) RaceLog("race-place place=%u race_ms=%u\n", place, raceTimeMs_);
-#endif
-            place_ = place;
-        }
 #if MKW_PSP_RACE_BENCH
         if (rivalFinishMs && !rivalState_.finishMs)
             RaceLog("rival-finish race_ms=%u\n", rivalFinishMs);
@@ -457,6 +458,21 @@ void KinokoDrive::ReadState()
                     rivalState_.speed, rivalState_.respawns);
             nextRivalLogMs_ = raceTimeMs_ + 5000;
         }
+    }
+    if (grandPrix_ && !placeFinalized) {
+        std::array<double, RaceOrder::MaxRacers> scores{};
+        for (unsigned slot = 0; slot < racerCount_; ++slot) {
+            const auto& progress = race->player(slot);
+            const auto& finish = progress.raceTimer();
+            scores[slot] = finish.valid ? RaceOrder::FinishScore(slot, milliseconds(finish))
+                                        : progress.raceCompletion();
+        }
+        racerOrder_.Update(scores);
+        const unsigned place = RacerPlace(0);
+#if MKW_PSP_RACE_BENCH
+        if (place != place_) RaceLog("race-place place=%u race_ms=%u\n", place, raceTimeMs_);
+#endif
+        place_ = place;
     }
     lap_ = std::clamp(int(race->player().raceCompletion()), 1, 3);
 }
