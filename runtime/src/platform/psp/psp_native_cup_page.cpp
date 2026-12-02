@@ -2,6 +2,7 @@
 
 #include <pspgu.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -36,6 +37,23 @@ struct LicenceLayout {
     LicencePaneLayout portrait;
 };
 static_assert(sizeof(LicenceLayout) + 8 <= kLicenceViewHeader);
+struct ModePane {
+    float x, y, width, height, u0, v0, u1, v1;
+    std::array<uint8_t, 4> opacity;
+};
+constexpr unsigned kModePaneOffset = 64;
+static_assert(kModePaneOffset + 16 * sizeof(ModePane) == kModeStateHeader);
+const uint8_t* ModeState(std::span<const uint8_t> view, unsigned focus)
+{
+    return view.data() + kModeViewHeader + kLicenceTextureBytes + focus * kModeStateBytes;
+}
+uint32_t ModeWord(const uint8_t* position)
+{
+    uint32_t value;
+    std::memcpy(&value, position, sizeof(value));
+    return value;
+}
+
 struct Quad {
     float x, y, w, h, u, v, uw, vh;
     uint32_t color;
@@ -308,6 +326,22 @@ void DrawLicence(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
     Text(batch, ui, Label(ui, 3), 385, 30, 0.84f, kWhite, true);
 }
 
+std::array<float, 2> AddAuthoredBack(Batch& batch, const LicenceLayout& layout)
+{
+    const auto& plate = layout.back;
+    const auto [arrowW, arrowH] = layout.backArrowSize;
+    const auto [backW, backH] = layout.fixedLabelSizes[2];
+    constexpr float buttonWidth = 16, buttonHeight = 14, spacing = 2;
+    const float centerY = plate.y + plate.height / 2;
+    const float left = plate.x + (plate.width - arrowW - buttonWidth - backW - spacing * 2) / 2;
+    const float buttonX = left + arrowW + spacing;
+    batch.Sprite(plate.x, plate.y, plate.width, plate.height, 144, 224, plate.width, plate.height);
+    batch.Sprite(left, centerY - arrowH / 2, arrowW, arrowH, 384, 224, arrowW, arrowH);
+    batch.Sprite(buttonX + buttonWidth + spacing, centerY - backH / 2,
+                 backW, backH, 256, 224, backW, backH);
+    return {buttonX, centerY - buttonHeight / 2};
+}
+
 bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
                          const MenuExtras& extras, uint32_t now)
 {
@@ -367,6 +401,7 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
                 const float height = row.height * sy / imageY;
                 batch.Sprite(x + row.x * sx - width / 2, y - row.y * sy - height / 2, width, height,
                              0, 192 + engine * 16, row.width, row.height);
+
             }
             for (unsigned cup = 0; cup < layout.cupIcons.size(); ++cup) {
                 const auto [cx, cy] = layout.cupIcons[cup];
@@ -415,17 +450,9 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
         const float top = optionY - layout.optionLabel.y * optionScale * imageY - optionH * scale / 2;
         batch.Sprite(right - optionW * scale, top, optionW * scale, optionH * scale, 256, 192, optionW, optionH);
         if (authoredRails) {
-            const auto& plate = layout.back;
-            const auto [arrowW, arrowH] = layout.backArrowSize;
-            constexpr float buttonWidth = 16, buttonHeight = 14, spacing = 2;
-            const float centerY = plate.y + plate.height / 2;
-            const float left = plate.x + (plate.width - arrowW - buttonWidth - backW - spacing * 2) / 2;
-            batch.Sprite(plate.x, plate.y, plate.width, plate.height, 144, 224, plate.width, plate.height);
-            batch.Sprite(left, centerY - arrowH / 2, arrowW, arrowH, 384, 224, arrowW, arrowH);
-            backButtonX = left + arrowW + spacing;
-            backButtonY = centerY - buttonHeight / 2;
-            batch.Sprite(backButtonX + buttonWidth + spacing, centerY - backH / 2,
-                         backW, backH, 256, 224, backW, backH);
+            const auto button = AddAuthoredBack(batch, layout);
+            backButtonX = button[0];
+            backButtonY = button[1];
         } else {
             batch.Sprite(65, 237, backW, backH, 256, 224, backW, backH);
         }
@@ -567,7 +594,121 @@ void DrawDrift(Batch& batch, std::span<const uint8_t> ui, const CupPage& page, u
     Text(batch, ui, Label(ui, 46 + page.Focus()), 305, 234, 0.88f, kWhite, true);
 }
 
+bool DrawModeFilm(const uint8_t* state, std::span<const uint8_t> movie)
+{
+    if (movie.empty()) return true;
+    const unsigned count = ModeWord(state);
+    auto* first = static_cast<Vertex*>(sceGuGetMemory(count * 6 * sizeof(Vertex)));
+    if (!first) return false;
+    auto* out = first;
+    for (unsigned i = 0; i < count; ++i) {
+        ModePane pane;
+        std::memcpy(&pane, state + kModePaneOffset + i * sizeof(pane), sizeof(pane));
+        std::array<Vertex, 4> corners;
+        for (unsigned j = 0; j < corners.size(); ++j) {
+            const bool right = j & 1, bottom = j & 2;
+            corners[j] = {(right ? pane.u1 : pane.u0) * kMenuMovieWidth,
+                          (bottom ? pane.v1 : pane.v0) * kMenuMovieHeight,
+                          0xffffffu | uint32_t(pane.opacity[j]) << 24,
+                          pane.x + (right ? pane.width : 0), pane.y + (bottom ? pane.height : 0), 0};
+        }
+        for (unsigned corner : {0, 1, 2, 1, 3, 2}) *out++ = corners[corner];
+    }
+    sceGuEnable(GU_TEXTURE_2D);
+    sceGuTexMode(GU_PSM_5650, 0, 0, GU_FALSE);
+    sceGuTexImage(0, kMenuMovieWidth, kMenuMovieHeight, kMenuMovieWidth, movie.data());
+    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+    sceGuTexFlush();
+    sceGuShadeModel(GU_SMOOTH);
+    sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF |
+                   GU_TRANSFORM_2D, count * 6, nullptr, first);
+    return true;
+}
+
+bool DrawMode(Batch& batch, std::span<const uint8_t> ui, const MenuExtras& extras, unsigned focus)
+{
+    const auto* state = ModeState(extras.modeView, focus);
+    const auto drawLayer = [&batch](const uint8_t* pixels) {
+        batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
+        return batch.Draw(pixels, kLicenceViewWidth, kLicenceViewHeight, true);
+    };
+    if (!drawLayer(extras.modeView.data() + kModeViewHeader) ||
+        !DrawModeFilm(state, extras.movieFrame) ||
+        !drawLayer(state + kModeStateHeader)) return false;
+    LicenceLayout layout;
+    std::memcpy(&layout, extras.licenceView.data() + 8, sizeof(layout));
+    const auto [x, y] = AddAuthoredBack(batch, layout);
+    if (!batch.Draw(extras.licenceView.data() + kLicenceViewHeader + kLicenceTextureBytes,
+                    kLicenceViewWidth, kLicenceViewHeight, true)) return false;
+    batch.Sprite(x, y, 16, 14, 112, 91, 32, 32);
+    return batch.Draw(ui.data() + kCupUiTextureOffset);
+}
+
 } // namespace
+
+bool ValidateModeView(std::span<const uint8_t> view, MenuScreen screen)
+{
+    const unsigned controls = ModeControlCount(screen);
+    if (view.size() != ModeViewBytes(screen) || (reinterpret_cast<uintptr_t>(view.data()) & 15) ||
+        std::memcmp(view.data(), "WCMODE02", 8) || ModeWord(view.data() + 8) != controls) return false;
+    for (unsigned focus = 0; focus < controls; ++focus) {
+        std::array<float, 4> center;
+        std::memcpy(center.data(), view.data() + 16 + focus * sizeof(center), sizeof(center));
+        if (!(std::fabs(center[0]) <= 512 && std::fabs(center[1]) <= 272 &&
+              center[2] > 0 && center[2] <= 480 && center[3] > 0 && center[3] <= 272)) return false;
+        const auto* state = ModeState(view, focus);
+        unsigned panes = ModeWord(state);
+        if (panes != (screen == MenuScreen::Main ? 7u : 16u)) return false;
+        for (unsigned i = 0; i < panes; ++i) {
+            ModePane pane;
+            std::memcpy(&pane, state + kModePaneOffset + i * sizeof(pane), sizeof(pane));
+            if (!(pane.x >= 0 && pane.y >= 0 && pane.width > 0 && pane.height > 0 &&
+                  pane.x + pane.width <= 480 && pane.y + pane.height <= 272 &&
+                  pane.u0 >= 0 && pane.v0 >= 0 && pane.u1 > pane.u0 && pane.v1 > pane.v0 &&
+                  pane.u1 <= 1 && pane.v1 <= 1)) return false;
+        }
+    }
+    return true;
+}
+
+unsigned MoveModeFocus(std::span<const uint8_t> view, unsigned focus, int horizontal, int vertical)
+{
+    const unsigned count = ModeWord(view.data() + 8);
+    // SinglePlayer selects CalcDistanceVerticalWrappingOnly. Its four touch
+    // panes share their X center and are disjoint along Y.
+    if (count == 4)
+        return horizontal || !vertical ? focus : (focus + count + vertical) % count;
+
+    // MainMenu selects CalcDistanceNoWrapping. The authored touch extents
+    // reject candidates that still overlap the departure center on an input axis.
+    const auto center = [view](unsigned index) {
+        std::array<float, 4> position;
+        std::memcpy(position.data(), view.data() + 16 + index * sizeof(position), sizeof(position));
+        return position;
+    };
+    const auto [x, y, halfWidth, halfHeight] = center(focus);
+    unsigned best = focus;
+    int bestScore = 0;
+    const float length = horizontal && vertical ? 1.41421356f : 1.0f;
+    for (unsigned next = 0; next < count; ++next) {
+        if (next == focus) continue;
+        const auto [nx, ny, nextWidth, nextHeight] = center(next);
+        const float dx = nx - x, dy = y - ny;
+        if ((horizontal && dx * horizontal <= std::max(halfWidth, nextWidth)) ||
+            (vertical && dy * vertical <= std::max(halfHeight, nextHeight))) continue;
+        const float forward = (dx * horizontal + dy * vertical) / length;
+        if (forward <= 0) continue;
+        const float lateral = (dx * vertical - dy * horizontal) / length;
+        const int score = int(forward + lateral * lateral);
+        if (best == focus || score < bestScore) {
+            best = next;
+            bestScore = score;
+        }
+    }
+    return best;
+}
 
 bool ValidateLicenceView(std::span<const uint8_t> view)
 {
@@ -641,6 +782,8 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
 
     constexpr float gridX = 226, gridY = 44, columnWidth = 62, rowHeight = 49;
     Batch batch;
+    if (screen == MenuScreen::Main || screen == MenuScreen::SinglePlayer)
+        return DrawMode(batch, ui, extras, page.Focus());
     if (screen == MenuScreen::Loading) {
         DrawChrome(batch, ui, 0);
         Text(batch, ui, "Loading race...", 240, 119, 1.42f, kWhite, true);

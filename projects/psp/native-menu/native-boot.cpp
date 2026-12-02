@@ -80,7 +80,9 @@ void Log(const char* event, unsigned value)
 MenuScreen AssetPack(MenuScreen screen)
 {
     switch (screen) {
-    case MenuScreen::Records: return MenuScreen::Licence;
+    case MenuScreen::Records:
+    case MenuScreen::Main:
+    case MenuScreen::SinglePlayer: return MenuScreen::Licence;
     case MenuScreen::Class:
     case MenuScreen::Drift: return MenuScreen::Cup;
     case MenuScreen::Loading: return MenuScreen::Start;
@@ -184,6 +186,44 @@ bool LoadUi(uint8_t* destination, MenuScreen screen)
            ValidateCupUi({destination, kCupUiBytes}, pack) &&
            (pack != MenuScreen::Kart || !std::memcmp(destination + kDriftStillOffset, "WCSTAT01", 8));
 }
+
+bool IsModePage(MenuScreen screen)
+{
+    return screen == MenuScreen::Main || screen == MenuScreen::SinglePlayer;
+}
+
+const char* ModeMoviePath(MenuScreen screen)
+{
+    return screen == MenuScreen::Main ? "main-menu.movie" : "single-player.movie";
+}
+
+class ModeView {
+public:
+    bool Load(MenuScreen screen)
+    {
+        const auto path = screen == MenuScreen::Main ? "main-menu.view" : "single-player.view";
+        const unsigned size = ModeViewBytes(screen);
+        SceIoStat stat{};
+        if (sceIoGetstat(path, &stat) < 0 || stat.st_size != size) return false;
+        auto data = std::unique_ptr<Block[]>(new (std::nothrow) Block[size / sizeof(Block)]);
+        if (!data) return false;
+        auto* pixels = reinterpret_cast<uint8_t*>(data.get());
+        if (!ReadAsset(pixels, path, size) || !ValidateModeView({pixels, size}, screen)) return false;
+        sceKernelDcacheWritebackRange(pixels, size);
+        data_ = std::move(data);
+        view_ = {pixels, size};
+        return true;
+    }
+
+    std::span<const uint8_t> Data() const { return view_; }
+
+private:
+    struct alignas(64) Block { uint8_t bytes[64]; };
+    static_assert(ModeViewBytes(MenuScreen::Main) % sizeof(Block) == 0);
+    static_assert(ModeViewBytes(MenuScreen::SinglePlayer) % sizeof(Block) == 0);
+    std::unique_ptr<Block[]> data_;
+    std::span<const uint8_t> view_;
+};
 
 uint16_t Read16(const uint8_t* at)
 {
@@ -340,8 +380,15 @@ public:
         screen_ = screen;
         extras_.cupResults = Profile().cups[request_.engine];
         page_.Reset(initial, available);
-        if (screen == MenuScreen::Drift) Log("drift-movie", movie_.Open("drift.movie"));
-        else movie_.Close();
+        extras_.modeView = {};
+        if (screen == MenuScreen::Drift) {
+            Log("drift-movie", movie_.Open("drift.movie"));
+        } else if (IsModePage(screen)) {
+            extras_.modeView = (screen == MenuScreen::Main ? mainView_ : singleView_).Data();
+            Log("mode-movie", movie_.Open(ModeMoviePath(screen)));
+        } else {
+            movie_.Close();
+        }
         enteredAt_ = sceKernelGetSystemTimeLow();
         frame_ = 0;
         Log("page", unsigned(screen));
@@ -367,7 +414,8 @@ public:
         if (frame_++ == 0) firstFrameAt_ = sceKernelGetSystemTimeLow();
         if (frame_ == 91) {
             Log("page-90-frame-us", sceKernelGetSystemTimeLow() - firstFrameAt_);
-            if (!extras_.movieFrame.empty()) Log("drift-movie-frame", movie_.Index());
+            if (!extras_.movieFrame.empty())
+                Log(IsModePage(screen_) ? "mode-movie-frame" : "drift-movie-frame", movie_.Index());
         }
         return true;
     }
@@ -470,6 +518,27 @@ private:
                 if (!RaceDrivers(engine)) classes &= ~(1u << engine);
         }
         return classes;
+    }
+
+    bool EnterMode(MenuScreen screen)
+    {
+        return Enter(screen, 0, (1u << ModeControlCount(screen)) - 1);
+    }
+
+    bool EnterTop()
+    {
+        if (!modeChecked_) {
+            modeChecked_ = true;
+            ModeView mainView, singleView;
+            MenuMovie movies;
+            if (!extras_.licenceView.empty() && extras_.licenceView[7] == '2' &&
+                mainView.Load(MenuScreen::Main) && singleView.Load(MenuScreen::SinglePlayer) &&
+                movies.Open(ModeMoviePath(MenuScreen::Main)) && movies.Open(ModeMoviePath(MenuScreen::SinglePlayer))) {
+                mainView_ = std::move(mainView);
+                singleView_ = std::move(singleView);
+            }
+        }
+        return mainView_.Data().empty() ? EnterClass() : EnterMode(MenuScreen::Main);
     }
 
     bool EnterClass()
@@ -620,6 +689,11 @@ private:
         const bool up = buttons & PSP_CTRL_UP, down = buttons & PSP_CTRL_DOWN;
         const auto current = page_.Focus();
         switch (screen_) {
+        case MenuScreen::Main:
+        case MenuScreen::SinglePlayer:
+            page_.MoveTo(MoveModeFocus(extras_.modeView, current, int(right) - int(left),
+                                       int(down) - int(up)), now);
+            break;
         case MenuScreen::Licence:
             if (extras_.licenceView.empty()) {
                 if (up || right) page_.MoveTo(4, now);
@@ -699,8 +773,11 @@ private:
             sceKernelExitGame();
             return false;
         case MenuScreen::Records: return ShowLicence(4);
-        case MenuScreen::Mii:
-        case MenuScreen::Class: return ShowLicence(licenceSlot_);
+        case MenuScreen::Main:
+        case MenuScreen::Mii: return ShowLicence(licenceSlot_);
+        case MenuScreen::SinglePlayer: return EnterMode(MenuScreen::Main);
+        case MenuScreen::Class:
+            return singleView_.Data().empty() ? ShowLicence(licenceSlot_) : EnterMode(MenuScreen::SinglePlayer);
         case MenuScreen::Driver: return EnterClass();
         case MenuScreen::Kart: return EnterDriver();
         case MenuScreen::Drift: return EnterKart();
@@ -720,11 +797,13 @@ private:
                 UseLicence(focus);
                 driverFocus_ = 0;
             }
-            return Profile().card.occupied || request_.guestMii >= 0 ? EnterClass() : EnterMii(1);
+            return Profile().card.occupied || request_.guestMii >= 0 ? EnterTop() : EnterMii(1);
         case MenuScreen::Mii:
             if (focus >= 10) return EnterMii(focus - 10);
             request_.guestMii = int(focus);
-            return EnterClass();
+            return EnterTop();
+        case MenuScreen::Main: return focus == 0 ? EnterMode(MenuScreen::SinglePlayer) : true;
+        case MenuScreen::SinglePlayer: return focus == 0 ? EnterClass() : true;
         case MenuScreen::Class:
             request_.engine = focus;
             return EnterDriver();
@@ -753,6 +832,8 @@ private:
     CourseRoster roster_;
     MenuExtras extras_;
     MenuMovie movie_;
+    ModeView mainView_, singleView_;
+    bool modeChecked_ = false;
     CupPage page_;
     PspRaceRequest request_;
     MenuScreen screen_{}, pack_{};
