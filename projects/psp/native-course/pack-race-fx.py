@@ -54,7 +54,13 @@ STARTUP_EFFECTS = (
     ("rk_start2", "rk_wave"),
     ("rk_startS", "rk_smokeDir"),
 )
-FX_PACK_TEXTURE_SIZE = 32
+
+# LoadEffects binds dust separately from the two Automatic drift slots.
+# Each side has kart, alternate vehicle and corresponding S resources.
+DRIFT_EFFECTS = (("rk_driftSmoke", "rk_smoke2"),) + tuple(
+    (f"rk_autoDrift{side}{variant}", "rk_flash")
+    for side in ("L", "R") for variant in ("", "S", "B", "BS")
+)
 
 
 def read_effect_entries(data, magic, resource_header_size):
@@ -301,7 +307,6 @@ def swizzle(pixels, row_bytes, height):
 
 
 def write_effect_pack(output, bindings, emitters, textures, decoder, scratch):
-    size = FX_PACK_TEXTURE_SIZE
     files = {}
     for emitter, texture in bindings:
         resource = bytes(emitters[emitter])
@@ -309,15 +314,19 @@ def write_effect_pack(output, bindings, emitters, textures, decoder, scratch):
             raise ValueError(f"effect emitter {emitter!r} does not reference {texture!r}")
         files[f"{emitter}.reff"] = resource
     for texture in sorted({texture for _, texture in bindings}):
-        rgba = decode_texture(textures[texture], decoder, scratch, size, size)
-        # Keep the original eight-bit intensity and alpha in GU_PSM_8888.
-        files[f"{texture}.rgba8"] = swizzle(rgba, size * 4, size)
+        resource = textures[texture]
+        width, height = struct.unpack_from(">HH", resource, 4)
+        if width not in (8, 16, 32, 64, 128, 256, 512) or height not in (8, 16, 32, 64, 128, 256, 512):
+            raise ValueError(f"effect texture {texture!r} has unsupported swizzle dimensions")
+        rgba = decode_texture(resource, decoder, scratch, width, height)
+        # Preserve the texture's eight-bit channels in GU_PSM_8888.
+        files[f"{texture}.rgba8"] = swizzle(rgba, width * 4, height)
     physics_cooker = Path(__file__).with_name("pack-physics-archives.py")
     pack_u8 = runpy.run_path(str(physics_cooker))["pack_u8"]
     output.write_bytes(pack_u8(files))
 
 
-def cook(common_path, decoder, source_report=None, exhaust_pack=None, startup_pack=None):
+def cook(common_path, decoder, source_report=None, exhaust_pack=None, startup_pack=None, drift_pack=None):
     menu_cooker = Path(__file__).resolve().parents[1] / "native-menu" / "pack-cup-page.py"
     extract = runpy.run_path(str(menu_cooker))["extract"]
     common = extract(common_path)
@@ -326,6 +335,7 @@ def cook(common_path, decoder, source_report=None, exhaust_pack=None, startup_pa
     pixels = bytearray(ATLAS_WIDTH * ATLAS_HEIGHT * 2)
     regions = bytearray()
     occupied = set()
+    packs = ((exhaust_pack, EXHAUST_EFFECTS), (startup_pack, STARTUP_EFFECTS), (drift_pack, DRIFT_EFFECTS))
     with tempfile.TemporaryDirectory() as scratch:
         for emitter, name, x, y, width, height in REGIONS:
             if name.encode("ascii") + b"\0" not in bytes(emitters[emitter]):
@@ -344,18 +354,15 @@ def cook(common_path, decoder, source_report=None, exhaust_pack=None, startup_pa
                     dest = ((y + row) * ATLAS_WIDTH + x + column) * 2
                     struct.pack_into("<H", pixels, dest, r | (g << 4) | (b << 8) | (a << 12))
             regions.extend(REGION.pack(x, y, width, height))
-        if exhaust_pack is not None:
-            write_effect_pack(exhaust_pack, EXHAUST_EFFECTS, emitters, textures, decoder, Path(scratch))
-        if startup_pack is not None:
-            write_effect_pack(startup_pack, STARTUP_EFFECTS, emitters, textures, decoder, Path(scratch))
+        for output, bindings in packs:
+            if output is not None:
+                write_effect_pack(output, bindings, emitters, textures, decoder, Path(scratch))
 
     pixel_offset = (HEADER.size + len(regions) + 63) & ~63
     header = HEADER.pack(b"WCRFX001", ATLAS_WIDTH, ATLAS_HEIGHT, len(REGIONS), pixel_offset)
     atlas = (header + regions).ljust(pixel_offset, b"\0") + swizzle(pixels, ATLAS_WIDTH * 2, ATLAS_HEIGHT)
     if source_report is not None:
-        extra_bindings = EXHAUST_EFFECTS if exhaust_pack is not None else ()
-        if startup_pack is not None:
-            extra_bindings += STARTUP_EFFECTS
+        extra_bindings = tuple(binding for output, bindings in packs if output is not None for binding in bindings)
         source_report.write_text(json.dumps(make_source_report(emitters, extra_bindings), indent=2) + "\n",
                                  encoding="utf-8")
     return atlas
@@ -372,10 +379,12 @@ def main():
                         help="optional U8 with authored exhaust emitters and swizzled RGBA8 smoke")
     parser.add_argument("--startup-pack", type=Path,
                         help="optional U8 with authored startup emitters and swizzled RGBA8 textures")
+    parser.add_argument("--drift-pack", type=Path,
+                        help="optional U8 with authored drift dust and Automatic drift effects")
     args = parser.parse_args()
     try:
         args.output.write_bytes(cook(args.common, args.decoder.resolve(strict=True),
-                                     args.source_report, args.exhaust_pack, args.startup_pack))
+                                     args.source_report, args.exhaust_pack, args.startup_pack, args.drift_pack))
     except (KeyError, OSError, subprocess.CalledProcessError, ValueError, struct.error) as error:
         parser.exit(1, f"pack-race-fx: {error}\n")
 
