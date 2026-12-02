@@ -1,4 +1,5 @@
 #include "kinoko-drive.h"
+#include "race-body-rumble.h"
 #include "race-log.h"
 
 #include <egg/core/ExpHeap.hh>
@@ -339,6 +340,11 @@ void KinokoDrive::UpdateKartMotion(const Kart::KartObject& kart, unsigned player
     const auto* move = kart.move();
     const int side = move->hopStickX();
     auto& driver = drivers_[player];
+    if (!kart.param()->isBike()) {
+        const auto& bsp = kart.param()->bsp();
+        driver.bodyRumble = RaceFx::StepBodyRumble(driver.bodyRumblePhase, bsp.rumbleSpeed,
+                                                  bsp.rumbleHeight, kart.scale().y);
+    }
     if (status.onBit(eStatus::DriftManual, eStatus::DriftAuto) && side) {
         if (side != driver.driftSide) driver.driftTicks = 0;
         driver.driftSide = side;
@@ -472,19 +478,24 @@ KinokoView KinokoDrive::View(bool rear) const
     return {ToPsp(camera->eye(rear)), ToPsp(target), params.fov};
 }
 
-ScePspFMatrix4 KinokoDrive::Model(unsigned player) const
+static ScePspFMatrix4 DrivePoseToPsp(const EGG::Matrix34f& pose)
 {
-    const auto& pose = Kart::KartObjectManager::Instance()->object(player)->pose();
     return {{pose[0, 0], pose[1, 0], pose[2, 0], 0},
             {pose[0, 1], pose[1, 1], pose[2, 1], 0},
             {pose[0, 2], pose[1, 2], pose[2, 2], 0},
             {pose[0, 3] * WiiToPsp, pose[1, 3] * WiiToPsp, pose[2, 3] * WiiToPsp, 1}};
 }
 
+ScePspFMatrix4 KinokoDrive::Model(unsigned player) const
+{
+    const auto& pose = Kart::KartObjectManager::Instance()->object(player)->pose();
+    return DrivePoseToPsp(RaceFx::ApplyBodyRumble(pose, drivers_[player].bodyRumble));
+}
+
 ScePspFMatrix4 KinokoDrive::Wheel(unsigned index, unsigned player) const
 {
     const auto* kart = Kart::KartObjectManager::Instance()->object(player);
-    auto pose = Model(player);
+    auto pose = DrivePoseToPsp(kart->pose());
     if (index < kart->param()->tireCount()) {
         const auto wheel = ToPsp(kart->wheelPos(index));
         pose.w = {wheel.x, wheel.y, wheel.z, 1};

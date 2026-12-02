@@ -63,6 +63,8 @@ private:
     };
     struct DriverMotion {
         int driftSide = 0, driftTicks = 0;
+        uint16_t bodyRumblePhase = 0;
+        float bodyRumble = 0.0f;
     };
     bool LoadWheelMotion();
     void UpdateKartMotion(const Kinoko::Kart::KartObject& kart, unsigned player);
