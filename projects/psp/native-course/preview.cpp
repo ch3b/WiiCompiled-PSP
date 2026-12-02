@@ -39,6 +39,7 @@
 #endif
 #if MKW_PSP_KINOKO
 #include "kinoko-drive.h"
+#include "race-leaderboard.h"
 #include "race-pause.h"
 #endif
 #else
@@ -1111,6 +1112,9 @@ static bool RunPreview()
     uint32_t trialStart = 0;
     bool trialLogged = false;
     bool resultsShown = false;
+    RaceLeaderboard leaderboard;
+    RaceLeaderboard::Row resultRows[2]{};
+    unsigned resultCount = 0;
 #endif
     constexpr bool culled = true;
 #else
@@ -1174,6 +1178,23 @@ static bool RunPreview()
             if (!resultsShown) {
                 resultsShown = true;
                 RaceLog("results-open race_ms=%u place=%u\n", driving.State().finishMs, driving.Place());
+                const unsigned count = driving.HasRival() ? 2 : 1;
+                const unsigned localRank = driving.Place();
+                if (localRank && localRank <= count && leaderboard.Load(pause.LeaderboardOffset())) {
+                    resultCount = count;
+                    const unsigned points = RaceLeaderboard::Points(count, localRank);
+                    resultRows[localRank - 1] = {race.driver, localRank, points, points};
+                    if (count == 2) {
+                        const unsigned rivalRank = 3 - localRank;
+                        const unsigned rivalPoints = RaceLeaderboard::Points(count, rivalRank);
+                        resultRows[rivalRank - 1] = {unsigned(rivalDriver), rivalRank, rivalPoints, rivalPoints};
+                    }
+                    for (unsigned i = 0; i < resultCount; ++i) {
+                        const auto& row = resultRows[i];
+                        RaceLog("results-row rank=%u driver=%u race_points=%u cup_points=%u\n",
+                                row.rank, row.driver, row.racePoints, row.cupPoints);
+                    }
+                }
 #if MKW_PSP_RACE_BENCH
                 resultsOpenedAt = sceKernelGetSystemTimeLow();
 #endif
@@ -1605,7 +1626,8 @@ static bool RunPreview()
         hud.Draw(driving.RaceTimeMs(), driving.Lap(), driving.GrandPrix() ? 0 : driving.Items(),
                  kart.position, results,
                  driving.GrandPrix() ? race.driver : 7u, rivalSlot ? &rivalPosition : nullptr, rivalDriver);
-        if (driving.GrandPrix()) hud.DrawGrandPrix(items.HudItem(driving.Items()), driving.Place(), results);
+        if (results && resultCount) leaderboard.Draw(resultRows, resultCount);
+        else if (driving.GrandPrix()) hud.DrawGrandPrix(items.HudItem(driving.Items()), driving.Place(), results);
         if (!results) {
             if (pause.Active()) pause.Draw();
             else hud.DrawBanner(driving.Banner());

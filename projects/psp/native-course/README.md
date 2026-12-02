@@ -201,9 +201,11 @@ the 512-texel reference cooker for frame and image comparisons.
 
 Grand Prix ends when the local player crosses the finish line. If the rival
 crosses first, the local player keeps racing. Final placement uses recorded
-finish time and is held through the finish cue and Results. Results shows the
-final place and elapsed time. Once it opens, a fresh Cross or
-Circle press continues to Licence.
+finish time and is held through the finish cue and Results. The current
+Mushroom Cup opener shows each active entrant's final rank, portrait, race
+points and cup total alongside the local finish time. The rows use the
+supplied Grand Prix results layout, driver portraits and localized messages.
+A fresh Cross or Circle press continues to Licence.
 
 The opt-in `qa-kinoko-ghost.rkg` plays Luigi Circuit ghost input with its
 recorded vehicle physics and Time Trial inventory rules for replay comparison. The preview still draws the fixed Standard Kart M
