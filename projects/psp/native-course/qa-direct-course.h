@@ -1,6 +1,9 @@
 #pragma once
 
 #include <charconv>
+#include <cstdio>
+#include <cstring>
+#include <memory>
 #include <string_view>
 
 #include "../native-menu/native-boot.h"
@@ -34,6 +37,15 @@ inline bool Parse(std::string_view text, Selection& output)
         return false;
     output = selection;
     return true;
+}
+
+inline bool IsPackedPhysicsArchive(const char* path)
+{
+    const std::unique_ptr<std::FILE, decltype(&std::fclose)> file(std::fopen(path, "rb"), &std::fclose);
+    constexpr unsigned char U8Magic[]{0x55, 0xaa, 0x38, 0x2d};
+    unsigned char header[32];
+    return file && std::fread(header, sizeof(header), 1, file.get()) == 1 &&
+        std::memcmp(header, U8Magic, sizeof(U8Magic)) == 0;
 }
 
 bool Run(const Selection& selection);
