@@ -200,12 +200,21 @@ textures, preserving all 1,024 horizontal texels. `PSP_FULL_ROAD=0` selects
 the 512-texel reference cooker for frame and image comparisons.
 
 Grand Prix ends when the local player crosses the finish line. If the rival
-crosses first, the local player keeps racing. Final placement uses recorded
-finish time and is held through the finish cue and Results. The current
-Mushroom Cup opener shows each active entrant's final rank, portrait, race
-points and cup total. The rows use the supplied Grand Prix results layout,
-driver portraits, localized messages and entrance animation. A fresh Cross
-or Circle press continues to Licence.
+crosses first, the local player keeps racing. Final placement uses the native
+race order and is held through the finish cue. Race results show the recorded
+finish times, earned points and totals. Cup standings list the same entrants
+in cup-points order. Both tables use the supplied Grand Prix layout, portraits,
+messages and row animations. A fresh Cross, Circle or Start edge can advance a
+settled table. Each table also has the source's timed progression.
+
+The end menu uses the supplied Grand Prix button variants. Select Next Race
+with Cross to load Moo Moo Meadows while keeping the kart selection and cup
+points. Select Quit and confirm Yes to return to Licence. The package includes
+the Mushroom Cup opener and Moo Moo Meadows. The native cooker stops at
+Mushroom Gorge's environment-specular crystal material pending its render binding.
+The runner enables Next Race only when the next package is present. Replay
+also requires a native playback binding. Set `PSP_GRAND_PRIX_CUP=0` when
+building an opener-only package into an empty output directory.
 
 The opt-in `qa-kinoko-ghost.rkg` plays Luigi Circuit ghost input with its
 recorded vehicle physics and Time Trial inventory rules for replay comparison. The preview still draws the fixed Standard Kart M
@@ -244,10 +253,9 @@ python3 projects/psp/native-course/pack-bench-route.py \
     /path/to/beginner_course.szs /path/to/qa-gp-route.bin 0 4 3 1
 ```
 
-Add the `qa-gp-finish-flow` marker to wait on the summary, continue, and
-render the first frame of Licence before the benchmark exits. Write
-`manual` into the marker to leave Results open for a normal Cross or Circle
-press while keeping the same driving route.
+Write `manual` to `qa-gp-finish-flow` to keep the benchmark on the Grand Prix
+post-race path. The opener uses the steering fixture, the post-race pages
+read real controller edges, and the second course uses live driving input.
 
 In PSPLINK, use Start and confirm Quit to end an active Grand Prix
 test early. Circle exits the ghost stress test. After the module exits
@@ -256,10 +264,9 @@ PSPLINK bootstrap screen for the next test.
 
 The launcher build uses the ordinary controls.
 
-This is the solo Luigi Circuit Grand Prix implementation. The remaining cup
-races and standings, item use, broader driver and vehicle selection,
-Mirror geometry, race effects, the opening flyover, AI, sound and hardware
-timing remain open.
+The Grand Prix flow supports Luigi Circuit and the transition to Moo Moo Meadows.
+Later Mushroom Cup courses, the cup award ceremony, Mirror geometry, the opening
+flyover, full CPU behaviour and sound remain open.
 
 #### Starter roster for 50cc
 

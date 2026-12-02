@@ -7,127 +7,55 @@ import struct
 
 _cup = runpy.run_path(str(Path(__file__).with_name("pack-cup-page.py")))
 extract, sections, texture = (_cup[name] for name in ("extract", "sections", "texture"))
+_source = runpy.run_path(str(Path(__file__).with_name("wii-ui-source.py")))
+chunks, pane, controls, pane_transforms, picture, text_material, raster = (
+    _source[name] for name in ("chunks", "pane", "controls", "pane_transforms", "picture", "text_material", "raster")
+)
 WIDTH, HEIGHT = 512, 256
 HEADER = 512
 
 
-def chunks(data):
-    return list(sections(data, *struct.unpack_from(">HH", data, 12)))
+def atlas_picture(art, layer, x, y, width, height):
+    if x + width > WIDTH or y + height > HEIGHT:
+        raise ValueError("Licence picture exceeds its atlas")
+    pixels = raster((layer,), layer[0], width, height)
+    for row in range(height):
+        at = (y + row) * WIDTH + x
+        art[at:at + width] = pixels[row * width:(row + 1) * width]
 
 
-def pane(data, name):
-    record = next(p for kind, p in chunks(data)
-                  if kind in (b"pan1", b"pic1", b"txt1") and bytes(p[4:20]).split(b"\0", 1)[0] == name)
-    x, y, _, rx, ry, rz, sx, sy, width, height = struct.unpack_from(">10f", record, 28)
-    if rx or ry or rz:
-        raise ValueError(f"rotated Licence pane {name!r}")
-    return record, (x, y, sx, sy, width, height)
+def chrome(title, canvas_width, image_width):
+    layers = []
+    padding = (image_width - canvas_width) / 2
+    for name in ("Top", "Bottom"):
+        layout = title[f"bg/blyt/obi_{name.lower()}.brlyt"]
+        control_name = f"MenuObi{name}"
+        x, y, sx, sy = next(controls(title[f"bg/ctrl/{control_name}.brctr"],
+                                      (control_name.encode("ascii"),)))
+        x *= image_width / canvas_width
+        transforms = pane_transforms(layout)
+        for pane_name in (b"obi_base_l", b"obi_base_r", b"obi_base_c", b"check"):
+            px, py, psx, psy = transforms[pane_name]
+            if pane_name == b"check":
+                px += padding
+            else:
+                px -= padding * (1 - psx)
+            transform = (x + sx * px, y + sy * py, sx * psx, sy * psy)
+            layer = picture(layout, title, "bg/timg/", pane_name, transform)
+            layers.append(layer)
+            (left, top, width, height), uv, *style = layer
+            # The solid ends continue to the display edges on the widescreen canvas.
+            half = image_width / 2
+            if pane_name == b"obi_base_l" and left > -half:
+                edge = (*uv[:2], *uv[:2], *uv[4:6], *uv[4:6])
+                layers.append(((-half, top, left + half, height), edge, *style))
+            if pane_name == b"obi_base_r" and left + width < half:
+                edge = (*uv[2:4], *uv[2:4], *uv[6:8], *uv[6:8])
+                layers.append(((left + width, top, half - left - width, height), edge, *style))
+    return layers
 
 
-def controls(data, expected):
-    """Read the first display transform in each named BRCTR variant."""
-    offset, strings = struct.unpack_from(">HH", data, 14)
-    header, count, size = struct.unpack_from(">HHH", data, offset)
-    if count != len(expected) or size < header + 60 * count:
-        raise ValueError("unexpected Licence BRCTR variant table")
-    for index, name in enumerate(expected):
-        record = offset + header + 60 * index
-        label = bytes(data[strings + struct.unpack_from(">H", data, record)[0]:]).split(b"\0", 1)[0]
-        if label != name:
-            raise ValueError(f"expected Licence variant {name!r}, got {label!r}")
-        x, y, angle, sx, sy = struct.unpack_from(">5f", data, record + 12)
-        if angle:
-            raise ValueError("rotated Licence control")
-        yield x, y, sx, sy
-
-
-def pane_transforms(layout):
-    transforms = {}
-    parents = [(0.0, 0.0, 1.0, 1.0)]
-    for kind, p in chunks(layout):
-        if kind in (b"pan1", b"pic1", b"txt1"):
-            name = bytes(p[4:20]).split(b"\0", 1)[0]
-            px, py, psx, psy = parents[-1]
-            x, y, _, rx, ry, rz, sx, sy = struct.unpack_from(">8f", p, 28)
-            if rx or ry or rz:
-                raise ValueError(f"rotated Licence pane {name!r}")
-            last = (px + x * psx, py + y * psy, psx * sx, psy * sy)
-            transforms[name] = last
-        elif kind == b"pas1":
-            parents.append(last)
-        elif kind == b"pae1":
-            parents.pop()
-    return transforms
-
-
-def picture(layout, textures, prefix, name, transform):
-    p, (_, _, _, _, w, h) = pane(layout, name)
-    x, y, sx, sy = transform
-    w, h = w * sx, h * sy
-    origin = p[1]
-    bounds = (x - w * (origin % 3) / 2, y + h * (origin // 3) / 2, w, h)
-    resource = dict(chunks(layout))
-    materials = resource[b"mat1"]
-    mat = struct.unpack_from(">H", p, 84)[0]
-    at = struct.unpack_from(">I", materials, 4 + 4 * mat)[0] - 8
-    if p[86] != 1 or (materials[at + 63] & 15) != 1:
-        raise ValueError(f"unsupported texture layer {name!r}")
-    image, wrap_x, wrap_y = struct.unpack_from(">HBB", materials, at + 64)
-    names = resource[b"txl1"]
-    index = struct.unpack_from(">I", names, 4 + 8 * image)[0] + 4
-    filename = bytes(names[index:]).split(b"\0", 1)[0].decode("ascii")
-    uv = struct.unpack_from(">8f", p, 88)
-    tev = struct.unpack_from(">8h", materials, at + 20)
-    colors = struct.unpack_from(">16B", p, 68)
-    return bounds, uv, tev, colors, texture(textures[prefix + filename]), (wrap_x, wrap_y), p[2] / 255
-
-
-def text_material(layout, record):
-    materials = dict(chunks(layout))[b"mat1"]
-    mat = struct.unpack_from(">H", record, 72)[0]
-    offset = struct.unpack_from(">I", materials, 4 + 4 * mat)[0] - 8
-    return struct.unpack_from(">8h", materials, offset + 20)
-
-
-def raster(layers, rect, width, height, opaque=False):
-    def coord(value, size, mode):
-        value = int(value * size // 1)
-        if mode == 1:
-            return value % size
-        if mode == 2:
-            tile = value % (2 * size)
-            return min(tile, 2 * size - tile - 1)
-        return min(size - 1, max(0, value))
-
-    result = []
-    left, top, area_w, area_h = rect
-    for iy in range(height):
-        y = top - (iy + 0.5) / height * area_h
-        for ix in range(width):
-            x = left + (ix + 0.5) / width * area_w
-            alpha = float(opaque)
-            rgb = [15.0 * alpha] * 3
-            for (x0, y0, w, h), uv, tev, colors, (tw, th, sample), (wx, wy), opacity in layers:
-                u, v = (x - x0) / w, (y0 - y) / h
-                if not (0 <= u < 1 and 0 <= v < 1):
-                    continue
-                weights = ((1 - u) * (1 - v), u * (1 - v), (1 - u) * v, u * v)
-                tx = sum(weights[i] * uv[2 * i] for i in range(4))
-                ty = sum(weights[i] * uv[2 * i + 1] for i in range(4))
-                p = sample(coord(tx, tw, wx), coord(ty, th, wy))
-                mapped = [min(255, max(0, tev[c] + (tev[c + 4] - tev[c]) *
-                                       ((p >> (4 * c)) & 15) / 15)) for c in range(4)]
-                modulate = [sum(weights[i] * colors[4 * i + c] for i in range(4)) / 255 for c in range(4)]
-                a = opacity * mapped[3] * modulate[3] / 255
-                for c in range(3):
-                    rgb[c] = rgb[c] * (1 - a) + mapped[c] / 17 * modulate[c] * a
-                alpha = alpha * (1 - a) + a
-            result.append((round(15 * alpha) << 12) |
-                          (sum(round(value / alpha) << (c * 4) for c, value in enumerate(rgb)) if alpha else 0))
-    return result
-
-
-def backdrop(english):
+def backdrop(english, title):
     layout = english["title/blyt/title_boke.brlyt"]
     canvas = pane(layout, b"RootPane")[1]
     transforms = pane_transforms(layout)
@@ -135,6 +63,7 @@ def backdrop(english):
               for name in (b"title", b"chara", b"line")]
     # Use the original widescreen image extent and vertical canvas coordinates.
     image_width, canvas_height = layers[0][0][2], canvas[5]
+    layers.extend(chrome(title, canvas[4], image_width))
     pixels = raster(layers, (-image_width / 2, canvas_height / 2, image_width, canvas_height),
                     WIDTH, HEIGHT, opaque=True)
     return canvas[4], canvas_height, image_width, pixels
@@ -197,68 +126,16 @@ def new_glyphs(font, art, label, material):
 
 
 def bake_label(font, label, font_size, material, art, x, y):
-    """Evaluate the source BRFNT glyphs and pane material at PSP pixel size."""
-    resource = dict(chunks(font))
-    cw, ch, _, _, sheet_bytes, sheets, fmt, cols, rows, sheet_w, _, sheet = struct.unpack_from(
-        ">4BI6HI", resource[b"TGLP"])
-    if fmt != 2:
-        raise ValueError("expected an IA4 English bitmap font")
-    indices = {}
-    for kind, cmap in chunks(font):
-        if kind != b"CMAP":
-            continue
-        first, last, method = struct.unpack_from(">HHH", cmap)
-        if method == 0:
-            start = struct.unpack_from(">H", cmap, 12)[0]
-            indices.update((c, start + c - first) for c in range(first, last + 1))
-        elif method == 2:
-            n = struct.unpack_from(">H", cmap, 12)[0]
-            indices.update(struct.iter_unpack(">HH", cmap[14:14 + 4 * n]))
-    cwdh = resource[b"CWDH"]
-    first, last = struct.unpack_from(">HH", cwdh)
-    sx, sy = font_size[0] / cw, font_size[1] / ch
-    height = math.ceil(font_size[1])
-    if not 0 < height <= 32:
+    width, height = _source["bake_label"](font, label, font_size, material, art, x, y, WIDTH, HEIGHT)
+    if height > 32:
         raise ValueError("Licence label exceeds its atlas row")
-    cursor = 0.0
-    width = 0
-    for letter in label:
-        glyph = indices[ord(letter)]
-        if not first <= glyph <= last:
-            raise ValueError(f"no BRFNT metrics for {letter!r}")
-        left, inner, advance = struct.unpack_from(">bBB", cwdh, 8 + 3 * (glyph - first))
-        sheet_index, cell = divmod(glyph, cols * rows)
-        if sheet_index >= sheets:
-            raise ValueError("missing BRFNT sheet")
-        start_x = (cw + 1) * (cell % cols) + 1
-        start_y = (ch + 1) * (cell // cols) + 1
-        if letter != " ":
-            start = max(0, math.ceil(cursor + left * sx - 0.5))
-            end = math.ceil(cursor + (left + inner) * sx - 0.5)
-            if x + end > WIDTH or y + height > HEIGHT:
-                raise ValueError("Licence label exceeds its atlas")
-            for iy in range(height):
-                py = min(ch - 1, int((iy + 0.5) / sy))
-                for ix in range(start, end):
-                    px = min(inner - 1, max(0, int((ix + 0.5 - cursor) / sx) - left))
-                    at = _cup["texel"](font, sheet + sheet_index * sheet_bytes, sheet_w,
-                                       start_x + px, start_y + py, 8, 4, 1)
-                    value = font[at]
-                    samples = (value & 15,) * 3 + (value >> 4,)
-                    mapped = [material[i] + (material[i + 4] - material[i]) * channel / 15
-                              for i, channel in enumerate(samples)]
-                    color = sum(round(min(255, max(0, c)) / 17) << (4 * i)
-                                for i, c in enumerate(mapped))
-                    art[(y + iy) * WIDTH + x + ix] = color
-            width = max(width, end)
-        cursor += advance * sx
-    return max(width, math.ceil(cursor)), height
+    return width, height
 
 
 def pack(ui, out):
     title, english = (extract(ui / f"{name}.szs") for name in ("Title", "Title_E"))
     fonts = extract(ui / "Font.szs")
-    width, height, image_width, background = backdrop(english)
+    width, height, image_width, background = backdrop(english, title)
     top, bottom = [title[f"button/blyt/common_w076_license_icon_tex_{p}.brlyt"] for p in ("top", "bottom")]
     _, frame = pane(top, b"waku")
     active, inactive = [authored_scale(title[f"button/anim/common_w076_license_icon_tex_top_{key}.brlan"])
@@ -303,18 +180,63 @@ def pack(ui, out):
     messages = dict(_cup["messages"](english["message/Common.bmg"]))
     messages.update(_cup["messages"](english["message/Menu.bmg"]))
     fallback = fonts["kart_kanji_font.brfnt"]
-    for path, label, x, y, scale in (
-        ("bg/blyt/obi_top_text.brlyt", messages[2104], 256, 160, 1.0),
-        ("button/blyt/open_icon_option.brlyt", messages[7000], 256, 192, 0.8 * 1.2),
-        ("button/blyt/common_w008_back.brlyt", messages[2001].removeprefix("←"), 256, 224, 1.0),
+    image_x, image_y = 480 / image_width, 272 / height
+    for path, name, label, x, y, (sx, sy) in (
+        ("bg/blyt/obi_top_text.brlyt", b"text", messages[2104], 256, 160, (1.0, 1.0)),
+        ("button/blyt/open_icon_option.brlyt", b"text", messages[7000], 256, 192,
+         option_transforms[b"text"][2:]),
+        ("button/blyt/common_w008_back.brlyt", b"text", messages[2001].removeprefix("←"), 256, 224,
+         (1.0, 1.0)),
+        ("button/blyt/open_icon_option.brlyt", b"text_shadow", messages[7000], 384, 192,
+         option_transforms[b"text_shadow"][2:]),
     ):
         layout = title[path]
-        record, _ = pane(layout, b"text")
+        record, _ = pane(layout, name)
         fw, fh = struct.unpack_from(">2f", record, 92)
-        geometry.extend(bake_label(fallback, label, (fw * 480 / image_width * scale,
-                                                   fh * 272 / height * scale),
+        geometry.extend(bake_label(fallback, label, (fw * image_x * sx, fh * image_y * sy),
                                    text_material(layout, record), art, x, y))
-    header = (b"WCLCV001" + struct.pack("<" + "f" * len(geometry), *geometry)).ljust(HEADER, b"\0")
+    geometry.append(option_transforms[b"text_shadow"][1])
+    geometry.extend(next(controls(title["bg/ctrl/MenuObiTitleText.brctr"], (b"MenuObiTitleText",)))[:2])
+    for index, name in enumerate((b"class_50", b"class_100", b"class_150", b"mirror")):
+        record, coords = pane(top, name)
+        fw, fh = struct.unpack_from(">2f", record, 92)
+        bounds = bake_label(fallback, messages[3411 + index], (fw * image_x, fh * image_y),
+                            text_material(top, record), art, 0, 192 + index * 16)
+        geometry.extend((coords[0] - frame[0], coords[1] - frame[1], *bounds))
+    card_transforms = pane_transforms(top)
+    frame_x, frame_y, frame_sx, frame_sy = card_transforms[b"waku"]
+    for index, name in enumerate((b"n_0_kinoko", b"n_1_flower", b"n_2_star", b"n_3_special",
+                                  b"r_0_koura", b"r_1_banana", b"r_2_konoha", b"r_3_thunder",
+                                  b"n_2_hatena")):
+        transform = card_transforms[name]
+        layer = picture(top, title, "button/timg/", name, transform)
+        atlas_picture(art, layer, 16 * index, 168, 14, 14)
+        if index < 8:
+            geometry.extend(((transform[0] - frame_x) / frame_sx, (transform[1] - frame_y) / frame_sy))
+
+    back = title["button/blyt/common_w008_back.brlyt"]
+    transforms = pane_transforms(back)
+    plate = picture(back, title, "button/timg/", b"window_00", transforms[b"window_00"])
+    left, upper, plate_w, plate_h = plate[0]
+    bx, by, bsx, bsy = next(controls(title["button/ctrl/Back.brctr"], (b"ButtonBack",)))
+    dst_w, dst_h = math.ceil(plate_w * bsx * image_x), math.ceil(plate_h * bsy * image_y)
+    atlas_picture(art, plate, 144, 224, dst_w, dst_h)
+    geometry.extend((240 + bx * 480 / width + left * bsx * image_x,
+                     136 - (by + upper * bsy) * image_y, dst_w, dst_h))
+    record, _ = pane(back, b"text")
+    fw, fh = struct.unpack_from(">2f", record, 92)
+    geometry.extend(bake_label(fallback, messages[2001][0], (fw * image_x, fh * image_y),
+                               text_material(back, record), art, 384, 224))
+
+    portrait = picture(top, title, "button/timg/", b"mii", card_transforms[b"mii"])
+    left, upper, portrait_w, portrait_h = portrait[0]
+    atlas_picture(art, portrait, 448, 128, 64, 64)
+    geometry.extend(((left - frame_x) / frame_sx, (upper - frame_y) / frame_sy,
+                     portrait_w / frame_sx, portrait_h / frame_sy))
+    header = b"WCLCV002" + struct.pack("<" + "f" * len(geometry), *geometry)
+    if len(header) > HEADER:
+        raise ValueError("Licence geometry exceeds its view header")
+    header = header.ljust(HEADER, b"\0")
     with out.open("wb") as file:
         file.write(header)
         for pixels in (background, art):

@@ -16,6 +16,7 @@
 
 class RacePause {
 public:
+    enum class EndAction { None, Next, Quit };
     ~RacePause() { free(pixels_); }
 
     bool Load()
@@ -26,8 +27,9 @@ public:
         constexpr unsigned bytes = Size * Size * sizeof(uint16_t);
         pixels_ = static_cast<uint16_t*>(memalign(64, bytes));
         const bool headerRead = pixels_ && fread(magic, sizeof(magic), 1, file) == 1;
-        authored_ = headerRead && std::memcmp(magic, "WCPAUSE3", sizeof(magic)) == 0;
-        const unsigned regionCount = authored_ ? 7 : 9;
+        endMenu_ = headerRead && std::memcmp(magic, "WCPAUSE4", sizeof(magic)) == 0;
+        authored_ = endMenu_ || (headerRead && std::memcmp(magic, "WCPAUSE3", sizeof(magic)) == 0);
+        const unsigned regionCount = endMenu_ ? 10 : authored_ ? 7 : 9;
         const bool ok = headerRead && (authored_ || std::memcmp(magic, "WCPAUSE1", sizeof(magic)) == 0) &&
             fread(&width_, sizeof(width_), 1, file) == 1 && fread(&height_, sizeof(height_), 1, file) == 1 &&
             fread(points_, sizeof(points_), 1, file) == 1 &&
@@ -36,6 +38,7 @@ public:
                             fread(&captionScale_, sizeof(captionScale_), 1, file) == 1 &&
                             fread(&questionScale_, sizeof(questionScale_), 1, file) == 1 &&
                             fread(&captionColor_, sizeof(captionColor_), 1, file) == 1)) &&
+            (!endMenu_ || fread(endPoints_, sizeof(endPoints_), 1, file) == 1) &&
             fread(regions_, sizeof(Region), regionCount, file) == regionCount && fread(pixels_, bytes, 1, file) == 1;
         if (ok && authored_) leaderboardOffset_ = ftell(file);
         fclose(file);
@@ -47,6 +50,9 @@ public:
                 return false;
         }
         for (const auto& point : points_) {
+            if (!std::isfinite(point.x) || !std::isfinite(point.y)) return false;
+        }
+        for (const auto& point : endPoints_) {
             if (!std::isfinite(point.x) || !std::isfinite(point.y)) return false;
         }
         if (authored_) {
@@ -61,6 +67,33 @@ public:
 
     bool Active() const { return active_; }
     long LeaderboardOffset() const { return leaderboardOffset_; }
+
+    bool HasEndMenu() const { return endMenu_; }
+
+    EndAction UpdateEnd(unsigned pressed, bool final, bool canAdvance)
+    {
+        const bool back = pressed & PSP_CTRL_CIRCLE;
+        const bool accept = pressed & PSP_CTRL_CROSS;
+        const bool up = pressed & PSP_CTRL_UP;
+        const bool down = pressed & PSP_CTRL_DOWN;
+        if (confirm_) {
+            if (back || (accept && !(up || down))) {
+                confirm_ = false;
+                if (yes_ && !back) return EndAction::Quit;
+            } else if (up != down) {
+                yes_ = up;
+            }
+        } else if (up || down) {
+            if (!final && up != down) endQuit_ = down;
+        } else if (accept && !back) {
+            if (!endQuit_ && canAdvance) return EndAction::Next;
+            if (endQuit_) {
+                confirm_ = true;
+                yes_ = false;
+            }
+        }
+        return EndAction::None;
+    }
 
     bool Update(unsigned pressed, unsigned stage, unsigned raceMs)
     {
@@ -111,7 +144,8 @@ public:
         return true;
     }
 
-    void Draw(bool results = false, bool dim = true) const
+    void Draw(bool results = false, bool dim = true, bool end = false,
+              bool final = false, bool canAdvance = true, bool tableOnly = false) const
     {
         struct Vertex { float u, v; uint32_t color; float x, y, z; };
         auto* vertices = static_cast<Vertex*>(sceGuGetMemory(16 * sizeof(Vertex)));
@@ -120,16 +154,19 @@ public:
             vertices[used++] = {float(r.x), float(r.y), color, x, y, 0};
             vertices[used++] = {float(r.x + r.w), float(r.y + r.h), color, x + w, y + h, 0};
         };
-        auto bar = [&](Point p, bool focused, unsigned label) {
+        auto bar = [&](Point p, bool focused, unsigned label, bool enabled = true) {
             const float scale = focused ? 1.0f : .9f;
             const float w = width_ * scale, h = height_ * scale;
-            sprite(regions_[focused], p.x - w / 2, p.y - h / 2, w, h, 0xffffffff);
+            sprite(regions_[focused], p.x - w / 2, p.y - h / 2, w, h, enabled ? 0xffffffff : 0x80ffffff);
             const auto& r = regions_[label];
             const float textWidth = r.w * captionScale_.x * scale, textHeight = r.h * captionScale_.y * scale;
-            sprite(r, p.x - textWidth / 2, p.y - textHeight / 2, textWidth, textHeight, captionColor_);
+            sprite(r, p.x - textWidth / 2, p.y - textHeight / 2, textWidth, textHeight,
+                   enabled ? captionColor_ : captionColor_ & 0x80ffffff);
         };
         if (dim) sprite({0, 0, 0, 0}, 0, 0, 480, 272, 0x8a000000);
-        if (results) {
+        if (tableOnly) {
+            // The leaderboard uses the same GU overlay state without a button.
+        } else if (results) {
             bar({240, 194}, true, 2);
         } else if (confirm_ && authored_) {
             const auto& r = regions_[4];
@@ -150,6 +187,12 @@ public:
                 const auto& r = regions_[7 + i];
                 sprite(r, x - r.w * .6f, 171, r.w * 1.2f, r.h * 1.2f, captionColor_);
             }
+        } else if (end && endMenu_) {
+            const auto* points = endPoints_ + (final ? 3 : 0);
+            bar(points[0], !endQuit_, final ? 9 : 7, canAdvance);
+            // Replay playback has no native binding.
+            bar(points[1], false, 8, false);
+            if (!final) bar(points[2], endQuit_, 3);
         } else {
             bar(points_[0], !quit_, 2);
             bar(points_[1], quit_, 3);
@@ -166,7 +209,7 @@ public:
         sceGuTexWrap(GU_CLAMP, GU_CLAMP);
         sceGuTexFilter(GU_NEAREST, GU_NEAREST);
         sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
-        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+        if (used) sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
                        used, nullptr, vertices);
     }
 
@@ -181,12 +224,12 @@ private:
     struct Region { uint16_t x, y, w, h; };
     float width_ = 0, height_ = 0;
     Point points_[2]{};
-    Point quitPoints_[2]{}, question_{};
+    Point quitPoints_[2]{}, question_{}, endPoints_[5]{};
     Point captionScale_{1.2f, 1.2f}, questionScale_{};
-    Region regions_[9]{};
+    Region regions_[10]{};
     uint32_t captionColor_ = 0xff202020;
     uint16_t* pixels_ = nullptr;
     long leaderboardOffset_ = 0;
-    bool authored_ = false;
+    bool authored_ = false, endMenu_ = false, endQuit_ = false;
     bool active_ = false, quit_ = false, confirm_ = false, yes_ = false;
 };

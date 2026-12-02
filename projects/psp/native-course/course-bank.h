@@ -82,12 +82,12 @@ struct RacerPair {
 // slot is its scenario index plus one. Copy the parcels directly into the
 // retained renderer buffer.
 template <class Storage>
-Loaded Load(Storage& storage, std::span<const RacerPair> field)
+Loaded Load(Storage& storage, std::span<const RacerPair> field, const char* coursePath = "course.psp")
 {
     if (field.empty() || field.size() > MaxRacers) return {};
     PspKartBank::Bank bank;
     if (!bank.Load()) return {};
-    const std::unique_ptr<std::FILE, decltype(&std::fclose)> course(std::fopen("course.psp", "rb"), &std::fclose);
+    const std::unique_ptr<std::FILE, decltype(&std::fclose)> course(std::fopen(coursePath, "rb"), &std::fclose);
     if (!course || std::fseek(course.get(), 0, SEEK_END)) return {};
     const auto size = std::ftell(course.get());
     if (size <= 0 || size > long(MaxBytes)) return {};
@@ -172,14 +172,14 @@ Loaded Load(Storage& storage, std::span<const RacerPair> field)
 }
 
 template <class Storage>
-Loaded Load(Storage& storage, unsigned driver, unsigned vehicle)
+Loaded Load(Storage& storage, unsigned driver, unsigned vehicle, const char* coursePath = "course.psp")
 {
     if (driver >= PspKartBank::DriverCount || vehicle >= PspKartBank::VehicleCount) return {};
     const RacerPair field[] = {
         {uint8_t(driver), uint8_t(vehicle)},
         {uint8_t(driver == 0 ? 7 : 0), 1},
     };
-    return Load(storage, std::span<const RacerPair>(field));
+    return Load(storage, std::span<const RacerPair>(field), coursePath);
 }
 
 } // namespace PspCourseBank

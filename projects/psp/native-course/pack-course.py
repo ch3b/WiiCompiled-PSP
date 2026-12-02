@@ -95,13 +95,20 @@ def uv_for(geometry, layer):
     texcoord = layer.coordinates - 5
     if layer.map_mode != 0 or texcoord not in range(len(geometry.texcoords)):
         raise ValueError(f"unsupported base coordinates for {geometry.name}")
-    if layer.rotation:
-        raise ValueError(f"unexpected texture rotation in {geometry.name}")
     stream = geometry.texcoords[texcoord]
     coords = stream.points[stream.face_indices].copy()
     # ABMatt exposes OBJ-style v. DDS/GX and the PSP sample from the top.
     coords[..., 1] = 1 - coords[..., 1]
-    return coords * layer.scale + layer.translation
+    if not layer.rotation:
+        return coords * layer.scale + layer.translation
+    if layer.parent.textureMatrixMode != 0 or tuple(layer.translation) != (0.0, 0.0):
+        raise ValueError(f"unsupported rotated texture matrix in {geometry.name}")
+    # NW4R Maya rotates about the unit center, then applies the scaled origin.
+    sine, cosine = np.sin(np.deg2rad(layer.rotation)), np.cos(np.deg2rad(layer.rotation))
+    sx, sy = layer.scale
+    return (coords - .5) @ np.array(((sx * cosine, -sy * sine), (sx * sine, sy * cosine))) + (
+        sx * .5, 1 - sy * .5,
+    )
 
 
 def sample_light(image, coords):
@@ -383,7 +390,10 @@ def add_vehicle(archive_path, decoder, directory, textures, batches, slot, stock
                               wheel=wheel, driver_frame=frame_id if clip else 0, kart_slot=slot)
 
 
-def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, variants=(), bank=None, common=None):
+def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, variants=(), bank=None, common=None,
+         banked_scenery=False):
+    if banked_scenery and (kart or variants or bank):
+        raise ValueError("banked scenery uses an existing kart bank")
     if (variants or bank) and not (kart and stock_pose):
         raise ValueError("kart variants require a stock-pose base kart")
     roster = [(7, 1, kart), *variants] if kart else []
@@ -406,6 +416,7 @@ def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, 
             raise ValueError("unexpected bikePartsDispParam.bin layout")
     archive = EXTRACT(course)
     kmp = archive["course.kmp"]
+    driving = bool(kart) or banked_scenery
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         textures, batches = {}, defaultdict(list)
@@ -420,7 +431,7 @@ def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, 
             images = {texture.name: decode(texture, decoder, directory)
                       for texture in model.textures}
             model_batches(model, name.startswith("vrcorn"), images, textures, batches,
-                          placement, driving=bool(kart), full_road=full_road)
+                          placement, driving=driving, full_road=full_road)
         if stock_pose and "itembox.brres" in archive:
             source = directory / "itembox.brres"
             source.write_bytes(archive[source.name])
@@ -440,7 +451,7 @@ def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, 
         if not bank:
             for slot, (_, vehicle, archive_path) in enumerate(roster, 1 if variants else 0):
                 add_vehicle(archive_path, decoder, directory, textures, batches, slot, stock_pose, vehicle)
-        result = encode_course(kmp, textures, batches, bool(kart), roster if variants and not bank else ())
+        result = encode_course(kmp, textures, batches, driving, roster if variants and not bank else ())
         output.write_bytes(result)
         _, size, texture_count, batch_count, triangle_count, _ = HEADER.unpack_from(result)
         print(f"{triangle_count:,} original triangles, {batch_count} batches, "
@@ -561,6 +572,8 @@ if __name__ == "__main__":
                         help="read extra PAL DRIVER VEHICLE ARCHIVE rows; paths relative to the file")
     parser.add_argument("--kart-bank", type=Path,
                         help="store course scenery separately from selectable models")
+    parser.add_argument("--banked-scenery", action="store_true",
+                        help="cook race scenery for use with an existing kart bank")
     parser.add_argument("--common", type=Path,
                         help="supplied Race/Common.szs for authored bike display parameters")
     options = parser.parse_args()
@@ -570,6 +583,6 @@ if __name__ == "__main__":
         if options.kart_roster:
             variants.extend(roster_file(options.kart_roster))
         pack(options.course, options.decoder, options.output, options.kart, options.stock_pose,
-             options.full_road, variants, options.kart_bank, options.common)
+             options.full_road, variants, options.kart_bank, options.common, options.banked_scenery)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

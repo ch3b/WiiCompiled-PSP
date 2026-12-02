@@ -26,6 +26,14 @@ struct LicenceLayout {
     LicencePaneLayout optionIcon, optionCapsule, optionLabel;
     std::array<float, 3> newAdvance;
     std::array<std::array<float, 2>, 3> fixedLabelSizes;
+    std::array<float, 2> optionShadowSize;
+    float optionShadowY;
+    float titleX, titleY;
+    std::array<LicencePaneLayout, 4> classRows;
+    std::array<std::array<float, 2>, 8> cupIcons;
+    LicencePaneLayout back;
+    std::array<float, 2> backArrowSize;
+    LicencePaneLayout portrait;
 };
 static_assert(sizeof(LicenceLayout) + 8 <= kLicenceViewHeader);
 struct Quad {
@@ -113,18 +121,20 @@ void Text(Batch& batch, std::span<const uint8_t> ui, std::string_view text,
 }
 
 void DrawChrome(Batch& batch, std::span<const uint8_t> ui, unsigned titleIndex,
-                bool licence = false, bool authoredText = false)
+                bool licence = false, bool authoredText = false, bool authoredRails = false)
 {
-    batch.Sprite(0, 0, 128, 38, 0, 48, 8, 40);
-    batch.Sprite(128, 0, 116, 38, 8, 48, 116, 40);
-    batch.Sprite(244, 0, 236, 38, 124, 48, 8, 40);
-    batch.Sprite(365, 0, 115, 24, 264, 48, 128, 30);
-    if (!licence) batch.Sprite(132, 233, 348, 17, 152, 91, 96, 1);
-    batch.Sprite(0, 227, 109, 45, 132, 88, 8, -40);
-    batch.Sprite(109, 227, 83, 45, 140, 88, 116, -40);
-    batch.Sprite(192, 227, 288, 45, 256, 88, 8, -40);
-    batch.Sprite(379, 248, 101, 24, 392, 48, -128, 30);
-    batch.Sprite(25, 234, 105, 24, 0, 91, 104, 25);
+    if (!authoredRails) {
+        batch.Sprite(0, 0, 128, 38, 0, 48, 8, 40);
+        batch.Sprite(128, 0, 116, 38, 8, 48, 116, 40);
+        batch.Sprite(244, 0, 236, 38, 124, 48, 8, 40);
+        batch.Sprite(365, 0, 115, 24, 264, 48, 128, 30);
+        if (!licence) batch.Sprite(132, 233, 348, 17, 152, 91, 96, 1);
+        batch.Sprite(0, 227, 109, 45, 132, 88, 8, -40);
+        batch.Sprite(109, 227, 83, 45, 140, 88, 116, -40);
+        batch.Sprite(192, 227, 288, 45, 256, 88, 8, -40);
+        batch.Sprite(379, 248, 101, 24, 392, 48, -128, 30);
+    }
+    if (!authoredRails) batch.Sprite(25, 234, 105, 24, 0, 91, 104, 25);
     const auto title = Label(ui, titleIndex);
     if (licence && !authoredText) {
         // The text pane in obi_top_text.brlyt maps opaque glyphs to RGB 123.
@@ -135,7 +145,7 @@ void DrawChrome(Batch& batch, std::span<const uint8_t> ui, unsigned titleIndex,
         Text(batch, ui, title, 25, 14, 1.05f, kBlack);
         Text(batch, ui, title, 25, 12, 1.05f, kWhite);
     }
-    batch.Sprite(43, 239, 16, 14, 112, 91, 32, 32);
+    if (!authoredRails) batch.Sprite(43, 239, 16, 14, 112, 91, 32, 32);
     if (!authoredText) Text(batch, ui, Label(ui, 1), 65, 237, 1.0f, kBlack);
 }
 
@@ -306,11 +316,12 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
     const auto* art = background + kLicenceTextureBytes;
     LicenceLayout layout;
     std::memcpy(&layout, view + 8, sizeof(layout));
+    const bool authoredRails = view[7] == '2';
     const bool authoredText = layout.fixedLabelSizes[0][0] > 0;
     batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
     if (!batch.Draw(background, kLicenceViewWidth, kLicenceViewHeight, true)) return false;
 
-    DrawChrome(batch, ui, 0, true, authoredText);
+    DrawChrome(batch, ui, 0, true, authoredText, authoredRails);
     if (!batch.Draw(ui.data() + kCupUiTextureOffset)) return false;
 
     const float anchorX = 480 / layout.canvasWidth;
@@ -329,7 +340,27 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
         const auto [x, y, sx, sy] = cardPosition(slot);
         const float w = layout.frameWidth * sx, h = layout.frameHeight * sy;
         batch.Sprite(x - w / 2, y - h / 2, w, h, 0, 0, layout.frameWidth, layout.frameHeight);
-        if (extras.licences[slot].occupied) continue;
+        const auto& card = extras.licences[slot];
+        if (card.occupied) {
+            if (!authoredRails) continue;
+            const auto& portrait = layout.portrait;
+            batch.Sprite(x + portrait.x * sx, y - portrait.y * sy, portrait.width * sx,
+                         portrait.height * sy, 448, 128, 64, 64);
+            for (unsigned engine = 0; engine < (card.mirror ? 4u : 3u); ++engine) {
+                const auto& row = layout.classRows[engine];
+                const float width = row.width * sx / imageX;
+                const float height = row.height * sy / imageY;
+                batch.Sprite(x + row.x * sx - width / 2, y - row.y * sy - height / 2, width, height,
+                             0, 192 + engine * 16, row.width, row.height);
+            }
+            for (unsigned cup = 0; cup < layout.cupIcons.size(); ++cup) {
+                const auto [cx, cy] = layout.cupIcons[cup];
+                const unsigned tile = card.cupUnlocks & (1u << cup) ? cup : 8;
+                batch.Sprite(x + (cx - 7) * sx, y - (cy + 7) * sy, 14 * sx, 14 * sy,
+                             16 * tile, 168, 14, 14);
+            }
+            continue;
+        }
         const auto& text = layout.newLabel;
         const float fontWidth = text.width * sx, fontHeight = text.height * sy;
         float cursor = x + text.x * sx;
@@ -351,17 +382,41 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
     };
     optionSprite(layout.optionIcon, 256);
     optionSprite(layout.optionCapsule, 384);
+    float backButtonX = 0, backButtonY = 0;
     if (authoredText) {
         const auto [titleW, titleH] = layout.fixedLabelSizes[0];
         const auto [optionW, optionH] = layout.fixedLabelSizes[1];
         const auto [backW, backH] = layout.fixedLabelSizes[2];
         const float right = optionX + layout.optionLabel.x * optionScale * imageX;
-        batch.Sprite(25, 12, titleW, titleH, 256, 160, titleW, titleH);
-        batch.Sprite(right - optionW, optionY - layout.optionLabel.y * optionScale * imageY - optionH / 2,
-                     optionW, optionH, 256, 192, optionW, optionH);
-        batch.Sprite(65, 237, backW, backH, 256, 224, backW, backH);
+        const float titleX = authoredRails ? 240 + layout.titleX * anchorX : 25;
+        const float titleY = authoredRails ? 136 - layout.titleY * imageY - titleH / 2 : 12;
+        batch.Sprite(titleX, titleY, titleW, titleH, 256, 160, titleW, titleH);
+        const float scale = authoredRails ? optionScale : 1.0f;
+        if (authoredRails) {
+            const auto [width, height] = layout.optionShadowSize;
+            const float top = optionY - layout.optionShadowY * scale * imageY - height * scale / 2;
+            batch.Sprite(right - width * scale, top, width * scale, height * scale, 384, 192, width, height);
+        }
+        const float top = optionY - layout.optionLabel.y * optionScale * imageY - optionH * scale / 2;
+        batch.Sprite(right - optionW * scale, top, optionW * scale, optionH * scale, 256, 192, optionW, optionH);
+        if (authoredRails) {
+            const auto& plate = layout.back;
+            const auto [arrowW, arrowH] = layout.backArrowSize;
+            constexpr float buttonWidth = 16, buttonHeight = 14, spacing = 2;
+            const float centerY = plate.y + plate.height / 2;
+            const float left = plate.x + (plate.width - arrowW - buttonWidth - backW - spacing * 2) / 2;
+            batch.Sprite(plate.x, plate.y, plate.width, plate.height, 144, 224, plate.width, plate.height);
+            batch.Sprite(left, centerY - arrowH / 2, arrowW, arrowH, 384, 224, arrowW, arrowH);
+            backButtonX = left + arrowW + spacing;
+            backButtonY = centerY - buttonHeight / 2;
+            batch.Sprite(backButtonX + buttonWidth + spacing, centerY - backH / 2,
+                         backW, backH, 256, 224, backW, backH);
+        } else {
+            batch.Sprite(65, 237, backW, backH, 256, 224, backW, backH);
+        }
     }
     if (!batch.Draw(art, kLicenceViewWidth, kLicenceViewHeight, true)) return false;
+    if (authoredRails) batch.Sprite(backButtonX, backButtonY, 16, 14, 112, 91, 32, 32);
 
     for (unsigned slot = 0; slot < layout.slots.size(); ++slot) {
         const auto [x, y, sx, sy] = cardPosition(slot);
@@ -371,6 +426,7 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
         const std::string_view value = card.name[0] ? std::string_view(card.name.data()) : "Player";
         const float size = label.height * sy / 16;
         Text(batch, ui, value, x + label.x * sx, y - label.y * sy - 8 * size, size, kWhite, true);
+        if (authoredRails) continue;
         constexpr std::string_view classes[] = {"50cc", "100cc", "150cc", "Mirror"};
         for (unsigned engine = 0; engine < std::size(classes); ++engine) {
             const auto& text = layout.classLabel;
@@ -466,7 +522,7 @@ void DrawDrift(Batch& batch, std::span<const uint8_t> ui, const CupPage& page, u
 bool ValidateLicenceView(std::span<const uint8_t> view)
 {
     if (view.size() != kLicenceViewBytes || (reinterpret_cast<uintptr_t>(view.data()) & 15) ||
-        std::memcmp(view.data(), "WCLCV001", 8)) return false;
+        std::memcmp(view.data(), "WCLCV00", 7) || (view[7] != '1' && view[7] != '2')) return false;
     std::array<float, sizeof(LicenceLayout) / sizeof(float)> values;
     std::memcpy(values.data(), view.data() + 8, sizeof(values));
     for (const auto value : values)
@@ -476,6 +532,18 @@ bool ValidateLicenceView(std::span<const uint8_t> view)
     if (layout.fixedLabelSizes[0][0] != 0) {
         for (const auto [width, height] : layout.fixedLabelSizes)
             if (width <= 0 || width > 256 || height <= 0 || height > 32) return false;
+    }
+    if (view[7] == '2') {
+        const auto [width, height] = layout.optionShadowSize;
+        const auto [arrowWidth, arrowHeight] = layout.backArrowSize;
+        if (layout.fixedLabelSizes[0][0] <= 0 || width <= 0 || width > 128 || height <= 0 || height > 32)
+            return false;
+        if (layout.back.width <= 0 || layout.back.width > 112 || layout.back.height <= 0 ||
+            layout.back.height > 32 || arrowWidth <= 0 || arrowWidth > 128 ||
+            arrowHeight <= 0 || arrowHeight > 32 || layout.portrait.width <= 0 || layout.portrait.height <= 0)
+            return false;
+        for (const auto& row : layout.classRows)
+            if (row.width <= 0 || row.width > 128 || row.height <= 0 || row.height > 16) return false;
     }
     return values[0] >= 480 && values[1] >= 272 && values[2] >= 480 &&
            values[3] == 250 && values[4] == 166 &&
