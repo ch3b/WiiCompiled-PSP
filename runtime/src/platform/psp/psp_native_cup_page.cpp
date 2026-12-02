@@ -419,7 +419,10 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
         DrawDrift(batch, ui, page, now);
         return batch.Draw(pixels);
     }
-    DrawChrome(batch, ui, 0);
+    const bool confirmation = screen == MenuScreen::Start;
+    const bool authoredConfirmation = confirmation && !std::memcmp(ui.data(), "WCOKGU10", 8);
+    // MenuEndConfirm changes the top label while the selected Cup stays behind it.
+    DrawChrome(batch, ui, authoredConfirmation ? 77 : 0);
     for (unsigned cup = 0; cup < 8; ++cup) {
         const float x = gridX + (cup % 4) * columnWidth;
         const float y = gridY + (cup / 4) * rowHeight;
@@ -454,23 +457,43 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
     std::snprintf(status, sizeof(status), "%s  Trophy: %s  Rank: %s", engineClass, trophy, rank);
     Text(batch, ui, status, 248, 235, 0.88f, kBlack);
     Text(batch, ui, status, 247, 234, 0.88f, kWhite);
-    if (screen == MenuScreen::Start) {
-        const bool authored = !std::memcmp(ui.data(), "WCOKGU10", 8);
-        batch.Sprite(0, 0, 480, 272, 511, 95, 1, 1, 0x65000000);
-        if (!authored) batch.Sprite(301, 135, 164, 24, 400, 48, 48, 24, 0xff757575);
+    if (confirmation) {
+        const bool authored = authoredConfirmation;
+        if (authored) {
+            // The authored rails divide the content from the title and Back controls.
+            batch.Sprite(0, 38, 480, 189, 511, 95, 1, 1, 0x65000000);
+        } else {
+            batch.Sprite(0, 0, 480, 272, 511, 95, 1, 1, 0x65000000);
+            batch.Sprite(301, 135, 164, 24, 400, 48, 48, 24, 0xff757575);
+        }
         if (!batch.Draw(pixels)) return false;
 
-        batch.Sprite(0, 20, 480, 12, 0, 24, 128, 8);
-        batch.Sprite(0, 243, 480, 12, 0, 32, 128, -8);
-        // The authored frame is 441×171 in layout units.
-        const float frameHeight = authored ? 192.0f * 171 / 441 : 65.0f;
-        batch.Sprite(284, 143.5f - frameHeight * .5f, 192, frameHeight, 0, 0, 128, 24);
+        const float railHeight = authored ? 8 : 12;
+        batch.Sprite(0, authored ? 34 : 20, 480, railHeight, 0, 24, 128, 8);
+        batch.Sprite(0, authored ? 223 : 243, 480, railHeight, 0, 32, 128, -8);
+        // The 441×171 waku pane in common_w109_go_button.brlyt is centered
+        // at its parent origin (0, 0). Retain the original PSP sprite size.
+        constexpr float width = 192;
+        const float height = authored ? width * 171 / 441 : 65.0f;
+        const float centerX = authored ? 480 * .5f : 380.0f;
+        const float centerY = authored ? 272 * .5f : 143.5f;
+        batch.Sprite(centerX - width * .5f, centerY - height * .5f, width, height, 0, 0, 128, 24);
         if (!batch.Draw(ui.data() + kDriftStillOffset, 128, 32)) return false;
 
-        if (!authored) batch.Sprite(311, 135, 140, 14, 386, 80, 64, 14, 0xb8ffffff);
-        Text(batch, ui, Label(ui, 77), 22, 5, 1.0f, kWhite);
-        DrawFocusGlint(batch, 301, 115, 161, now);
-        Text(batch, ui, Label(ui, 78), 380, 129, 1.46f, kWhite, true);
+        if (authored) {
+            // This text pane is slightly left and above the waku center.
+            const float scale = width / 441;
+            constexpr float textScale = 1.46f;
+            const float textX = centerX - 2.071f * scale;
+            const float textY = centerY - 3.905f * scale - 8 * textScale;
+            DrawFocusGlint(batch, centerX - 79, centerY - 28.5f, 161, now);
+            Text(batch, ui, Label(ui, 78), textX, textY, textScale, kWhite, true);
+        } else {
+            batch.Sprite(311, 135, 140, 14, 386, 80, 64, 14, 0xb8ffffff);
+            Text(batch, ui, Label(ui, 77), 22, 5, 1.0f, kWhite);
+            DrawFocusGlint(batch, 301, 115, 161, now);
+            Text(batch, ui, Label(ui, 78), 380, 129, 1.46f, kWhite, true);
+        }
     }
     return batch.Draw(pixels);
 }
