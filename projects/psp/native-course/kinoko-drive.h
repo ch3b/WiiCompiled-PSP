@@ -3,6 +3,7 @@
 #include "driving.h"
 #include "grand-prix-items.h"
 #include "race-bench-route.h"
+#include "race-order.h"
 
 namespace Kinoko::EGG {
 class ExpHeap;
@@ -31,6 +32,10 @@ public:
     KinokoDrive(const KinokoDrive&) = delete;
     KinokoDrive& operator=(const KinokoDrive&) = delete;
     ~KinokoDrive();
+
+    struct RacerModelIds {
+        unsigned driver, vehicle;
+    };
     bool Load(const float* origin, float heading, const PspRaceRequest& request, int rivalDriver = -1);
     void Step(const SceCtrlData& input);
     const DriveState& State() const { return state_; }
@@ -49,6 +54,9 @@ public:
     float FrontSteer(unsigned player) const;
     unsigned FrontWheelCount(unsigned player) const;
     bool HasRival() const { return hasRival_; }
+    unsigned RacerCount() const { return racerCount_; }
+    bool RacerModel(unsigned slot, RacerModelIds& ids) const;
+    unsigned RacerPlace(unsigned slot) const { return racerOrder_.Place(slot); }
     const DriveState& RivalState() const { return rivalState_; }
     unsigned Place() const { return place_; }
 #if MKW_PSP_RACE_BENCH
@@ -75,12 +83,13 @@ private:
     DriveState state_{};
     DriveState rivalState_{};
     RaceBenchRoute rivalRoute_;
+    RaceOrder racerOrder_;
     GrandPrixItems courseItems_;
     RaceBanner banner_{};
     WheelMotion wheels_[2]{};
     DriverMotion drivers_[2]{};
     unsigned raceTimeMs_ = 0, lap_ = 1, mushrooms_ = 0;
-    unsigned place_ = 1;
+    unsigned place_ = 1, racerCount_ = 0;
     bool grandPrix_ = false;
     bool hasRival_ = false;
     bool rivalRespawning_ = false;

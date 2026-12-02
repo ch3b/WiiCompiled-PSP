@@ -1,0 +1,562 @@
+diff --git a/source/game/field/BoxColManager.cc b/source/game/field/BoxColManager.cc
+index 391f90a..cd5992c 100644
+--- a/source/game/field/BoxColManager.cc
++++ b/source/game/field/BoxColManager.cc
+@@ -69,6 +69,7 @@ void BoxColUnit::search(const BoxColFlag &flag) {
+ /// @addr{0x8078597C}
+ /// @brief Clears the result cache and resets the iterator indices
+ void BoxColManager::clear() {
++    m_nextDriverID = MAX_UNIT_COUNT;
+     m_nextObjectID = MAX_UNIT_COUNT;
+     m_nextDrivableID = MAX_UNIT_COUNT;
+     m_maxID = 0;
+@@ -229,6 +230,11 @@ BoxColUnit *BoxColManager::insertDrivable(f32 radius, f32 maxSpeed, const EGG::V
+     return insert(radius, maxSpeed, pos, flag, userData);
+ }
+ 
++/// @addr{0x80785D8C}
++Kart::KartObject *BoxColManager::getNextDriver() {
++    return static_cast<Kart::KartObject *>(getNextImpl(m_nextDriverID, eBoxColFlag::Driver));
++}
++
+ /// @addr{0x80785E5C}
+ /// @brief Retrieves the next collidable object in the iteration sequence
+ /// @return A pointer to the next @ref ObjectCollidable, or `nullptr` if there are no more
+@@ -251,9 +257,14 @@ bool BoxColManager::hasNextObject() const {
+ }
+ 
+ /// @addr{0x80785F2C}
+-/// @brief Resets the iteration sequence for both collidable and drivable objects, setting the
+-/// iterators to the first object in each sequence
++/// @brief Resets the drivers, objects and drivable objects to the first result of each type.
+ void BoxColManager::resetIterators() {
++    m_nextDriverID = MAX_UNIT_COUNT;
++    if (m_cacheFlag.onBit(eBoxColFlag::Driver)) {
++        m_nextDriverID = -1;
++        iterate(m_nextDriverID, eBoxColFlag::Driver);
++    }
++
+     m_nextObjectID = -1;
+     iterate(m_nextObjectID, eBoxColFlag::Object);
+ 
+@@ -341,6 +352,11 @@ void BoxColManager::remove(BoxColUnit *&unit) {
+ /// @param unit The collision unit to check for collisions
+ /// @param flag The collision flag to filter which units to check against
+ void BoxColManager::search(BoxColUnit *unit, const BoxColFlag &flag) {
++    if (flag.onBit(eBoxColFlag::Driver) && unit->m_flag.offBit(eBoxColFlag::Active)) {
++        clear();
++        return;
++    }
++
+     searchImpl(unit, flag);
+     resetIterators();
+ }
+diff --git a/source/game/field/BoxColManager.hh b/source/game/field/BoxColManager.hh
+index d96a24d..f7915cc 100644
+--- a/source/game/field/BoxColManager.hh
++++ b/source/game/field/BoxColManager.hh
+@@ -107,6 +107,7 @@ public:
+     [[nodiscard]] BoxColUnit *insertDrivable(f32 radius, f32 maxSpeed, const EGG::Vector3f *pos,
+             bool alwaysRecalc, void *userData);
+ 
++    [[nodiscard]] Kart::KartObject *getNextDriver();
+     [[nodiscard]] ObjectCollidable *getNextObject();
+     [[nodiscard]] ObjectDrivable *getNextDrivable();
+     [[nodiscard]] bool hasNextObject() const;
+@@ -160,6 +161,7 @@ private:
+ 
+     s32 m_unitCount;            ///< Number of currently active units
+     s32 m_nextUnitID;           ///< Head of the free list; next pool index to allocate
++    s32 m_nextDriverID;         ///< Iterator index into @ref m_units for kart traversal
+     s32 m_nextObjectID;         ///< Iterator index into @ref m_units for object traversal
+     s32 m_nextDrivableID;       ///< Iterator index into @ref m_units for drivable traversal
+     s32 m_maxID;                ///< Number of valid entries in @ref m_units after a search
+diff --git a/source/game/kart/KartCollide.cc b/source/game/kart/KartCollide.cc
+index 97e56f8..6b99c27 100644
+--- a/source/game/kart/KartCollide.cc
++++ b/source/game/kart/KartCollide.cc
+@@ -42,6 +42,7 @@ void KartCollide::init() {
+     m_surfaceFlags.makeAllZero();
+     m_respawnTimer = 0;
+     m_solidOobTimer = 0;
++    m_kartContactCooldown = 0;
+     m_shrinkTimer = 0;
+     m_smoothedBack = 0.0f;
+     m_sumFloorBottomHeight = 0.0f;
+@@ -528,6 +529,18 @@ void KartCollide::applySomeFloorMoment(f32 down, f32 rate, CollisionGroup *hitbo
+     }
+ }
+ 
++/// @addr{0x805713B8}
++void KartCollide::advanceKartContactCooldown() {
++    m_kartContactCooldown = std::max(0, m_kartContactCooldown - 1);
++}
++
++/// @addr{0x805710E0}
++void KartCollide::beginKartContactCooldown() {
++    m_kartContactCooldown = 10;
++    applyWeakFloorMomentScalar();
++    status().setBit(eStatus::KartContactReaction);
++}
++
+ /// @addr{0x805713FC}
+ /// @brief Calculates the scalar used to affect the kart's floor alignment
+ /// @details If in a rotating action, the scalar is set to its minimum value of `0.01f`. Otherwise,
+diff --git a/source/game/kart/KartCollide.hh b/source/game/kart/KartCollide.hh
+index 2f5f354..3a2d4d9 100644
+--- a/source/game/kart/KartCollide.hh
++++ b/source/game/kart/KartCollide.hh
+@@ -64,6 +64,13 @@ public:
+     void calcFloorMomentScalar();
+     void applyWeakFloorMomentScalar();
+ 
++    void advanceKartContactCooldown();
++    void beginKartContactCooldown();
++
++    [[nodiscard]] bool hasKartContactCooldown() const {
++        return m_kartContactCooldown > 0;
++    }
++
+     /// @beginSetters
+ 
+     /// @brief Sets the tangent offset vector for the kart
+@@ -232,6 +239,7 @@ private:
+     EGG::Vector3f m_movement;      ///< Represents the actual movement of the kart after collision
+     s16 m_respawnTimer;            ///< After triggering OOB, frames until the kart is respawned
+     s16 m_solidOobTimer;           ///< Frames the kart has been colliding with solid OOB collision
++    s16 m_kartContactCooldown;
+     s16 m_shrinkTimer;             ///< Cooldown timer to prevent repeated shrink ejections
+     f32 m_smoothedBack;            ///< Smoothed back direction of the kart
+     f32 m_sumSoftwallBottomHeight; ///< Accumulated bottom height of all colliding soft walls
+diff --git a/source/game/kart/KartContact.hh b/source/game/kart/KartContact.hh
+new file mode 100644
+index 0000000..3df960c
+--- /dev/null
++++ b/source/game/kart/KartContact.hh
+@@ -0,0 +1,65 @@
++#pragma once
++
++#include "game/kart/CollisionGroup.hh"
++
++#include <egg/math/BoundBox.hh>
++
++#include <algorithm>
++
++namespace Kinoko::Kart {
++
++// The two component-wise extrema pairs accumulated by 8056EEF4.
++struct KartBodyOverlap {
++    EGG::BoundBox3f separation;
++    EGG::BoundBox3f surface;
++};
++
++inline void ExtendKartContactBounds(EGG::BoundBox3f &bounds, const EGG::Vector3f &value) {
++    bounds.min.x = std::min(bounds.min.x, value.x);
++    bounds.min.y = std::min(bounds.min.y, value.y);
++    bounds.min.z = std::min(bounds.min.z, value.z);
++    bounds.max.x = std::max(bounds.max.x, value.x);
++    bounds.max.y = std::max(bounds.max.y, value.y);
++    bounds.max.z = std::max(bounds.max.z, value.z);
++}
++
++[[nodiscard]] inline bool CheckKartBodyOverlap(CollisionGroup &first, CollisionGroup &second,
++        KartBodyOverlap &overlap) {
++    overlap.separation.setZero();
++    overlap.surface.setZero();
++    bool intersects = false;
++
++    for (u16 i = 0; i < first.hitboxCount(); ++i) {
++        const Hitbox &a = first.hitbox(i);
++        for (u16 j = 0; j < second.hitboxCount(); ++j) {
++            const Hitbox &b = second.hitbox(j);
++            EGG::Vector3f dir = b.worldPos() - a.worldPos();
++            const f32 radius = a.radius() + b.radius();
++            const f32 distanceSquared = dir.squaredLength();
++            const f32 radiusSquared = radius * radius;
++            if (!(distanceSquared < radiusSquared)) {
++                continue;
++            }
++
++            // The source refines the square roots of both squared lengths.
++            const f32 depth = EGG::Mathf::sqrt(radiusSquared) - EGG::Mathf::sqrt(distanceSquared);
++            dir.normalise();
++            const EGG::Vector3f surface = a.worldPos() + dir * a.radius();
++            const EGG::Vector3f separation = dir * depth;
++            ExtendKartContactBounds(overlap.surface, surface);
++            ExtendKartContactBounds(overlap.separation, separation);
++            intersects = true;
++        }
++    }
++    return intersects;
++}
++
++// 8056FB1C normalizes the sum of the extrema before scaling it by its length
++// and the -0.5 word at 80891748. The other racer receives the opposite offset.
++[[nodiscard]] inline EGG::Vector3f KartContactDisplacement(const KartBodyOverlap &overlap) {
++    auto direction = overlap.separation.min + overlap.separation.max;
++    const f32 depth = direction.normalise();
++    return direction * (-0.5f * depth);
++}
++
++} // namespace Kinoko::Kart
+diff --git a/source/game/kart/KartContactForce.hh b/source/game/kart/KartContactForce.hh
+new file mode 100644
+index 0000000..969ac62
+--- /dev/null
++++ b/source/game/kart/KartContactForce.hh
+@@ -0,0 +1,101 @@
++#pragma once
++
++#include "game/kart/KartCollide.hh"
++#include "game/kart/KartMove.hh"
++#include "game/kart/KartObject.hh"
++
++#include <egg/math/Vector.hh>
++
++#include <algorithm>
++#include <cmath>
++
++namespace Kinoko::Kart {
++
++// Numeric input bindings to the accepted-pair impulse at 80570DA8.
++struct KartContactForceInputs {
++    EGG::Vector3f receiverPosition;
++    EGG::Vector3f receiverUp;
++    EGG::Vector3f projectedSide;
++    EGG::Vector3f contactNormal;
++    EGG::Vector3f ownerPhysicsAxis;
++    f32 senderSpeed;
++    f32 receiverSpeed;
++    f32 senderWeight;
++    f32 receiverWeight;
++    f32 receiverBoundsRadius;
++    f32 directionSign;
++    u32 ownerWeightClass;
++    bool senderStatus12Bit1;
++    bool receiverStatus12Bit1;
++    bool senderMove280Bit2;
++    bool receiverMove280Bit2;
++    bool receiverOverZipper;
++    bool receiverAirtimeOver20;
++};
++
++struct KartContactForce {
++    EGG::Vector3f wrenchPoint;
++    EGG::Vector3f force;
++    f32 receiverSpeed;
++    f32 angularZ;
++};
++
++[[nodiscard]] inline KartContactForce CalcKartContactForce(const KartContactForceInputs &in) {
++    // Source constants at 80891730 through 80891768.
++    f32 senderWeight = in.senderWeight;
++    f32 receiverWeight = in.receiverWeight;
++    if (in.senderStatus12Bit1 && senderWeight < receiverWeight) senderWeight = receiverWeight;
++    if (in.receiverStatus12Bit1 && receiverWeight < senderWeight) receiverWeight = senderWeight;
++    if (in.senderMove280Bit2) senderWeight *= 1.5f;
++    if (in.receiverMove280Bit2) senderWeight *= 0.5f;
++    const f32 ratio = senderWeight / receiverWeight;
++
++    const auto perpendicular = in.projectedSide.perpInPlane(in.receiverUp, true);
++    const f32 strength = std::min(100.0f, ratio * (3.0f + 0.11f * std::fabs(in.senderSpeed)));
++    const f32 classScale = 0.3f * (1.0f + static_cast<f32>(in.ownerWeightClass));
++    const auto point = in.receiverPosition + in.contactNormal *
++            (classScale * (-in.directionSign * in.receiverBoundsRadius));
++
++    f32 scale = in.directionSign * strength;
++    if (in.receiverOverZipper) {
++        scale *= 0.2f;
++    } else if (in.receiverAirtimeOver20) {
++        scale *= 0.5f;
++    }
++    const auto force = (perpendicular * scale).rej(in.receiverUp);
++    const f32 absoluteSpeed = std::fabs(in.receiverSpeed);
++    const f32 newSpeed = std::max(0.5f * absoluteSpeed, absoluteSpeed - 0.5f * strength) *
++            (in.receiverSpeed < 0.0f ? -1.0f : 1.0f);
++    const f32 angularSign = perpendicular.cross(in.ownerPhysicsAxis).y < 0.0f ? 1.0f : -1.0f;
++    return {point, force, newSpeed, angularSign * (0.05f * strength)};
++}
++
++// The pair routine selects whether to call this response for each receiver.
++inline bool ApplyKartContactForce(KartObject &owner, KartObject &sender, KartObject &receiver,
++        const EGG::Vector3f &projectedSide, const EGG::Vector3f &normal, f32 directionSign) {
++    auto *collision = receiver.collide();
++    if (collision->hasKartContactCooldown()) return false;
++
++    const auto *senderMove = sender.move();
++    auto *receiverMove = receiver.move();
++    const auto &ownerStats = owner.param()->stats();
++    constexpr auto ContactWeightFloor = static_cast<eStatus>(65); // 80570E60, 80570E80
++    const auto response = CalcKartContactForce({receiver.pos(), receiverMove->smoothedUp(),
++            projectedSide, normal, owner.physics()->zAxis(), senderMove->speed(),
++            receiverMove->speed(), sender.param()->stats().weight, receiver.param()->stats().weight,
++            collision->boundingRadius(), directionSign, static_cast<u32>(ownerStats.weightClass),
++            sender.status().onBit(ContactWeightFloor), receiver.status().onBit(ContactWeightFloor),
++            senderMove->isStandstillMiniTurboCharged(), receiverMove->isStandstillMiniTurboCharged(),
++            receiver.status().onBit(eStatus::OverZipper),
++            receiver.status().onBit(eStatus::AirtimeOver20)});
++
++    auto *dynamics = receiver.dynamics();
++    dynamics->addForce(response.force);
++    dynamics->applyWrenchScaled(response.wrenchPoint, response.force, ownerStats.bumpDeviationLevel);
++    receiverMove->setSpeed(response.receiverSpeed);
++    collision->beginKartContactCooldown();
++    dynamics->addKartContactAngularVelocity(response.angularZ);
++    return true;
++}
++
++} // namespace Kinoko::Kart
+diff --git a/source/game/kart/KartDynamics.hh b/source/game/kart/KartDynamics.hh
+index 81da8ca..913f998 100644
+--- a/source/game/kart/KartDynamics.hh
++++ b/source/game/kart/KartDynamics.hh
+@@ -35,6 +35,10 @@ public:
+             const EGG::Vector3f &Frot, bool ignoreX);
+     void applyWrenchScaled(const EGG::Vector3f &p, const EGG::Vector3f &f, f32 scale);
+ 
++    void addKartContactAngularVelocity(f32 z) {
++        m_angVel1.z += z;
++    }
++
+     /// @addr{0x805B6388}
+     void addForce(const EGG::Vector3f &pos) {
+         m_totalForce += pos;
+@@ -201,7 +205,7 @@ protected:
+     EGG::Vector3f m_acceleration;      ///< Basically just @ref m_totalForce.
+     EGG::Vector3f m_angVel0;           ///< Angular velocity from @ref m_totalTorque.
+     EGG::Vector3f m_movingObjVel;      ///< Velocity from things like TF conveyors.
+-    EGG::Vector3f m_angVel1;           ///< @unused
++    EGG::Vector3f m_angVel1;           ///< Additional angular velocity from kart contact
+     EGG::Vector3f m_movingRoadVel;     ///< Velocity from Koopa Cape water.
+     EGG::Vector3f m_velocity;          ///< Sum of the linear velocities.
+     f32 m_speedNorm;                   ///< Min of the max speed and @ref m_velocity magnitude.
+diff --git a/source/game/kart/KartMove.hh b/source/game/kart/KartMove.hh
+index 8ea55b7..095865b 100644
+--- a/source/game/kart/KartMove.hh
++++ b/source/game/kart/KartMove.hh
+@@ -258,6 +258,10 @@ public:
+         return m_softSpeedLimit;
+     }
+ 
++    [[nodiscard]] bool isStandstillMiniTurboCharged() const {
++        return m_flags.onBit(eFlags::SsmtCharged);
++    }
++
+     [[nodiscard]] f32 speed() const {
+         return m_speed;
+     }
+diff --git a/source/game/kart/KartObjectManager.cc b/source/game/kart/KartObjectManager.cc
+index fedcd9d..20f3206 100644
+--- a/source/game/kart/KartObjectManager.cc
++++ b/source/game/kart/KartObjectManager.cc
+@@ -9,6 +9,21 @@
+ 
+ namespace Kinoko::Kart {
+ 
++namespace {
++
++/// @addr{0x8056F840}
++[[nodiscard]] bool CanCheckKartContact(const Status &status) {
++    // Unnamed entries are the same flag indices in the five source status words.
++    return status.offAnyBit(eStatus::Crushed, static_cast<eStatus>(81)) &&
++            status.offAllBit(eStatus::TriggerRespawn, static_cast<eStatus>(40),
++                    eStatus::CannonStart, eStatus::InCannon, static_cast<eStatus>(72),
++                    eStatus::InRespawn, eStatus::AfterRespawn, static_cast<eStatus>(82),
++                    static_cast<eStatus>(83), static_cast<eStatus>(89),
++                    eStatus::AfterCannon, eStatus::KartContactDisabled);
++}
++
++} // namespace
++
+ /// @addr{0x8058FEE0}
+ void KartObjectManager::init() {
+     for (size_t i = 0; i < m_count; ++i) {
+@@ -25,6 +40,18 @@ void KartObjectManager::calc() {
+         object->collide()->setMovement(EGG::Vector3f::zero);
+     }
+ 
++    if (checksKartContact()) {
++        // 8058FFE8 clears the pair masks, updates every kart, then checks collisions.
++        m_kartPairsChecked.fill(0);
++        for (size_t i = 0; i < m_count; ++i) {
++            m_objects[i]->calcSub();
++        }
++        for (size_t i = 0; i < m_count; ++i) {
++            m_objects[i]->calc();
++        }
++        return;
++    }
++
+     for (size_t i = 0; i < m_count; ++i) {
+         KartObject *object = m_objects[i];
+         object->calcSub();
+@@ -32,6 +59,41 @@ void KartObjectManager::calc() {
+     }
+ }
+ 
++void KartObjectManager::checkKartContact(u8 self, KartObject &candidate) {
++    const u8 other = candidate.param()->playerIdx();
++    if (self == other || (m_kartPairsChecked[self] & (1u << other))) {
++        return;
++    }
++
++    auto *first = object(self);
++    if (!CanCheckKartContact(first->status()) || !CanCheckKartContact(candidate.status())) {
++        return;
++    }
++
++    // 8056F7F0 marks both directions before checking the body spheres.
++    m_kartPairsChecked[self] |= 1u << other;
++    m_kartPairsChecked[other] |= 1u << self;
++
++    KartBodyOverlap overlap;
++    if (!CheckKartBodyOverlap(*first->physics()->hitboxGroup(),
++                *candidate.physics()->hitboxGroup(), overlap)) {
++        return;
++    }
++
++    if (m_kartContactDisplacementEnabled) {
++        const auto offset = KartContactDisplacement(overlap);
++        auto *firstCollide = first->collide();
++        auto *secondCollide = candidate.collide();
++        firstCollide->setTangentOff(firstCollide->tangentOff() + offset);
++        firstCollide->setMovement(firstCollide->movement() + offset);
++        secondCollide->setTangentOff(secondCollide->tangentOff() - offset);
++        secondCollide->setMovement(secondCollide->movement() - offset);
++    }
++    if (m_kartOverlapProbe) {
++        m_kartOverlapProbe(self, other, overlap);
++    }
++}
++
+ /// @addr{0x8058FAA8}
+ KartObjectManager *KartObjectManager::CreateInstance() {
+     ASSERT(!s_instance);
+diff --git a/source/game/kart/KartObjectManager.hh b/source/game/kart/KartObjectManager.hh
+index c044bd9..0951b26 100644
+--- a/source/game/kart/KartObjectManager.hh
++++ b/source/game/kart/KartObjectManager.hh
+@@ -1,6 +1,8 @@
+ #pragma once
+ 
++#include "game/kart/KartContact.hh"
+ #include "game/kart/KartObject.hh"
++#include "game/system/RaceConfig.hh"
+ 
+ #include <abstract/g3d/ResAnmChr.hh>
+ 
+@@ -24,6 +26,24 @@ public:
+     void init();
+     void calc();
+ 
++    // Install a diagnostic sink for BSP overlaps. It runs during pass 1 and must not mutate
++    // simulation state or start another BoxCol search.
++    using KartOverlapProbe = void (*)(u8 self, u8 other, const KartBodyOverlap &overlap);
++    void setKartOverlapProbe(KartOverlapProbe probe) {
++        m_kartOverlapProbe = probe;
++    }
++
++    // Opt in to the paired displacement while the remaining force and FX bindings are audited.
++    void setKartContactDisplacementEnabled(bool enabled) {
++        m_kartContactDisplacementEnabled = enabled;
++    }
++
++    [[nodiscard]] bool checksKartContact() const {
++        return (m_kartContactDisplacementEnabled || m_kartOverlapProbe) && m_count > 1;
++    }
++
++    void checkKartContact(u8 self, KartObject &candidate);
++
+     /// @beginGetters
+     /// @addr{0x80590100}
+     [[nodiscard]] KartObject *object(size_t i) const {
+@@ -62,6 +82,9 @@ private:
+ 
+     size_t m_count;
+     KartObject **m_objects;
++    KartOverlapProbe m_kartOverlapProbe = nullptr;
++    bool m_kartContactDisplacementEnabled = false;
++    std::array<u16, std::tuple_size_v<decltype(System::RaceConfig::Scenario::players)>> m_kartPairsChecked{};
+ 
+     static Abstract::g3d::ResAnmChr *s_thunderScaleUpAnmChr;   ///< @addr{0x809C18A0}
+     static Abstract::g3d::ResAnmChr *s_thunderScaleDownAnmChr; ///< @addr{0x809C18A4}
+diff --git a/source/game/kart/KartSub.cc b/source/game/kart/KartSub.cc
+index f4df9fc..a054849 100644
+--- a/source/game/kart/KartSub.cc
++++ b/source/game/kart/KartSub.cc
+@@ -5,6 +5,7 @@
+ #include "game/kart/KartCollide.hh"
+ #include "game/kart/KartMove.hh"
+ #include "game/kart/KartObject.hh"
++#include "game/kart/KartObjectManager.hh"
+ #include "game/kart/KartPullPath.hh"
+ #include "game/kart/KartState.hh"
+ #include "game/kart/KartSuspensionPhysics.hh"
+@@ -166,6 +167,15 @@ void KartSub::calcPass0() {
+     if (status.offBit(eStatus::InCannon)) {
+         collisionGroup()->setHitboxScale(move()->totalScale());
+     }
++
++    if (KartObjectManager::Instance()->checksKartContact()) {
++        // 8056EE24 refreshes body centers after movement and before the candidate pass.
++        auto *group = physics()->hitboxGroup();
++        for (u16 i = 0; i < group->hitboxCount(); ++i) {
++            group->hitbox(i).calc(move()->totalScale(), body()->sinkDepth(), scale(), fullRot(),
++                    pos());
++        }
++    }
+ }
+ 
+ /// @stage All
+@@ -185,11 +195,22 @@ void KartSub::calcPass1() {
+     m_maxSuspOvertravel.setZero();
+     m_minSuspOvertravel.setZero();
+ 
+-    // The flag is really 0x1f, but we only care about objects.
++    auto *kartManager = KartObjectManager::Instance();
++    const bool checkKartContact = kartManager->checksKartContact();
+     Field::BoxColFlag flags;
+     flags.setBit(Field::eBoxColFlag::Drivable, Field::eBoxColFlag::Object);
++    if (checkKartContact) {
++        flags.setBit(Field::eBoxColFlag::Driver);
++    }
+     boxColUnit()->search(flags);
+ 
++    if (checkKartContact) {
++        auto *boxCol = Field::BoxColManager::Instance();
++        while (auto *candidate = boxCol->getNextDriver()) {
++            kartManager->checkKartContact(param()->playerIdx(), *candidate);
++        }
++    }
++
+     collide()->calcObjectCollision();
+     dynamics()->setPos(pos() + collide()->tangentOff());
+ 
+@@ -252,6 +273,7 @@ void KartSub::calcPass1() {
+         }
+ 
+         collide()->calcFloorEffect();
++        collide()->advanceKartContactCooldown();
+         collide()->calcFloorMomentScalar();
+ 
+         if (colData.bFloor) {
+diff --git a/source/game/kart/Status.hh b/source/game/kart/Status.hh
+index 60a45df..ae43f79 100644
+--- a/source/game/kart/Status.hh
++++ b/source/game/kart/Status.hh
+@@ -60,6 +60,7 @@ enum class eStatus {
+     Burnout = 50,               ///< Set during a burnout on race start.
+     TrickRot = 54,
+     JumpPadMushroomVelYInc = 55,
++    KartContactReaction = 56, ///< Set by the source kart-contact impulse.
+     ChargingSSMT = 57,      ///< Tracks whether we are charging a stand-still mini-turbo.
+     RejectRoad = 59,        ///< Collision which causes a change in the player's pos and rot.
+     RejectRoadTrigger = 60, ///< e.g. DK Summit ending, and Maple Treeway side walls.
+@@ -91,6 +92,7 @@ enum class eStatus {
+     EndHalfPipe = 107,
+ 
+     AutoDrift = 133, ///< True if auto transmission, false if manual.
++    KartContactDisabled = 134, ///< Fifth status word, bit 6, checked by kart pair detection.
+ 
+     FlagMax, ///< Internal. Total number of bits in the status.
+ };
