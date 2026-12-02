@@ -30,8 +30,8 @@ inline std::span<const std::uint8_t> EmitterParameters(std::span<const std::uint
     return bytes <= emitter.size() - 8 ? emitter.subspan(8, bytes) : std::span<const std::uint8_t>{};
 }
 
-inline std::span<const std::uint8_t> FindParticleCurve(
-    std::span<const std::uint8_t> emitter, unsigned command, unsigned parameter)
+inline std::span<const std::uint8_t> FindCurve(
+    std::span<const std::uint8_t> emitter, unsigned command, unsigned parameter, bool emitterCurve)
 {
     const auto parameters = EmitterParameters(emitter);
     if (parameters.empty())
@@ -44,16 +44,28 @@ inline std::span<const std::uint8_t> FindParticleCurve(
     emitter = emitter.subspan(4 + Read32(emitter.data()));
     if (emitter.size() < 8)
         return {};
-    const std::size_t count = Read16(emitter.data());
-    const std::size_t indexSize = 4 + 8 * count;
-    if (indexSize > emitter.size() - 4)
+    const auto particleCount = Read16(emitter.data());
+    const std::size_t particleIndexSize = 4 + 8 * particleCount;
+    if (particleIndexSize > emitter.size() - 4)
         return {};
-    const auto* lengths = emitter.data() + 4 + 4 * count;
-    emitter = emitter.subspan(indexSize);
-    const std::size_t emitterIndexSize = 4 + 8 * Read16(emitter.data());
+    const auto* particleLengths = emitter.data() + 4 + 4 * particleCount;
+    emitter = emitter.subspan(particleIndexSize);
+    const auto emitterCount = Read16(emitter.data());
+    const std::size_t emitterIndexSize = 4 + 8 * emitterCount;
     if (emitterIndexSize > emitter.size())
         return {};
+    const auto* emitterLengths = emitter.data() + 4 + 4 * emitterCount;
     emitter = emitter.subspan(emitterIndexSize);
+    const std::size_t count = emitterCurve ? emitterCount : particleCount;
+    const auto* lengths = emitterCurve ? emitterLengths : particleLengths;
+    if (emitterCurve) {
+        for (unsigned i = 0; i < particleCount; ++i) {
+            const auto size = Read32(particleLengths + 4 * i);
+            if (size < 32 || size > emitter.size())
+                return {};
+            emitter = emitter.subspan(size);
+        }
+    }
     for (std::size_t i = 0; i < count; ++i) {
         const auto size = Read32(lengths + 4 * i);
         if (size < 32 || size > emitter.size())
@@ -63,6 +75,18 @@ inline std::span<const std::uint8_t> FindParticleCurve(
         emitter = emitter.subspan(size);
     }
     return {};
+}
+
+inline std::span<const std::uint8_t> FindParticleCurve(
+    std::span<const std::uint8_t> emitter, unsigned command, unsigned parameter)
+{
+    return FindCurve(emitter, command, parameter, false);
+}
+
+inline std::span<const std::uint8_t> FindEmitterCurve(
+    std::span<const std::uint8_t> emitter, unsigned command, unsigned parameter)
+{
+    return FindCurve(emitter, command, parameter, true);
 }
 
 // AnimCurveExecuteU8 and AnimCurveExecuteF32 scale age by this factor
