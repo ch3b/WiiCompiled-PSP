@@ -10,7 +10,7 @@
 namespace PspOpponentLineup {
 
 inline constexpr unsigned WeightClassCount = 3;
-inline constexpr unsigned kMaxRacersPerWeightClass = 5;
+inline constexpr unsigned kMaxRacersPerWeightClass = 4;
 using Lineup = std::array<PspCourseBank::RacerPair, PspCourseBank::MaxRacers>;
 using DriverWeights = std::span<const unsigned, PspKartBank::DriverCount>;
 
