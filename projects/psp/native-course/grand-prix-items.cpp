@@ -224,8 +224,18 @@ void GrandPrixItems::Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsig
 void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
                                  unsigned raceMs, unsigned position, unsigned index)
 {
-    if (kart.status().onBit(Kinoko::Kart::eStatus::BeforeRespawn, Kinoko::Kart::eStatus::InRespawn))
+    const auto& status = kart.status();
+    if (status.onBit(Kinoko::Kart::eStatus::InRespawn)) {
+        // PAL KartMove::calcRespawnStart clears this racer's held item and roulette.
+        if (slot.held != Empty || slot.rolling) {
+            Log(index ? "item-rival-respawn-clear" : "item-respawn-clear",
+                slot.rolling ? slot.award : slot.held, raceMs);
+            Kinoko::Item::ItemDirector::Instance()->kartItem(index).inventory().clear();
+            slot = {};
+        }
         return;
+    }
+    if (status.onBit(Kinoko::Kart::eStatus::BeforeRespawn)) return;
 
     auto& collision = *kart.collisionGroup();
     for (unsigned i = 0; i < boxCount_; ++i) {
@@ -272,8 +282,8 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
 #endif
     if (slot.held == GoldenMushroom) {
         const bool expired = slot.goldenTicks && --slot.goldenTicks == 0;
-        if (expired || respawning) {
-            if (!index) Log(expired ? "item-golden-expired" : "item-golden-lost", slot.held, raceMs);
+        if (expired) {
+            if (!index) Log("item-golden-expired", slot.held, raceMs);
             slot.held = Empty;
             slot.goldenTicks = slot.goldenReadyAt = 0;
         } else if (accepted && frame_ >= slot.goldenReadyAt) {
@@ -302,7 +312,6 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
         qaWasBoosting_ = boosting;
     }
 #endif
-    if (index && respawning && HasNativeCharges(slot.held)) inventory.clear();
     if (HasNativeCharges(slot.held) && inventory.id() == Kinoko::Item::ItemId::None) {
         // RaceScene has already processed native Mushroom use and item loss this tick.
         Log(index ? "item-rival-mushroom-slot-cleared" : "item-mushroom-slot-cleared", slot.held, raceMs);
