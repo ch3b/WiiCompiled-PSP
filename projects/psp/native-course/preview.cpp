@@ -10,9 +10,11 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <malloc.h>
 #include <iterator>
+#include <memory>
 
 #ifndef MKW_PSP_NATIVE_DRIVE
 #define MKW_PSP_NATIVE_DRIVE 0
@@ -351,6 +353,23 @@ struct KartVariants {
     const uint8_t* pairs = nullptr;
     const uint8_t* slots = nullptr;
     unsigned count = 0;
+};
+
+class CourseBuffer {
+public:
+    uint8_t* Reserve(size_t bytes)
+    {
+        if (bytes > capacity) {
+            data.reset();
+            data.reset(static_cast<uint8_t*>(memalign(64, bytes)));
+            capacity = data ? bytes : 0;
+        }
+        return data.get();
+    }
+
+private:
+    std::unique_ptr<uint8_t, decltype(&std::free)> data{nullptr, &std::free};
+    size_t capacity = 0;
 };
 
 static_assert(sizeof(Header) == 44 && sizeof(Texture) == 12 && sizeof(Batch) == 32);
@@ -763,14 +782,25 @@ static bool RunPreview()
         fclose(file);
         return false;
     }
-    auto* payload = static_cast<uint8_t*>(memalign(64, size));
-    const auto bytes = payload ? fread(payload, 1, size, file) : 0;
-    fclose(file);
-    KartVariants variants;
-    if (bytes != size_t(size) || !Valid(payload, size, variants)) {
-        free(payload);
+#if MKW_PSP_KINOKO
+    // Keep the aligned course buffer across menu visits, as the physics
+    // arena does. Reallocating it can fail once the PSP heap fragments.
+    static CourseBuffer course;
+#else
+    CourseBuffer course;
+#endif
+    auto* payload = course.Reserve(size);
+    if (!payload) {
+        fclose(file);
+#if MKW_PSP_NATIVE_DRIVE
+        RaceLog("course-buffer-allocation-failed bytes=%ld\n", size);
+#endif
         return false;
     }
+    const auto bytes = fread(payload, 1, size, file);
+    fclose(file);
+    KartVariants variants;
+    if (bytes != size_t(size) || !Valid(payload, size, variants)) return false;
     sceKernelDcacheWritebackRange(payload, size);
     const auto& header = *reinterpret_cast<const Header*>(payload);
     const auto* textures = reinterpret_cast<const Texture*>(payload + sizeof(Header));
@@ -813,7 +843,6 @@ static bool RunPreview()
 #else
         LogDrive("collision-load-failed", 0, 0, 0, 0, driving.State());
 #endif
-        free(payload);
         return false;
     }
     const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr());
@@ -1679,7 +1708,6 @@ static bool RunPreview()
 #endif
 #endif
     sceGuTerm();
-    free(payload);
     return true;
 }
 
