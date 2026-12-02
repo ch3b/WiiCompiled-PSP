@@ -35,6 +35,12 @@ TEXTURE_SPECULAR = 1 << 10
 ROAD_NAME = "mainROAD_all_mip"
 ROAD_BANDS = (0, 352, 704, 1024)
 ROAD_MARGIN = 64
+FARM_SURFACE_LEVELS = {
+    "road_kusa_03": (1, 2),
+    "t_waki_da107b": (1, 2),
+    "tuti": (1, 2, 3, 4),
+    "tuti_tire05": (0,),
+}
 WHEEL_SHIFT = 5
 DRIVER_FRAME_SHIFT = 8
 ITEM_BOX = 1 << 11
@@ -49,12 +55,34 @@ MAX_BATCHES = 4096
 MAX_PROJECTED_VERTICES = 2048
 
 
-def decode(texture, decoder, directory):
+def decode_payload(data, format_id, width, height, decoder, directory):
     src, dst = directory / "texture.gx", directory / "texture.rgba"
-    src.write_bytes(texture.data)
-    subprocess.run([decoder, str(texture.format), str(texture.width), str(texture.height),
+    src.write_bytes(data)
+    subprocess.run([decoder, str(format_id), str(width), str(height),
                     src, dst], check=True)
-    return Image.frombytes("RGBA", (texture.width, texture.height), dst.read_bytes())
+    return Image.frombytes("RGBA", (width, height), dst.read_bytes())
+
+
+def decode(texture, decoder, directory):
+    return decode_payload(texture.data, texture.format, texture.width, texture.height, decoder, directory)
+
+
+def farm_surface_mips(texture, decoder, directory):
+    wanted = FARM_SURFACE_LEVELS[texture.name]
+    block_width, block_height, block_bytes = {6: (4, 4, 64), 14: (8, 8, 32)}[texture.format]
+    if wanted[-1] >= texture.num_images:
+        raise ValueError(f"missing original Farm texture levels: {texture.name}")
+    result = []
+    offset = 0
+    for level in range(wanted[-1] + 1):
+        width, height = texture.width >> level, texture.height >> level
+        bytes_at_level = ((width + block_width - 1) // block_width *
+                          ((height + block_height - 1) // block_height) * block_bytes)
+        if level in wanted:
+            result.append(decode_payload(texture.data[offset:offset + bytes_at_level],
+                                         texture.format, width, height, decoder, directory))
+        offset += bytes_at_level
+    return result
 
 
 def texture_pixels(image, alpha):
@@ -65,7 +93,7 @@ def texture_pixels(image, alpha):
     return (r >> 3) | ((g >> 2) << 5) | ((b >> 3) << 11)
 
 
-def pack_texture(image, driving, key):
+def pack_texture(image, driving, key, source_mips=None):
     # Preserve larger near-field art and keep the whole texture set in EDRAM.
     cap = 256 if driving and ("kart_model" in key[3] or "driver_model" in key[3]) else 128
     if not driving:
@@ -76,13 +104,21 @@ def pack_texture(image, driving, key):
     if driving and key[0] == "t_tree_otubo":
         width_cap = cap = 64
     width, height = max(8, min(width, width_cap)), max(8 if driving else 1, min(height, cap))
-    image = image.resize((width, height), Image.Resampling.LANCZOS)
-    alpha = image.getextrema()[3][0] < 255
-    mip_count = min(3, min(width, height).bit_length() - 4) if driving else 0
+    if source_mips:
+        width, height = source_mips[0].size
+        mip_count = len(source_mips) - 1
+        alpha = any(level.getextrema()[3][0] < 255 for level in source_mips)
+    else:
+        image = image.resize((width, height), Image.Resampling.LANCZOS)
+        alpha = image.getextrema()[3][0] < 255
+        mip_count = min(3, min(width, height).bit_length() - 4) if driving else 0
     levels = []
     for level in range(mip_count + 1):
         w, h = width >> level, height >> level
-        mip = image if not level else image.resize((w, h), Image.Resampling.LANCZOS)
+        if source_mips:
+            mip = source_mips[level]
+        else:
+            mip = image if not level else image.resize((w, h), Image.Resampling.LANCZOS)
         pixels = texture_pixels(mip, alpha).astype("<u2")
         if driving:
             # PSP swizzle tiles contain eight rows of 16 bytes each.
@@ -334,7 +370,7 @@ def vertex_color_surface(material, geometry, textures):
 def model_batches(brres, sky, images, textures, batches, placement=None,
                   kart_part=None, driving=False, pose=None, wheel=0, driver_frame=0,
                   full_road=False, item_box=False, kart_slot=0, part_transform=None,
-                  rigid_bones=None):
+                  rigid_bones=None, source_mips=None):
     for model in brres.models:
         if kart_part and model.name != kart_part:
             continue
@@ -384,7 +420,10 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
                         mirror.paste(image, (0, 0))
                         mirror.paste(image.transpose(Image.Transpose.FLIP_TOP_BOTTOM), (0, height))
                         image = mirror
-                packed = pack_texture(image, driving, texture_key)
+                mips = source_mips.get(layer.name) if source_mips else None
+                if mips and (layer.uwrap == 2 or layer.vwrap == 2):
+                    raise ValueError(f"unsupported mirrored Farm surface {layer.name}")
+                packed = pack_texture(image, driving, texture_key, mips)
                 if scroll:
                     width, height, flags, pixels = packed
                     packed = width, height, flags | TEXTURE_SCROLL, pixels + animation
@@ -609,8 +648,12 @@ def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, 
             model = Brres(str(model_file))
             images = {texture.name: decode(texture, decoder, directory)
                       for texture in model.textures}
+            source_mips = {
+                texture.name: farm_surface_mips(texture, decoder, directory)
+                for texture in model.textures if texture.name in FARM_SURFACE_LEVELS
+            } if course.stem == "farm_course" and name == "course_model.brres" and driving else None
             model_batches(model, name.startswith("vrcorn"), images, textures, batches,
-                          placement, driving=driving, full_road=full_road)
+                          placement, driving=driving, full_road=full_road, source_mips=source_mips)
         if stock_pose and "itembox.brres" in archive:
             source = directory / "itembox.brres"
             source.write_bytes(archive[source.name])
