@@ -1976,7 +1976,7 @@ static bool RunPreview()
 #endif
 #if MKW_PSP_NATIVE_DRIVE
 #if MKW_PSP_KINOKO
-        if (!results) lakitu.Draw(kart);
+        if (!results) lakitu.Draw(kart, frustum.right, frustum.up);
         const bool endMenu = results && resultStage == ResultStage::EndMenu;
         if (endMenu) {
             pause.Draw(false, false, true, finalRound, canAdvance);

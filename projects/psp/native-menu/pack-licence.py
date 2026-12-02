@@ -26,6 +26,43 @@ def atlas_picture(art, layer, x, y, width, height):
         art[at:at + width] = pixels[row * width:(row + 1) * width]
 
 
+def controller_glyph(font, code):
+    """Return the colored source glyph in trimmed, linear PSP ABGR4444."""
+    resource = dict(chunks(font))
+    cw, ch, _, _, sheet_bytes, sheets, fmt, cols, rows, sheet_w, _, sheet = struct.unpack_from(
+        ">4BI6HI", resource[b"TGLP"])
+    cmap = resource[b"CMAP"]
+    count = struct.unpack_from(">H", cmap, 12)[0]
+    glyph = dict(struct.iter_unpack(">HH", cmap[14:14 + 4 * count]))[code]
+    sheet_index, cell = divmod(glyph, cols * rows)
+    if fmt != 5 or sheet_index >= sheets:
+        raise ValueError("invalid source controller glyph")
+    x = (cw + 1) * (cell % cols) + 1
+    y = (ch + 1) * (cell // cols) + 1
+    pixels = []
+    convert = _cup["rgb5a3_to_4444"]
+    for row in range(ch):
+        for col in range(cw):
+            at = _cup["texel"](font, sheet + sheet_index * sheet_bytes, sheet_w, x + col, y + row, 4, 4, 2)
+            pixels.append(convert(struct.unpack_from(">H", font, at)[0]))
+    used = [(i % cw, i // cw) for i, color in enumerate(pixels) if color >> 12]
+    left, top = (min(axis) for axis in zip(*used))
+    right, bottom = (max(axis) + 1 for axis in zip(*used))
+    width, height = right - left, bottom - top
+    cropped = [pixels[y * cw + x] for y in range(top, bottom) for x in range(left, right)]
+    return width, height, cw, ch, cropped
+
+
+def back_glyph(font, art, fw, fh):
+    width, height, cw, ch, pixels = controller_glyph(font, 0xf058)
+    for j in range(16):
+        for i in range(16):
+            u = int((i + .5) * width / 16)
+            v = int((j + .5) * height / 16)
+            art[(192 + j) * WIDTH + 208 + i] = pixels[v * width + u]
+    return fw * width / cw, fh * height / ch
+
+
 def licence_medals(title, layouts, art):
     columns = tuple(f"{index:02}".encode() for index in range(8))
     rows = (b"cc50", b"cc100", b"cc150", b"cc_mirror")
@@ -331,6 +368,8 @@ def pack(ui, out, profiles=b""):
     atlas_picture(art, portrait, 448, 128, 64, 64)
     geometry.extend(((left - frame_x) / frame_sx, (upper - frame_y) / frame_sy,
                      portrait_w / frame_sx, portrait_h / frame_sy))
+    geometry.extend(back_glyph(fonts["tt_kart_extension_font.brfnt"], art, fw * image_x, fh * image_y))
+    geometry.append(pane(top, b"player")[1][4])
     medals = licence_medals(title, (top, bottom), art)
     header = b"WCLCV002" + struct.pack("<" + "f" * len(geometry), *geometry)
     if len(header) > HEADER:

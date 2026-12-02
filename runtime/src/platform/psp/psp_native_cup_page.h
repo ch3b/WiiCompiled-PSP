@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <span>
 
 namespace PspNativeMenu {
@@ -41,6 +42,18 @@ struct CupResult {
     uint8_t trophy = 0, rank = 0;
     bool played = false;
 };
+struct LicenceNameView {
+    static constexpr unsigned kWidth = 512, kBandHeight = 64;
+    struct Name {
+        int left = 0;
+        unsigned width = 0, advance = 0;
+    };
+    std::array<Name, 4> names{};
+    unsigned fontWidth = 0, fontHeight = 0;
+    alignas(64) std::array<uint16_t, kWidth * kBandHeight * 4> pixels{};
+};
+bool PrepareLicenceNames(std::FILE& font,
+                         const std::array<std::array<char16_t, 11>, 4>& names, LicenceNameView& view);
 struct MenuExtras {
     std::array<CupResult, 8> cupResults;
     KartView kart;
@@ -51,6 +64,7 @@ struct MenuExtras {
     std::span<const uint8_t> guestView{};
     std::span<const uint8_t> movieFrame{};
     std::span<const uint8_t> modeView{};
+    const LicenceNameView* licenceNames = nullptr;
     unsigned miiCount = 0, miiTab = 0;
     unsigned miiPortraits = 0;
 };
@@ -106,12 +120,18 @@ inline constexpr unsigned kDriftStillWidth = 128, kDriftStillHeight = 32;
 inline constexpr unsigned kModeViewHeader = 192, kModeStateHeader = 640;
 inline constexpr unsigned kModeStateBytes = kModeStateHeader + kLicenceTextureBytes;
 inline constexpr unsigned kModeMaxControls = 8;
+inline constexpr unsigned kClassViewVariants = 5;
 constexpr unsigned ModeControlCount(MenuScreen screen) { return screen == MenuScreen::Main ? 8 : 4; }
 constexpr unsigned ModeViewBytes(MenuScreen screen)
 {
     return kModeViewHeader + kLicenceTextureBytes + ModeControlCount(screen) * kModeStateBytes;
 }
 bool ValidateModeView(std::span<const uint8_t> view, MenuScreen screen);
+constexpr unsigned ClassViewBytes(unsigned rows)
+{
+    return kModeViewHeader + kLicenceTextureBytes + kClassViewVariants * rows * kModeStateBytes;
+}
+bool ValidateClassView(std::span<const uint8_t> view, unsigned rows);
 unsigned MoveModeFocus(std::span<const uint8_t> view, unsigned focus, int horizontal, int vertical);
 
 inline constexpr unsigned kMenuMovieWidth = 256, kMenuMovieHeight = 128, kMenuMovieHeader = 64;
