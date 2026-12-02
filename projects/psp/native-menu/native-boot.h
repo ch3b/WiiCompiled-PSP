@@ -13,6 +13,7 @@ struct PspRaceRequest {
     int guestMii = -1;
     bool mixedVehicles = false;
     std::array<char16_t, 11> localMiiName{};
+    bool localMiiDefault = false;
 };
 
 const PspRaceRequest* PspPendingRace();

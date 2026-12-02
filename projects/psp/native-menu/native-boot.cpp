@@ -191,6 +191,15 @@ uint16_t Read16(const uint8_t* at)
     return (uint16_t(at[0]) << 8) | at[1];
 }
 
+bool IsDefaultMii(std::array<uint8_t, 8> id)
+{
+    // RFL::SearchDefaultData compares the six consecutive supplied default CreateIDs.
+    constexpr std::array<uint8_t, 8> first{0x80, 0, 0, 0, 0xec, 0xff, 0x82, 0xd2};
+    if (id[3] >= 6) return false;
+    id[3] = 0;
+    return id == first;
+}
+
 Licence ReadLicence(const uint8_t* data)
 {
     Licence licence;
@@ -404,6 +413,7 @@ private:
         request_.drift = Profile().drift;
         request_.mixedVehicles = Profile().Unlocked(30) || Profile().Unlocked(31);
         request_.localMiiName = Profile().miiName;
+        request_.localMiiDefault = IsDefaultMii(Profile().card.miiId);
     }
 
     static constexpr unsigned kWeights[] = {
@@ -728,6 +738,7 @@ private:
         case MenuScreen::Mii: {
             if (focus >= 10) return EnterMii(focus - 10);
             request_.guestMii = int(focus);
+            request_.localMiiDefault = true;
             // All six supplied RFL default records at 0x8024C4D0 share this name.
             constexpr char16_t guestName[] = u"no name";
             std::copy_n(guestName, std::size(guestName), request_.localMiiName.begin());
