@@ -71,14 +71,14 @@ def backdrop(english, title):
     return canvas[4], canvas_height, image_width, pixels
 
 
-def authored_scale(data):
+def authored_scale(data, target=b"null_all"):
     clip = dict(chunks(data))[b"pai1"]
     _, _, count, offsets = struct.unpack_from(">H2xHHI", clip)
     for i in range(count):
-        target = struct.unpack_from(">I", clip, offsets - 8 + 4 * i)[0] - 8
-        if bytes(clip[target:target + 20]).split(b"\0", 1)[0] != b"null_all":
+        entry = struct.unpack_from(">I", clip, offsets - 8 + 4 * i)[0] - 8
+        if bytes(clip[entry:entry + 20]).split(b"\0", 1)[0] != target:
             continue
-        info = target + struct.unpack_from(">I", clip, target + 24)[0]
+        info = entry + struct.unpack_from(">I", clip, entry + 24)[0]
         if bytes(clip[info:info + 4]) == b"RLPA":
             track = info + struct.unpack_from(">I", clip, info + 8)[0]
             _, kind, mode, keys, key = struct.unpack_from(">BBBxH2xI", clip, track)

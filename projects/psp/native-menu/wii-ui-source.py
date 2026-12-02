@@ -14,7 +14,7 @@ def chunks(data):
 
 def pane(data, name):
     record = next(p for kind, p in chunks(data)
-                  if kind in (b"pan1", b"pic1", b"txt1") and bytes(p[4:20]).split(b"\0", 1)[0] == name)
+                  if kind in (b"pan1", b"pic1", b"txt1", b"bnd1") and bytes(p[4:20]).split(b"\0", 1)[0] == name)
     x, y, _, rx, ry, rz, sx, sy, width, height = struct.unpack_from(">10f", record, 28)
     if rx or ry or rz:
         raise ValueError(f"rotated menu pane {name!r}")
@@ -40,7 +40,7 @@ def pane_transforms(layout):
     transforms = {}
     parents = [(0.0, 0.0, 1.0, 1.0)]
     for kind, p in chunks(layout):
-        if kind in (b"pan1", b"pic1", b"txt1"):
+        if kind in (b"pan1", b"pic1", b"txt1", b"bnd1"):
             name = bytes(p[4:20]).split(b"\0", 1)[0]
             px, py, psx, psy = parents[-1]
             x, y, _, rx, ry, rz, sx, sy = struct.unpack_from(">8f", p, 28)
