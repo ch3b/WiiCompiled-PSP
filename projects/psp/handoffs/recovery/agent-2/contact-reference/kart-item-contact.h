@@ -1,0 +1,71 @@
+#pragma once
+
+#include "banana-flight.h"
+
+#include <cmath>
+#include <cstdint>
+
+namespace KartItem {
+constexpr uint32_t ContactOwnerProtected = 0x20000;
+
+// The shared Item::Obj update (8079F808) uses the tick after advancing its age.
+constexpr uint32_t UpdateContactOwnerProtection(uint32_t flags, int age)
+{
+    constexpr uint32_t sevenTickProtection = 0x80000;
+    constexpr uint32_t fifteenTickProtection = 0x40000;
+    constexpr uint32_t keepFifteenTickProtection = 0x20;
+    if (!(flags & ContactOwnerProtected)) return flags;
+    if (flags & sevenTickProtection) {
+        if (age > 7) flags &= ~ContactOwnerProtected;
+    } else if (flags & fifteenTickProtection) {
+        if (age > 15 && !(flags & keepFifteenTickProtection)) flags &= ~ContactOwnerProtected;
+    } else if (age > 30) {
+        flags &= ~ContactOwnerProtected;
+    }
+    return flags;
+}
+
+struct ContactActor {
+    Banana::Vector center;
+    float radius;
+    uint32_t flags;
+    uint32_t collisionFlags;
+    uint8_t ownerIndex;
+    bool hasCollisionObject;
+};
+
+struct ContactKart {
+    Banana::Vector center;
+    float boundingRadius;
+    uint8_t racerIndex;
+    bool inAction;
+};
+
+// Item::Obj::CheckKartCollision (807A14D4) first tests the bounding spheres.
+// Only the full check can reach the kart's object hull (8081E25C).
+template <typename CheckKartHull>
+bool CheckContact(const ContactActor& actor, const ContactKart& kart,
+                  bool boundsOnly, CheckKartHull checkKartHull)
+{
+    constexpr uint32_t tethered = 0x1;
+    constexpr uint32_t disableSpheres = 0x4;
+    if (!actor.hasCollisionObject || ((actor.flags & tethered) && kart.inAction) ||
+        ((actor.flags & ContactOwnerProtected) && actor.ownerIndex == kart.racerIndex) ||
+        (actor.collisionFlags & disableSpheres)) {
+        return false;
+    }
+
+    const float x = actor.center.x - kart.center.x;
+    const float y = actor.center.y - kart.center.y;
+    const float z = actor.center.z - kart.center.z;
+    const float zSquared = z * z;
+    const float distanceSquared = std::fma(x, x, y * y) + zSquared;
+    const float outerRadius = kart.boundingRadius + actor.radius;
+    const bool withinBounds = distanceSquared < outerRadius * outerRadius;
+    if (boundsOnly || !withinBounds) {
+        return withinBounds;
+    }
+
+    return distanceSquared < actor.radius * actor.radius || checkKartHull(actor.center, actor.radius);
+}
+}
