@@ -14,7 +14,7 @@
 #include <vector>
 
 class RaceLakitu {
-    enum class Clip : unsigned { Wait, Lap, Countdown, WrongWay, Release, Finish, Count };
+    enum class Clip : unsigned { Wait, Lap, Countdown, WrongWay, HoldSign, Pickup, Count };
     using Rig = RaceFx::SkeletalRig<Clip>;
     using Vector = Rig::Vector;
     using Matrix = Rig::Matrix;
@@ -119,11 +119,24 @@ public:
     {
         if (cue_ == Cue::None || kart.stage != 2) return;
         const bool reverse = cue_ == Cue::WrongWay;
-        const auto bodyClip = reverse ? Clip::WrongWay : Clip::Wait;
-        const auto rodClip = reverse ? Clip::WrongWay : Clip::Finish;
-        const float bodyFrame = float((cueFrame_ - 1) % 98);
-        if (!body_.Sample(bodyClip, bodyFrame, bodySkin_, bodyJoints_) ||
-            !rod_.Sample(rodClip, bodyFrame, rodSkin_, rodJoints_))
+        auto bodyClip = Clip::Wait;
+        auto rodClip = Clip::Pickup;
+        unsigned clipTick = cueFrame_ - 1;
+        if (reverse) {
+            // 80724C04 and 80724CA8 alternate slots 3 and 4. Each has a
+            // start tick and advances on strictly more than 204 or 196 ticks.
+            constexpr unsigned WrongWayTicks = 204 + 2, HoldSignTicks = 196 + 2;
+            clipTick %= WrongWayTicks + HoldSignTicks;
+            bodyClip = Clip::WrongWay;
+            if (clipTick >= WrongWayTicks) {
+                bodyClip = Clip::HoldSign;
+                clipTick -= WrongWayTicks;
+            }
+            rodClip = bodyClip;
+        }
+        const float frame = float(clipTick % 98);
+        if (!body_.Sample(bodyClip, frame, bodySkin_, bodyJoints_) ||
+            !rod_.Sample(rodClip, frame, rodSkin_, rodJoints_))
             return;
 
         const auto origin = Origin(kart, reverse);
