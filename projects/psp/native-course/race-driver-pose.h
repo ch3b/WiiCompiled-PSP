@@ -185,6 +185,15 @@ private:
                         return false;
                     continue;
                 }
+                if (channel.format == 3) {
+                    if (remaining < 8 || !std::isfinite(ReadFloat(curve + 4)) || ReadFloat(curve + 4) < 0)
+                        return false;
+                    const unsigned keys = Read16(curve);
+                    if (!keys || keys > (remaining - 8) / 12 ||
+                        !CheckKeys<DriverKeyFormat::Float96>(curve + 8, keys))
+                        return false;
+                    continue;
+                }
                 if ((channel.format != 1 && channel.format != 2) || remaining < 16)
                     return false;
                 const unsigned keys = Read16(curve);
@@ -207,11 +216,16 @@ private:
     static bool CheckKeys(const std::uint8_t* keys, unsigned count)
     {
         using Key = DriverCurveDetail::Key<Format>;
-        int last = Key(keys).Frame();
-        for (unsigned i = 1; i < count; ++i) {
-            const int current = Key(keys + i * Key::stride).Frame();
-            if (current <= last)
+        auto last = Key(keys).Frame();
+        for (unsigned i = 0; i < count; ++i) {
+            const Key key(keys + i * Key::stride);
+            const auto current = key.Frame();
+            if (i && current <= last)
                 return false;
+            if constexpr (Format == DriverKeyFormat::Float96) {
+                if (!std::isfinite(current) || !std::isfinite(key.Value()) || !std::isfinite(key.Slope()))
+                    return false;
+            }
             last = current;
         }
         return true;
@@ -230,6 +244,7 @@ private:
                 switch (channel.format) {
                 case 1: values[axis] = SampleSparseDriverCurve<DriverKeyFormat::Packed32>(curve, frame); break;
                 case 2: values[axis] = SampleSparseDriverCurve<DriverKeyFormat::Fixed48>(curve, frame); break;
+                case 3: values[axis] = SampleFloatDriverCurve(curve, frame); break;
                 case 4: values[axis] = SampleByteDriverCurve(curve, last, frame); break;
                 }
             }

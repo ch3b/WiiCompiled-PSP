@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 
-SPARSE32, SPARSE48, SAMPLED8 = 1, 2, 4
+SPARSE32, SPARSE48, SPARSE96, SAMPLED8 = range(1, 5)
 CLIPS = {b"drive", b"drift_l", b"drift_r"}
 ROUTINES = ("80053FB0", "800540F0", "80054270", "80054460")
 RUNTIME_INCLUDES = {
@@ -75,11 +75,12 @@ def extract_channels(data, clip_start, clip_size, group):
                 begin = node + entry
                 if form == SAMPLED8:
                     end = begin + 8 + final_frame + 1
-                elif form in (SPARSE32, SPARSE48):
+                elif form in (SPARSE32, SPARSE48, SPARSE96):
                     count, = struct.unpack_from(">H", data, begin)
                     if not count:
                         raise ValueError("empty keyframe table")
-                    end = begin + 16 + count * (4 if form == SPARSE32 else 6)
+                    header, stride = {SPARSE32: (16, 4), SPARSE48: (16, 6), SPARSE96: (8, 12)}[form]
+                    end = begin + header + count * stride
                 else:
                     raise ValueError(f"unexpected source CHR0 format {form}")
                 if not clip_start < begin < end <= clip_start + clip_size:
@@ -87,13 +88,28 @@ def extract_channels(data, clip_start, clip_size, group):
                 yield form, final_frame, data[begin:end]
 
 
-def collect_fixture(reference, native_cooker):
+def collect_fixture(reference, native_cooker, roster):
     extract = runpy.run_path(str(native_cooker))["extract"]
     asset_dir = reference / "Assets/DATA/files/Race/Kart"
     fixture = bytearray()
-    counts = {SPARSE32: 0, SPARSE48: 0, SAMPLED8: 0}
-    for suffix in ("lg", "mr"):
-        data = bytes(extract(asset_dir / f"mdf_kart-{suffix}.szs")["driver_model.brres"])
+    counts = dict.fromkeys((SPARSE32, SPARSE48, SPARSE96, SAMPLED8), 0)
+    archives = [asset_dir / f"mdf_kart-{suffix}.szs" for suffix in ("lg", "mr")]
+    if roster is not None:
+        for line in roster.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            _, _, name = line.split(maxsplit=2)
+            archive = (roster.parent / name).resolve()
+            if not archive.is_relative_to(asset_dir.resolve()):
+                raise ValueError(f"{archive} is outside the supplied Kart paths")
+            archives.append(archive)
+    resources = set()
+    for archive in dict.fromkeys(archives):
+        data = bytes(extract(archive)["driver_model.brres"])
+        if data in resources:
+            continue
+        resources.add(data)
         seen = set()
         for name, start, size, group in read_clips(data):
             seen.add(name)
@@ -102,9 +118,12 @@ def collect_fixture(reference, native_cooker):
                 fixture.extend(struct.pack(">BHH", form, len(channel), final_frame))
                 fixture.extend(channel)
         if seen != CLIPS:
-            raise ValueError(f"missing driver clips in mdf_kart-{suffix}.szs")
-    if counts != {SPARSE32: 150, SPARSE48: 4, SAMPLED8: 18}:
+            raise ValueError(f"missing driver clips in {archive}")
+    expected = {SPARSE32: 150, SPARSE48: 4, SPARSE96: 0, SAMPLED8: 18}
+    if roster is None and counts != expected:
         raise ValueError(f"unexpected source channel coverage {counts}")
+    if roster is not None and not all(counts.values()):
+        raise ValueError(f"missing encoding in supplied roster fixture {counts}")
     return fixture
 
 
@@ -113,6 +132,7 @@ def main():
     parser.add_argument("reference", type=Path, help="local PAL WiiCompiled checkout")
     parser.add_argument("chr0_shard", type=Path, help="translated shard containing func_80054270")
     parser.add_argument("kinoko", type=Path, help="native port's Kinoko source checkout")
+    parser.add_argument("--roster", type=Path, help="audit all supplied driver_model.brres in this bank roster")
     args = parser.parse_args()
 
     tests = Path(__file__).resolve().parent
@@ -129,7 +149,7 @@ def main():
         original.write_text('#include "guest_abi/guest_abi.h"\n' + routines, encoding="utf-8")
         (out / "constants").write_bytes(sdata2[arithmetic:arithmetic + 32])
         (out / "source-curves").write_bytes(
-            collect_fixture(args.reference, native.parent / "native-menu/pack-cup-page.py")
+            collect_fixture(args.reference, native.parent / "native-menu/pack-cup-page.py", args.roster)
         )
         executable = out / "compare"
         subprocess.run([

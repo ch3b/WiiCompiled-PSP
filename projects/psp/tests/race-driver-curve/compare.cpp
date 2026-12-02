@@ -37,7 +37,7 @@ int main(int argc, char** argv)
         const std::size_t bytes = (unsigned(input[offset + 1]) << 8) | input[offset + 2];
         const uint16_t finalFrame = (unsigned(input[offset + 3]) << 8) | input[offset + 4];
         offset += 5;
-        assert((format == 1 || format == 2 || format == 4) && bytes && offset + bytes <= input.size());
+        assert((format >= 1 && format <= 4) && bytes && offset + bytes <= input.size());
         const uint8_t* source = input.data() + offset;
         std::memcpy(ram.data() + curve, source, bytes);
         offset += bytes;
@@ -64,6 +64,9 @@ int main(int argc, char** argv)
             } else if (format == 2) {
                 func_800540F0(&reference);
                 native = SampleSparseDriverCurve<DriverKeyFormat::Fixed48>(source, frame);
+            } else if (format == 3) {
+                func_80053FB0(&reference);
+                native = SampleFloatDriverCurve(source, frame);
             } else {
                 reference.gpr[3] = matrix;
                 reference.gpr[4] = raw;
@@ -83,7 +86,8 @@ int main(int argc, char** argv)
                              format, channels[format], frame, native, stock);
         }
     }
-    std::printf("FVS32 %zu channels, %zu samples | FVS48 %zu channels, %zu samples | CV8 %zu channels, %zu samples | %zu differences\n",
-                channels[1], cases[1], channels[2], cases[2], channels[4], cases[4], differences);
+    std::printf("FVS32 %zu channels, %zu samples | FVS48 %zu channels, %zu samples | FVS96 %zu channels, "
+                "%zu samples | CV8 %zu channels, %zu samples | %zu differences\n",
+                channels[1], cases[1], channels[2], cases[2], channels[3], cases[3], channels[4], cases[4], differences);
     return differences ? 1 : 0;
 }
