@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <malloc.h>
 
 class RacePause {
@@ -36,6 +37,7 @@ public:
                             fread(&questionScale_, sizeof(questionScale_), 1, file) == 1 &&
                             fread(&captionColor_, sizeof(captionColor_), 1, file) == 1)) &&
             fread(regions_, sizeof(Region), regionCount, file) == regionCount && fread(pixels_, bytes, 1, file) == 1;
+        if (ok && authored_) leaderboardOffset_ = ftell(file);
         fclose(file);
         if (!ok || !std::isfinite(width_) || !std::isfinite(height_) ||
             width_ <= 0 || width_ > 480 || height_ <= 0 || height_ > 272) return false;
@@ -58,6 +60,7 @@ public:
     }
 
     bool Active() const { return active_; }
+    long LeaderboardOffset() const { return leaderboardOffset_; }
 
     bool Update(unsigned pressed, unsigned stage, unsigned raceMs)
     {
@@ -183,6 +186,7 @@ private:
     Region regions_[9]{};
     uint32_t captionColor_ = 0xff202020;
     uint16_t* pixels_ = nullptr;
+    long leaderboardOffset_ = 0;
     bool authored_ = false;
     bool active_ = false, quit_ = false, confirm_ = false, yes_ = false;
 };
