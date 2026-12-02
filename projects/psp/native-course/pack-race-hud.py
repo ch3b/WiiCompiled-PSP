@@ -22,6 +22,20 @@ DRIVER_PORTRAITS = (
 )
 
 
+def portrait_positions(count, side, occupied):
+    placed = list(occupied)
+    positions = []
+    for _ in range(count):
+        position = next(((x, y) for y in range(1, SIZE - side) for x in range(1, SIZE - side)
+                         if all(x + side < ax or y + side < ay or x > ax + aw or y > ay + ah
+                                for ax, ay, aw, ah in placed)), None)
+        if position is None:
+            return None
+        positions.append(position)
+        placed.append((*position, side, side))
+    return positions
+
+
 def course_map(archive, extract):
     # ABMatt still uses these NumPy aliases while decoding geometry.
     if "float" not in vars(np):
@@ -116,17 +130,35 @@ def main():
         w, h, read = support["texture"](common[f"game_image/timg/{name}.tpl"])
         place(1 + 42 * index, 214, 40, 40,
               lambda u, v: read(int((u + .5) * w / 40), int((v + .5) * h / 40)))
-    for driver in drivers:
+    # The race draws each marker at 14 pixels. Retain the source resolution
+    # when it fits and keep larger rosters in the same 256x256 atlas.
+    for side in (32, 24, 16):
+        positions = portrait_positions(len(drivers), side, placed)
+        if positions is not None:
+            break
+    else:
+        raise ValueError("race HUD atlas has no room for the driver portraits")
+    for driver, (x, y) in zip(drivers, positions):
         name = DRIVER_PORTRAITS[driver]
         w, h, read = support["texture"](common[f"game_image/timg/st_{name}_32x32.tpl"])
         if (w, h) != (32, 32):
             raise ValueError(f"unexpected minimap portrait size for {name}")
-        position = next(((x, y) for y in range(1, SIZE - h) for x in range(1, SIZE - w)
-                         if all(x + w < ax or y + h < ay or x > ax + aw or y > ay + ah
-                                for ax, ay, aw, ah in placed)), None)
-        if position is None:
-            raise ValueError(f"race HUD atlas has no room for driver portrait {name}")
-        place(*position, w, h, read)
+        if side == w:
+            place(x, y, w, h, read)
+            continue
+        # Resize in RGBA before packing so the small marker keeps smooth edges.
+        image = Image.new("RGBA", (w, h))
+        words = (read(u, v) for v in range(h) for u in range(w))
+        image.putdata([tuple(((word >> shift) & 15) * 17 for shift in (0, 4, 8, 12))
+                       for word in words])
+        resized = image.resize((side, side), Image.Resampling.LANCZOS)
+        pixels = resized.load()
+
+        def read_resized(u, v):
+            r, g, b, a = pixels[u, v]
+            return (r >> 4) | ((g >> 4) << 4) | ((b >> 4) << 8) | ((a >> 4) << 12)
+
+        place(x, y, side, side, read_resized)
 
     cook_banners = runpy.run_path(str(Path(__file__).with_name("pack-race-banners.py")))["cook"]
     font = extract(args.font)["tt_kart_font_rodan_ntlg_pro_b.brfnt"]

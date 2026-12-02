@@ -28,24 +28,45 @@ public:
     unsigned HudItem(unsigned mushrooms) const;
     float Spin() const;
 #if MKW_PSP_RACE_BENCH
-    unsigned RouletteAge() const { return rolling_ ? rollAge_ : 0; }
+    unsigned RouletteAge() const { return player_.rolling ? player_.age : 0; }
 #endif
 
 private:
     static constexpr unsigned PositionCount = 12;
     static constexpr unsigned ItemCount = 19;
-    unsigned RollAward(unsigned position) const;
-    unsigned RollPreview(unsigned previous) const;
+    static constexpr unsigned BoxGrowthTicks = 18;
+    struct Slot {
+        float phase = 0, speed = 0;
+        unsigned age = 0, preview = Empty, award = Empty, held = Empty;
+        unsigned goldenTicks = 0, goldenReadyAt = 0;
+        bool rolling = false, revealing = false;
+    };
+    struct ItemTable {
+        std::array<std::array<uint8_t, ItemCount>, PositionCount> weights{};
+        std::array<unsigned, PositionCount> totals{};
+    };
+    struct BoxCollision {
+        ScePspFVector3 center{};
+        ScePspFVector3 baseScale{};
+        float radius = 0;
+        unsigned growthTick = BoxGrowthTicks;
+    };
+
+    void AdvanceBoxes();
+    void CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot, unsigned raceMs, unsigned position,
+                      unsigned index);
+    void UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot, unsigned raceMs, unsigned index);
+    unsigned RollAward(unsigned position, unsigned tableIndex) const;
+    unsigned RollPreview(unsigned previous, unsigned racer) const;
     static void Log(const char* event, unsigned id, unsigned raceMs);
     std::array<GrandPrixItemBox, MaxBoxes> boxes_{};
-    std::array<std::array<uint8_t, ItemCount>, PositionCount> weights_{};
-    std::array<unsigned, PositionCount> weightTotals_{};
-    float boxRadius_ = 0;
+    std::array<BoxCollision, MaxBoxes> boxCollisions_{};
+    std::array<ItemTable, 2> tables_{};
+    Slot player_{}, rival_{};
     unsigned boxCount_ = 0, frame_ = 0;
-    float roulettePhase_ = 0, rouletteSpeed_ = 0;
-    unsigned rollAge_ = 0, preview_ = Empty, award_ = Empty, held_ = Empty;
-    bool rolling_ = false, revealing_ = false;
+    bool hasRival_ = false;
 #if MKW_PSP_RACE_BENCH
-    unsigned qaPosition_ = 0;
+    unsigned qaPosition_ = 0, qaCharges_ = 0;
+    bool qaItemTrace_ = false, qaWasBoosting_ = false;
 #endif
 };

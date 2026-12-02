@@ -3,6 +3,7 @@ set -euo pipefail
 if [[ $# != 5 ]]; then
   printf 'Usage: %s beginner_course.szs mdf_kart-lg.szs Common.szs menu-pack-directory output-directory\n' "$0" >&2
   printf 'Optional: PSP_KART_ROSTER=/path/to/roster.txt for extra driver/vehicle archives with Kinoko.\n' >&2
+  printf 'Use PSP_KART_BANK=1 to build the full stock roster, or use both options for a subset.\n' >&2
   exit 2
 fi
 source_dir=$(cd "$(dirname "$0")" && pwd)
@@ -36,19 +37,29 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
   : "${KINOKO_PSP_LIB:?Set KINOKO_PSP_LIB to the PSP physics library}"
   cxx+=(-std=c++23 -fshort-wchar -DREVOLUTION -DMKW_PSP_KINOKO=1
         -isystem "$KINOKO_SOURCE/include" -isystem "$KINOKO_SOURCE/source")
+  roster=${PSP_KART_ROSTER:-}
+  if [[ ${PSP_KART_BANK:-0} == 1 ]]; then
+    if [[ -z $roster ]]; then
+      roster="$dest/stock-kart-roster.txt"
+      "${PYTHON:-python3}" "$source_dir/pack-stock-roster.py" "$(dirname "$2")" "$roster"
+    fi
+    cxx+=(-DMKW_PSP_KART_BANK=1)
+    art_options+=(--kart-bank "$dest/karts.psp" --common "$3")
+    manifest+=(karts.psp)
+  fi
   physics="$source_dir/kinoko-drive.cpp"
   extra_sources+=("$source_dir/grand-prix-items.cpp")
   extra_libs="$KINOKO_PSP_LIB"
   art_options+=(--stock-pose)
   hud_options=()
-  if [[ -n ${PSP_KART_ROSTER:-} ]]; then
-    art_options+=(--kart-roster "$PSP_KART_ROSTER")
-    hud_options+=(--kart-roster "$PSP_KART_ROSTER")
+  if [[ -n $roster ]]; then
+    art_options+=(--kart-roster "$roster")
+    hud_options+=(--kart-roster "$roster")
   fi
   if [[ -n ${PSP_MARIO_KART_ARCHIVE:-} ]]; then
     art_options+=(--kart-variant 0 1 "$PSP_MARIO_KART_ARCHIVE")
   fi
-  if [[ -n ${PSP_KART_ROSTER:-} || -n ${PSP_MARIO_KART_ARCHIVE:-} ]]; then
+  if [[ -n $roster || -n ${PSP_MARIO_KART_ARCHIVE:-} ]]; then
     hud_options+=(--mario-icon)
   fi
   if [[ ${PSP_FULL_ROAD:-1} == 1 ]]; then art_options+=(--full-road); fi
@@ -63,7 +74,7 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
   "${PYTHON:-python3}" "$source_dir/pack-bench-route.py" "$1" "$dest/rival.route" 0 4 3 1
   manifest+=(KINOKO-LICENSE Race/Common.szs Race/Course/beginner_course.szs race.ui pause.ui rival.route)
 else
-  if [[ -n ${PSP_KART_ROSTER:-} ]]; then
+  if [[ -n ${PSP_KART_ROSTER:-} || ${PSP_KART_BANK:-0} == 1 ]]; then
     printf 'PSP_KART_ROSTER requires KINOKO_SOURCE and KINOKO_PSP_LIB.\n' >&2
     exit 2
   fi
