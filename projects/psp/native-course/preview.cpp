@@ -37,6 +37,7 @@
 #if MKW_PSP_QA_DIRECT_COURSE
 #include "qa-direct-course.h"
 #include <Common.hh>
+#include <string_view>
 #endif
 #if MKW_PSP_RACE_BENCH
 #include "race-bench-route.h"
@@ -877,13 +878,27 @@ constexpr GrandPrixCourse MushroomCup[]{
 
 #if MKW_PSP_QA_DIRECT_COURSE
 constexpr GrandPrixCourse DirectOnlyCourses[]{
-    {unsigned(Kinoko::Course::Moonview_Highway),
+    {unsigned(Kinoko::Course::Wario_Gold_Mine),
      "courses/truck_course/course.psp", "courses/truck_course/race.ui",
      "Race/Course/truck_course.szs", "courses/truck_course/rival.route"},
     {unsigned(Kinoko::Course::N64_Bowsers_Castle),
      "courses/old_koopa_64/course.psp", "courses/old_koopa_64/race.ui",
      "Race/Course/old_koopa_64.szs", "courses/old_koopa_64/rival.route"},
 };
+
+static_assert([] {
+    constexpr std::string_view directory = "Race/Course/";
+    constexpr std::string_view extension = ".szs";
+    for (const auto& course : DirectOnlyCourses) {
+        const std::string_view archive = course.archive;
+        if (!archive.starts_with(directory) || !archive.ends_with(extension) ||
+            archive.substr(directory.size(), archive.size() - directory.size() - extension.size()) !=
+                Kinoko::COURSE_NAMES[course.id]) {
+            return false;
+        }
+    }
+    return true;
+}());
 #endif
 
 enum class RaceAction { ReturnToLicence, NextRace };
