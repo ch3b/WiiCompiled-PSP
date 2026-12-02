@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pow-sequence.h"
+
 #include <psptypes.h>
 
 #include <array>
@@ -57,6 +59,7 @@ private:
                       unsigned index);
     void UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot, unsigned raceMs, unsigned index,
                     unsigned place);
+    void UpdatePow(Kinoko::Kart::KartObject& kart, Kinoko::Kart::KartObject* rival, unsigned raceMs);
     void UseLightning(unsigned racer, unsigned place, unsigned raceMs);
     unsigned RollAward(unsigned position, unsigned tableIndex) const;
     unsigned RollPreview(unsigned previous, unsigned racer) const;
@@ -65,6 +68,7 @@ private:
     std::array<BoxCollision, MaxBoxes> boxCollisions_{};
     std::array<ItemTable, 2> tables_{};
     Slot player_{}, rival_{};
+    PowSequence pow_;
     unsigned boxCount_ = 0, frame_ = 0, lightningLockUntil_ = 0;
     bool hasRival_ = false;
 #if MKW_PSP_RACE_BENCH
