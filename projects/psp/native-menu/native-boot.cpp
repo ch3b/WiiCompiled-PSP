@@ -81,7 +81,6 @@ void Log(const char* event, unsigned value)
 MenuScreen AssetPack(MenuScreen screen)
 {
     switch (screen) {
-    case MenuScreen::Records:
     case MenuScreen::Main:
     case MenuScreen::SinglePlayer: return MenuScreen::Licence;
     case MenuScreen::Class:
@@ -474,7 +473,7 @@ public:
     const PspRaceRequest& Request() const { return request_; }
     bool ShowLicence(unsigned slot = 0)
     {
-        return Enter(MenuScreen::Licence, slot, extras_.licenceView.empty() ? 0x11 : 0x1f);
+        return Enter(MenuScreen::Licence, slot, extras_.licenceView.empty() ? 1 : 0x0f);
     }
 
 private:
@@ -572,7 +571,7 @@ private:
 
     bool EnterMode(MenuScreen screen)
     {
-        return Enter(screen, 0, (1u << ModeControlCount(screen)) - 1);
+        return Enter(screen, 0, 1);
     }
 
     bool EnterTop()
@@ -702,11 +701,11 @@ private:
         return true;
     }
 
-    bool EnterMii(unsigned tab)
+    bool EnterGuestMii()
     {
-        extras_.miiTab = tab;
-        extras_.miiCount = tab ? 6 : 0;
-        return Enter(MenuScreen::Mii, extras_.miiCount ? 0 : 10, (3u << 10) | (tab ? 63 : 0));
+        extras_.miiTab = 1;
+        extras_.miiCount = 6;
+        return Enter(MenuScreen::Mii, 0, 0x3f);
     }
 
     void MoveGrid(unsigned columns, unsigned rows, int horizontal, int vertical, uint32_t now)
@@ -751,13 +750,8 @@ private:
                                        int(down) - int(up)), now);
             break;
         case MenuScreen::Licence:
-            if (extras_.licenceView.empty()) {
-                if (up || right) page_.MoveTo(4, now);
-                if (down || left) page_.MoveTo(0, now);
-            } else if (current == 4) {
-                if (down || left) page_.MoveTo(1, now);
-            } else if (up) {
-                page_.MoveTo(current >= 2 ? current - 2 : 4, now);
+            if (up && current >= 2) {
+                page_.MoveTo(current - 2, now);
             } else if (down && current < 2) {
                 page_.MoveTo(current + 2, now);
             } else if (left && current % 2) {
@@ -767,15 +761,10 @@ private:
             }
             break;
         case MenuScreen::Mii:
-            if (current >= 10) {
-                if (left || right) page_.MoveTo(current ^ 1, now);
-                if (down) page_.MoveTo(0, now);
-            } else {
-                if (left && current % 5) page_.MoveTo(current - 1, now);
-                if (right && current % 5 < 4) page_.MoveTo(current + 1, now);
-                if (up) page_.MoveTo(current < 5 ? 10 + extras_.miiTab : current - 5, now);
-                if (down) page_.MoveTo(current + 5, now);
-            }
+            if (left && current % 5) page_.MoveTo(current - 1, now);
+            if (right && current % 5 < 4) page_.MoveTo(current + 1, now);
+            if (up && current >= 5) page_.MoveTo(current - 5, now);
+            if (down) page_.MoveTo(current + 5, now);
             break;
         case MenuScreen::Class:
             if ((buttons & PSP_CTRL_START) && (ClassOptions() & kClassSwitchAvailable)) {
@@ -833,7 +822,6 @@ private:
         case MenuScreen::Licence:
             sceKernelExitGame();
             return false;
-        case MenuScreen::Records: return ShowLicence(4);
         case MenuScreen::Main:
         case MenuScreen::Mii: return ShowLicence(licenceSlot_);
         case MenuScreen::SinglePlayer: return EnterMode(MenuScreen::Main);
@@ -853,14 +841,12 @@ private:
         const unsigned focus = page_.Focus();
         switch (screen_) {
         case MenuScreen::Licence:
-            if (focus == 4) return Enter(MenuScreen::Records, 0, 1);
             if (focus != licenceSlot_) {
                 UseLicence(focus);
                 driverFocus_ = 0;
             }
-            return Profile().card.occupied || request_.guestMii >= 0 ? EnterTop() : EnterMii(1);
+            return Profile().card.occupied || request_.guestMii >= 0 ? EnterTop() : EnterGuestMii();
         case MenuScreen::Mii: {
-            if (focus >= 10) return EnterMii(focus - 10);
             request_.guestMii = int(focus);
             request_.localMiiDefault = true;
             // All six supplied RFL default records at 0x8024C4D0 share this name.

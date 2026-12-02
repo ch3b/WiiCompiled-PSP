@@ -19,6 +19,7 @@ WIDTH, HEIGHT = 512, 256
 HEADER = 192
 STATE_HEADER = 640
 IDENTITY = (0, 0, 1, 1)
+DISABLED_OPACITY = .42
 MAIN_BUTTONS = (
     ("Single", "w072_title_large_1parts", (b"ButtonSingle",), ((0, 0, .5, .5),), (2301,)),
     ("Multi", "w067_title_large_3parts", (b"ButtonMulti2P", b"ButtonMulti3P", b"ButtonMulti4P"),
@@ -87,6 +88,17 @@ class Page:
         self.labels = []
         self.centers = []
 
+    def mark(self):
+        return len(self.underlay), len(self.layers), len(self.labels), len(self.films)
+
+    def dim_since(self, mark):
+        for layers, start in zip((self.underlay, self.layers), mark[:2], strict=True):
+            layers[start:] = [(*layer[:-1], layer[-1] * DISABLED_OPACITY) for layer in layers[start:]]
+        self.labels[mark[2]:] = [(*label[:-1], label[-1] * DISABLED_OPACITY)
+                                 for label in self.labels[mark[2]:]]
+        self.films[mark[3]:] = [(*film[:8], *(round(alpha * DISABLED_OPACITY) for alpha in film[8:]))
+                                for film in self.films[mark[3]:]]
+
     def on_canvas(self, transform):
         x, y, sx, sy = transform
         return x * self.control_scale[0], y, sx, sy
@@ -118,9 +130,9 @@ class Page:
         if label:
             layout = archive[path]
             location = compose(transform, pane_transforms(layout)[name])
-            self.labels.append((layout, name, location, label, style))
+            self.labels.append((layout, name, location, label, style, 1))
 
-    def draw_text(self, output, layout, name, location, label, style):
+    def draw_text(self, output, layout, name, location, label, style, opacity):
         record, (_, _, _, _, pane_w, pane_h) = pane(layout, name)
         x, y, sx, sy = location
         x, y, _, _ = self.pixels((x, y, 0, 0))
@@ -171,7 +183,7 @@ class Page:
             for row in range(max(0, -top), min(line_h, HEIGHT - top)):
                 for col in range(max(0, -left), min(line_w, WIDTH - left)):
                     src = target[row * WIDTH + col]
-                    src = (src & 0xfff) | round((src >> 12) * record[2] / 255) << 12
+                    src = (src & 0xfff) | round((src >> 12) * record[2] * opacity / 255) << 12
                     dst = (top + row) * WIDTH + left + col
                     output[dst] = over(output[dst], src)
             y += size[1] + spacing_px
@@ -249,6 +261,7 @@ def main_page(resources, focus):
     waku = "button/blyt/common_w069_title_large_waku.brlyt"
     focus_id = 0
     for index, (key, style, variants, crops, text_ids) in enumerate(MAIN_BUTTONS):
+        mark = page.mark()
         parent = first_control(title, f"button/ctrl/TopMenu{key}Waku.brctr",
                                f"TopMenu{key}Waku".encode("ascii"), page)
         page.underlay.extend(page.layout(title, waku, parent, (b"waku_sha", b"waku_co", b"Picture_00")))
@@ -269,12 +282,16 @@ def main_page(resources, focus):
             page.text(title, child, position, b"text_shadow", menu[text_id])
             page.text(title, child, position, b"text", menu[text_id], material)
             focus_id += 1
+        if index:
+            page.dim_since(mark)
+    mark = page.mark()
     settings = first_control(title, "button/ctrl/FileAdmin.brctr", b"ButtonFileAdmin", page)
     path = "button/blyt/open_icon_lisence.brlyt"
     page.control(title, path, settings)
     page.layers.extend(page.layout(title, path, settings, (b"icon_shadow_00", b"icon", b"mii", b"capsule")))
     for label in (b"text_shadow", b"text"):
         page.text(title, path, settings, label, menu[2015])
+    page.dim_since(mark)
     obi_text(page, title, menu, 2018, 2020 + focus)
     return page
 
@@ -292,6 +309,7 @@ def single_page(resources, focus):
     u, v = (focus % 2) * .5, (focus // 2) * .5
     film_panes = (b"black_base", b"black_base_00", b"black_base_01", b"black_base_02")
     for row, position in enumerate(positions[:4]):
+        mark = page.mark()
         page.control(single, path, position)
         visual, material = button_visual(single, path, style, position, focus == row)
         inner = []
@@ -307,6 +325,8 @@ def single_page(resources, focus):
             page.layers.extend(page.layout(single, path, visual, (b"color_down",)))
         page.text(single, path, visual, b"text_shadow", menu[3000 + row])
         page.text(single, path, visual, b"text", menu[3000 + row], material)
+        if row:
+            page.dim_since(mark)
     obi_text(page, title, menu, 2011, (3050, 3051, 3052, 3054)[focus])
     return page
 
