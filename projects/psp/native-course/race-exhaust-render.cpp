@@ -363,13 +363,15 @@ unsigned RaceExhaust::Draw(const ScePspFVector3& right, const ScePspFVector3& up
         const auto alpha = Modulate(visual.opacity.Sample(particle.age, particle.life, particle.seed),
                                     modifier);
         const auto scale = visual.growth.Sample(particle.age, particle.life, particle.seed);
-        const auto width = particle.width * scale[0] * 0.5f;
-        const auto height = particle.height * scale[1] * 0.5f;
+        // PAL DrawNormalBillboard (8003E330) uses size times scale
+        // directly as the half-extents of the authored quad.
+        const auto halfWidth = particle.width * scale[0];
+        const auto halfHeight = particle.height * scale[1];
         // DrawNormalBillboard passes the negated authored angle to
         // the fixed-index sine/cosine lookup.
         const auto [sine, cosine] = Kinoko::EGG::Mathf::SinCosFIdx(-particle.rotation * 0x1.45f306p+5f);
         for (unsigned index : triangles) {
-            const float x = corners[index][0] * width, y = corners[index][1] * height;
+            const float x = corners[index][0] * halfWidth, y = corners[index][1] * halfHeight;
             const float sx = cosine * x - sine * y, sy = sine * x + cosine * y;
             data.vertices[count++] = {(corners[index][0] + 1) * 0.5f, (1 - corners[index][1]) * 0.5f,
                 uint32_t(alpha << 24) | 0xffffffu,
