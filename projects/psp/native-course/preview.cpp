@@ -1960,6 +1960,16 @@ bool PspDirectCourseQa::Run(const Selection& selection)
                 return false;
             }
         }
+        for (const char* path : {"Race/Common.szs", course.archive}) {
+            if (!IsPackedPhysicsArchive(path)) {
+                std::printf("qa-direct-course invalid-physics-archive path=%s\n", path);
+                return false;
+            }
+        }
+        if (!RaceBenchRoute().Load(course.rival)) {
+            std::printf("qa-direct-course invalid-rival-route path=%s\n", course.rival);
+            return false;
+        }
         GrandPrixSession cup;
         cup.round = round;
         cup.singleRace = true;
