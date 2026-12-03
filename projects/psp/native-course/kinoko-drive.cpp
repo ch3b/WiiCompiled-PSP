@@ -301,6 +301,7 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
     }
 #endif
     racerOrder_.Reset(racerCount_);
+    resultTimes_.fill(0);
 #if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
     if (orderedField_) {
         const auto *map = System::CourseMap::Instance();
@@ -439,6 +440,7 @@ ScePspFVector3 KinokoDrive::Position(unsigned slot) const
 unsigned KinokoDrive::RacerFinishMs(unsigned slot) const
 {
     if (slot >= racerCount_) return 0;
+    if (resultTimes_[0]) return resultTimes_[slot];
     const auto& timer = System::RaceManager::Instance()->player(slot).raceTimer();
     return timer.valid ? 60000u * timer.min + 1000u * timer.sec + timer.mil : 0u;
 }
@@ -963,7 +965,7 @@ void KinokoDrive::ReadState()
     state_.hopHeight = std::max(state_.hopHeight, kart->move()->hopPosY() * WiiToPsp);
     const bool drifting = kart->move()->driftState() != Kart::KartMove::DriftState::NotDrifting;
     state_.driftSteps += drifting;
-    const auto* race = System::RaceManager::Instance();
+    auto* race = System::RaceManager::Instance();
     using Stage = System::RaceManager::Stage;
     const auto stage = race->stage();
     state_.stage = unsigned(stage);
@@ -973,7 +975,7 @@ void KinokoDrive::ReadState()
         banner_ = {1 + elapsed / 60, elapsed % 60};
     } else if (stage == Stage::Race && countdown > -70) {
         banner_ = {4, unsigned(-countdown)};
-    } else if (stage == Stage::FinishLocal || stage == Stage::FinishGlobal) {
+    } else if (resultTimes_[0] || stage == Stage::FinishLocal || stage == Stage::FinishGlobal) {
         banner_ = {5, banner_.id == 5 ? std::min(banner_.frame + 1, 70u) : 0};
     } else {
         banner_ = {};
@@ -989,7 +991,7 @@ void KinokoDrive::ReadState()
         return timer.valid ? 60000u * timer.min + 1000u * timer.sec + timer.mil : 0u;
     };
     const bool placeFinalized = state_.finishMs != 0;
-    state_.finishMs = milliseconds(race->player().raceTimer());
+    state_.finishMs = resultTimes_[0] ? resultTimes_[0] : milliseconds(race->player().raceTimer());
     raceTimeMs_ = state_.finishMs;
     const auto& timer = race->timerManager();
     // currentTimer() reads the preceding frame. At zero its unsigned
@@ -1061,6 +1063,22 @@ void KinokoDrive::ReadState()
         if (place != place_) RaceLog("race-place place=%u race_ms=%u\n", place, raceTimeMs_);
 #endif
         place_ = place;
+        if (racerCount_ > 1 && raceTimeMs_) {
+            auto times = std::span(resultTimes_).first(racerCount_);
+            for (unsigned slot = 0; slot < racerCount_; ++slot)
+                times[slot] = milliseconds(race->player(slot).raceTimer());
+            const unsigned clock = timer.frameCounter() ? milliseconds(timer.currentTimer()) : raceTimeMs_;
+            if (RaceOrder::CompleteGrandPrix(times, clock, race->random())) {
+                state_.finishMs = times.front();
+                raceTimeMs_ = state_.finishMs;
+                if (banner_.id != 5) banner_ = {5, 0};
+                for (unsigned slot = 0; slot < racerCount_; ++slot) {
+                    RaceLog("gp-finish slot=%u place=%u finish_ms=%u assigned=%u\n",
+                            slot, RacerPlace(slot), times[slot],
+                            unsigned(!race->player(slot).raceTimer().valid));
+                }
+            }
+        }
     }
     lap_ = std::clamp(int(race->player().raceCompletion()), 1, 3);
 }

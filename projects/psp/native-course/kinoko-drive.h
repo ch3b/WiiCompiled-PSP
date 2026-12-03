@@ -113,6 +113,7 @@ private:
     DriveState rivalState_{};
     RaceBenchRoute rivalRoute_;
     RaceOrder racerOrder_;
+    std::array<unsigned, RaceOrder::MaxRacers> resultTimes_{};
     float cpuCourseLength_ = 0.0f;
     std::array<Kinoko::System::CpuGrandPrixSpeedController, RaceOrder::MaxRacers> cpuSpeed_{};
     std::array<int, RaceOrder::MaxRacers> cpuTargetRanks_{};

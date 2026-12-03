@@ -46,6 +46,21 @@ public:
         }
     }
 
+    // 80535DE8 visits unfinished slots in slot order. The forced-finish
+    // branch of 805342E8 uses the race clock plus a bounded 0–15 ms draw.
+    template<class Random>
+    static bool CompleteGrandPrix(std::span<unsigned> times, unsigned clockMs, Random& random)
+    {
+        if (times.size() < 2 || !clockMs) return false;
+        const auto missing = std::count(times.begin(), times.end(), 0u);
+        if (!times.front() && missing > 1) return false;
+        constexpr unsigned MaxTime = 59999999u;
+        for (auto& time : times) {
+            if (!time) time = std::min(MaxTime, clockMs + unsigned(random.getU32(16)));
+        }
+        return true;
+    }
+
     [[nodiscard]] std::span<const uint8_t> Slots() const
     {
         return std::span(slots_).first(count_);
