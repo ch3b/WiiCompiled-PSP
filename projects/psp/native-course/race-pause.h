@@ -14,12 +14,14 @@
 #include <initializer_list>
 #include <malloc.h>
 
+#include "race-ui-vram.h"
+
 class RacePause {
 public:
     enum class EndAction { None, Next, Quit };
-    ~RacePause() { free(pixels_); }
+    ~RacePause() { if (!borrowed_) free(pixels_); }
 
-    bool Load()
+    bool Load(RaceUiVram* vram = nullptr)
     {
         auto* file = fopen("pause.ui", "rb");
         if (!file) return false;
@@ -31,7 +33,8 @@ public:
         authored_ = endMenu_ || (headerRead && std::memcmp(magic, "WCPAUSE3", sizeof(magic)) == 0);
         textureWidth_ = nativeText_ ? 512 : 256;
         const unsigned bytes = textureWidth_ * Height * sizeof(uint16_t);
-        pixels_ = static_cast<uint16_t*>(memalign(64, bytes));
+        borrowed_ = bool(vram);
+        pixels_ = AllocateRaceUiTexture(vram, bytes);
         const unsigned regionCount = animatedChecker_ ? 18 : nativeText_ ? 17 : endMenu_ ? 10 : authored_ ? 7 : 9;
         const bool ok = pixels_ && headerRead && (authored_ || std::memcmp(magic, "WCPAUSE1", sizeof(magic)) == 0) &&
             fread(&width_, sizeof(width_), 1, file) == 1 && fread(&height_, sizeof(height_), 1, file) == 1 &&
@@ -42,7 +45,7 @@ public:
                             fread(&questionScale_, sizeof(questionScale_), 1, file) == 1 &&
                             fread(&captionColor_, sizeof(captionColor_), 1, file) == 1)) &&
             (!endMenu_ || fread(endPoints_, sizeof(endPoints_), 1, file) == 1) &&
-            fread(regions_, sizeof(Region), regionCount, file) == regionCount && fread(pixels_, bytes, 1, file) == 1 &&
+            fread(regions_, sizeof(Region), regionCount, file) == regionCount && ReadRaceUiTexture(file, pixels_, bytes, borrowed_) &&
             (!animatedChecker_ || ReadChecker(file));
         if (ok && authored_) leaderboardOffset_ = ftell(file);
         fclose(file);
@@ -65,7 +68,7 @@ public:
             for (const Point scale : {captionScale_, questionScale_})
                 if (scale.x <= 0 || scale.x > 4 || scale.y <= 0 || scale.y > 4) return false;
         }
-        sceKernelDcacheWritebackRange(pixels_, bytes);
+        if (!borrowed_) sceKernelDcacheWritebackRange(pixels_, bytes);
         return true;
     }
 
@@ -304,6 +307,7 @@ private:
     unsigned drawnButtons_ = 0;
     uint32_t captionColor_ = 0xff202020;
     uint16_t* pixels_ = nullptr;
+    bool borrowed_ = false;
     long leaderboardOffset_ = 0;
     bool authored_ = false, endMenu_ = false, endQuit_ = false, nativeText_ = false, animatedChecker_ = false;
     bool active_ = false, quit_ = false, confirm_ = false, yes_ = false;

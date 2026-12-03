@@ -16,15 +16,26 @@ if [[ $(git -C "$kinoko" rev-parse HEAD) != "$revision" ]]; then
   echo "Expected Kinoko revision $revision" >&2
   exit 2
 fi
-for patch in kinoko-psp.patch kinoko-rival.patch kinoko-race-rng.patch \
-  kinoko-item-input.patch kinoko-indexed-item-clears.patch kinoko-raw-stick.patch \
-  kinoko-finish-latch.patch kinoko-pow.patch kinoko-farm-poses.patch kinoko-banana-action.patch; do
-  if git -C "$kinoko" apply --check "$source_dir/$patch" >/dev/null 2>&1; then
-    git -C "$kinoko" apply "$source_dir/$patch"
-  else
-    git -C "$kinoko" apply --reverse --check "$source_dir/$patch"
-  fi
-done
+ordered_patch="$source_dir/kinoko-ordered-gp.patch"
+if ! git -C "$kinoko" apply --reverse --check "$ordered_patch" >/dev/null 2>&1; then
+  for patch in kinoko-psp.patch kinoko-rival.patch kinoko-race-rng.patch \
+    kinoko-item-input.patch kinoko-indexed-item-clears.patch kinoko-raw-stick.patch \
+    kinoko-finish-latch.patch kinoko-pow.patch kinoko-farm-poses.patch; do
+    if git -C "$kinoko" apply --check "$source_dir/$patch" >/dev/null 2>&1; then
+      git -C "$kinoko" apply "$source_dir/$patch"
+    else
+      git -C "$kinoko" apply --reverse --check "$source_dir/$patch"
+    fi
+  done
+  git -C "$kinoko" apply --check "$ordered_patch"
+  git -C "$kinoko" apply "$ordered_patch"
+fi
+banana_patch="$source_dir/kinoko-banana-action.patch"
+if git -C "$kinoko" apply --check "$banana_patch" >/dev/null 2>&1; then
+  git -C "$kinoko" apply "$banana_patch"
+else
+  git -C "$kinoko" apply --reverse --check "$banana_patch"
+fi
 cat > "$output/psp-toolchain.cmake" <<CMAKE
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR mips)

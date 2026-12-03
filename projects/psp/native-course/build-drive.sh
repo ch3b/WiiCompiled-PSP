@@ -4,6 +4,7 @@ if [[ $# != 5 ]]; then
   printf 'Usage: %s beginner_course.szs mdf_kart-lg.szs Common.szs menu-pack-directory output-directory\n' "$0" >&2
   printf 'Optional: PSP_KART_ROSTER=/path/to/roster.txt for extra driver/vehicle archives with Kinoko.\n' >&2
   printf 'Use PSP_KART_BANK=1 to build the full stock roster, or use both options for a subset.\n' >&2
+  printf 'Use PSP_ORDERED_GP=1 with Kinoko and PSP_KART_BANK=1 for 12 racers in the opening 50cc GP race.\n' >&2
   printf 'Use PSP_QA_DIRECT_COURSE=1 with Kinoko for private direct course QA.\n' >&2
   printf 'PSP_QA_EXTRA_COURSES accepts truck_course, old_peach_gc, old_falls_ds, old_sherbet_64 and old_koopa_64.\n' >&2
   exit 2
@@ -33,6 +34,14 @@ fi
 if [[ ${PSP_QA_DIRECT_COURSE:-0} == 1 ]]; then
   : "${KINOKO_SOURCE:?Set KINOKO_SOURCE for direct course QA}"
   cxx+=(-DMKW_PSP_QA_DIRECT_COURSE=1)
+fi
+if [[ ${PSP_ORDERED_GP:-0} == 1 ]]; then
+  : "${KINOKO_SOURCE:?Set KINOKO_SOURCE for the ordered Grand Prix field}"
+  if [[ ${PSP_KART_BANK:-0} != 1 ]]; then
+    printf 'PSP_ORDERED_GP=1 requires PSP_KART_BANK=1.\n' >&2
+    exit 2
+  fi
+  cxx+=(-DMKW_PSP_ORDERED_GP=1)
 fi
 physics="$source_dir/driving.cpp"
 extra_libs=
@@ -103,6 +112,10 @@ else
   manifest+=(collision.psp)
 fi
 "${PYTHON:-python3}" "$source_dir/pack-course.py" "$1" "$dest/decode-texture" "$dest/course.psp" --kart "$2" "${art_options[@]}"
+if [[ ${PSP_ORDERED_GP:-0} == 1 ]]; then
+  "${PYTHON:-python3}" "$source_dir/pack-roster-index.py" "$dest/course.psp" "$dest/karts.psp" "$dest/course.psp.field"
+  manifest+=(course.psp.field)
+fi
 if [[ -n ${KINOKO_SOURCE:-} ]]; then
   if [[ ${PSP_KART_BANK:-0} == 1 ]]; then
     successor_options=(--banked-scenery "${scenery_options[@]}")

@@ -1,5 +1,14 @@
 #include "kinoko-drive.h"
+#include "CpuGrandPrixRankAssignment.hh"
+#include "CpuGrandPrixCourseLength.hh"
+#include "CpuGrandPrixSpeed.hh"
+#include "CpuDriftApproach.hh"
+#include "course-bank.h"
 #include "race-log.h"
+#include "CpuGrandPrixDecision.hh"
+#include "CpuRaceInput.hh"
+#include "CpuRouteLane.hh"
+#include "CpuSteeringAction.hh"
 
 #include <egg/core/ExpHeap.hh>
 #include <egg/core/SceneManager.hh>
@@ -7,8 +16,12 @@
 #include <game/item/ItemDirector.hh>
 #include <game/item/ItemInventory.hh>
 #include <game/kart/KartObjectManager.hh>
+#include <game/kart/KartMove.hh>
+#include <game/kart/KartDynamics.hh>
 #include <game/kart/KartSuspensionPhysics.hh>
 #include <game/render/KartCamera.hh>
+#include <game/scene/RaceScene.hh>
+#include <game/system/CourseMap.hh>
 #include <game/system/KPadDirector.hh>
 #include <game/system/RaceConfig.hh>
 #include <game/system/RaceManager.hh>
@@ -22,6 +35,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <malloc.h>
 
 #include <pspkernel.h>
 
@@ -34,6 +48,29 @@ namespace System = Kinoko::System;
 constexpr float WiiToPsp = 0.01f;
 // The PSP build cooks compact race and common resources before packaging.
 constexpr size_t PhysicsArenaBytes = 8 * 1024 * 1024;
+
+auto& PhysicsArena()
+{
+    static std::unique_ptr<void, decltype(&std::free)> arena{nullptr, std::free};
+    return arena;
+}
+
+// The race scene owns the expanded child heap that consumes the root capacity.
+void LogOrderedPhysicsHeadroom(EGG::SceneManager& manager, const char* phase, unsigned tick)
+{
+    auto* sceneHeap = manager.currentScene()->heap();
+    unsigned long live = 0;
+    if (sceneHeap->getHeapKind() == EGG::Heap::Kind::Expanded) {
+        EGG::ExpHeap::GroupSizeRecord groups;
+        static_cast<EGG::ExpHeap*>(sceneHeap)->calcGroupSize(&groups);
+        for (Kinoko::u16 group = 0; group < groups.size(); ++group) {
+            live += groups.getGroupSize(group);
+        }
+    }
+    RaceLog("ordered-physics-headroom phase=%s tick=%u arena=%lu largest=%lu live=%lu\n",
+            phase, tick, static_cast<unsigned long>(PhysicsArenaBytes),
+            static_cast<unsigned long>(sceneHeap->getAllocatableSize(32)), live);
+}
 
 bool Exists(const char* path)
 {
@@ -56,9 +93,40 @@ int Axis(int value)
 }
 }
 
-bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int rivalDriver,
-                       unsigned courseId, const char* archive, const char* rivalRoute)
+bool KinokoDrive::PrepareOrderedPhysicsArena(const char* phase, bool allocate)
 {
+    auto& arena = PhysicsArena();
+    const auto before = mallinfo();
+    if (allocate && !arena) arena.reset(std::malloc(PhysicsArenaBytes));
+    const auto after = mallinfo();
+    RaceLog("ordered-arena phase=%s requested=%zu reserved=%u libc_before=%zu,%zu,%zu libc_after=%zu,%zu,%zu\n",
+            phase, PhysicsArenaBytes, unsigned(bool(arena)), before.uordblks, before.fordblks,
+            before.keepcost, after.uordblks, after.fordblks, after.keepcost);
+    return bool(arena);
+}
+
+bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int rivalDriver,
+                       unsigned courseId, const char* archive, const char* rivalRoute,
+                       std::span<const PspCourseBank::RacerPair> orderedField, uint32_t lineupSeed,
+                       unsigned courseInCup)
+{
+    constexpr size_t ScenarioCapacity = std::tuple_size_v<decltype(System::RaceConfig::Scenario::players)>;
+    static_assert(RaceOrder::MaxRacers == ScenarioCapacity);
+    static_assert(PspCourseBank::MaxRacers == ScenarioCapacity);
+    orderedField_ = !orderedField.empty();
+    if (orderedField_ && (orderedField.size() > ScenarioCapacity ||
+            orderedField.front().driver != request.driver || orderedField.front().vehicle != request.vehicle)) {
+        loadError_ = "ordered-field-mismatch";
+        return false;
+    }
+    for (const auto& pair : orderedField) {
+        if (pair.driver >= PspKartBank::DriverCount || pair.vehicle >= PspKartBank::VehicleCount ||
+                Kinoko::CharacterToWeight(static_cast<Kinoko::Character>(pair.driver)) !=
+                Kinoko::VehicleToWeight(static_cast<Kinoko::Vehicle>(pair.vehicle))) {
+            loadError_ = "invalid-ordered-field-kart";
+            return false;
+        }
+    }
     if (Kinoko::CharacterToWeight(static_cast<Kinoko::Character>(request.driver)) !=
         Kinoko::VehicleToWeight(static_cast<Kinoko::Vehicle>(request.vehicle))) {
         loadError_ = "incompatible-kart-variant";
@@ -70,8 +138,18 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
     }
     // Keep the contiguous backing block across menu visits. PSP libc can
     // fragment a freed block during a full race and the following menu load.
-    static std::unique_ptr<void, decltype(&std::free)> physicsArena{nullptr, std::free};
-    if (!physicsArena) physicsArena.reset(std::malloc(PhysicsArenaBytes));
+    auto& physicsArena = PhysicsArena();
+    if (!physicsArena) {
+        const auto before = mallinfo();
+        RaceLog("ordered-memory-before-physics used=%zu free=%zu top=%zu kernel_free=%lu kernel_max=%lu requested=%zu\n",
+                before.uordblks, before.fordblks, before.keepcost,
+                static_cast<unsigned long>(sceKernelTotalFreeMemSize()),
+                static_cast<unsigned long>(sceKernelMaxFreeMemSize()), PhysicsArenaBytes);
+        physicsArena.reset(std::malloc(PhysicsArenaBytes));
+        const auto after = mallinfo();
+        RaceLog("ordered-memory-after-physics obtained=%u used=%zu free=%zu top=%zu\n",
+                unsigned(bool(physicsArena)), after.uordblks, after.fordblks, after.keepcost);
+    }
     if (!physicsArena) {
         loadError_ = "physics-arena-allocation-failed";
         return false;
@@ -95,8 +173,11 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
         const PspRaceRequest& selection;
         const Kinoko::u8* ghost;
         int rivalDriver;
+        std::span<const PspCourseBank::RacerPair> orderedField;
         uint32_t seed;
         unsigned courseId;
+        unsigned courseInCup;
+
     };
     Kinoko::u8 replay[sizeof(System::RawGhostFile)]{};
     size_t ghostSize = 0;
@@ -110,7 +191,12 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
         }
     }
     grandPrix_ = ghostSize == 0;
-    if (grandPrix_ && rivalDriver >= 0) {
+    if (orderedField_ && !grandPrix_) {
+        loadError_ = "ordered-field-with-ghost";
+        return false;
+    }
+    if (orderedField_) hasRival_ = orderedField.size() > 1;
+    if (grandPrix_ && !orderedField_ && rivalDriver >= 0) {
 #if MKW_PSP_RACE_BENCH
         const char* routes[]{courseId == 8 ? "qa-gp-rival" : rivalRoute, rivalRoute};
 #else
@@ -125,7 +211,8 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
     }
     // PAL local GP initializes Raceinfo's primary stream from ROTL32(TBL, 24).
     // On PSP use the low word of the local system counter instead of PPC TBL.
-    uint32_t seed = grandPrix_ ? std::rotl(sceKernelGetSystemTimeLow(), 24) : 0;
+    uint32_t seed = orderedField_ ? lineupSeed :
+            (grandPrix_ ? std::rotl(sceKernelGetSystemTimeLow(), 24) : 0);
 #if MKW_PSP_RACE_BENCH
     if (grandPrix_) {
         if (auto* marker = std::fopen("qa-gp-rng-seed", "rb")) {
@@ -140,7 +227,10 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
         RaceLog("race-rng-seed seed=%08lx\n", static_cast<unsigned long>(seed));
     }
 #endif
-    Setup setup{request, ghostSize ? replay : nullptr, hasRival_ ? rivalDriver : -1, seed, courseId};
+    manualCpuProbe_ = orderedField_ && Exists("qa-manual-slot-one");
+    cpuDriftProbeFlags_ = 0;
+    Setup setup{request, ghostSize ? replay : nullptr, hasRival_ ? rivalDriver : -1,
+            orderedField, seed, courseId, courseInCup};
     System::RaceConfig::RegisterInitCallback([](System::RaceConfig* config, void* data) {
         const auto& setup = *static_cast<const Setup*>(data);
         auto& race = config->raceScenario();
@@ -159,7 +249,17 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
         race.players[0] = {static_cast<Kinoko::Character>(setup.selection.driver),
                            static_cast<Kinoko::Vehicle>(setup.selection.vehicle),
                            System::RaceConfig::Player::Type::Local, setup.selection.drift != 0};
-        if (setup.rivalDriver >= 0) {
+        if (!setup.orderedField.empty()) {
+            race.playerCount = setup.orderedField.size();
+            // The first local GP round assigns the last grid position to slot zero.
+            race.reverseGrandPrixGrid = setup.courseInCup == 0;
+            for (unsigned slot = 1; slot < race.playerCount; ++slot) {
+                const auto& pair = setup.orderedField[slot];
+                race.players[slot] = {static_cast<Kinoko::Character>(pair.driver),
+                                     static_cast<Kinoko::Vehicle>(pair.vehicle),
+                                     System::RaceConfig::Player::Type::Cpu, false};
+            }
+        } else if (setup.rivalDriver >= 0) {
             race.playerCount = 2;
             race.players[1] = {static_cast<Kinoko::Character>(setup.rivalDriver),
                                Kinoko::Vehicle::Standard_Kart_M,
@@ -168,7 +268,14 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
     }, &setup);
     scene_->changeScene(0);
     System::RaceConfig::RegisterInitCallback(nullptr, nullptr);
+#if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
+    if (orderedField_ && (MKW_PSP_ORDERED_GP || Exists("qa-ordered-cpu"))) {
+        static_cast<Kinoko::Scene::RaceScene*>(scene_->currentScene())->setCpuInputCallback(
+                [](void* context) { static_cast<KinokoDrive*>(context)->StepCpuDrivers(); }, this);
+    }
+#endif
     Render::KartCamera::Instance()->enableVisualCamera();
+    racerCount_ = System::RaceConfig::Instance()->raceScenario().playerCount;
     if (!LoadWheelMotion()) {
         loadError_ = "kart-display-data-invalid";
         return false;
@@ -177,12 +284,122 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
         loadError_ = "grand-prix-item-data-invalid";
         return false;
     }
-    constexpr size_t ScenarioCapacity = std::tuple_size_v<decltype(System::RaceConfig::Scenario::players)>;
-    static_assert(RaceOrder::MaxRacers == ScenarioCapacity);
-    racerCount_ = System::RaceConfig::Instance()->raceScenario().playerCount;
+#if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
+    if (orderedField_ && (MKW_PSP_ORDERED_GP || Exists("qa-ordered-contact"))) {
+        auto* karts = Kart::KartObjectManager::Instance();
+        karts->setKartContactDisplacementEnabled(true);
+        karts->setStandardGrandPrixContactForceEnabled(true);
+        karts->setKartContactEffectSink([](Kinoko::u8 owner, Kinoko::u8 other,
+                const Kinoko::EGG::Vector3f&) {
+            RaceLog("ordered-contact owner=%u other=%u\n", unsigned(owner), unsigned(other));
+        });
+    }
+#endif
     racerOrder_.Reset(racerCount_);
+#if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
+    if (orderedField_) {
+        const auto *map = System::CourseMap::Instance();
+        const unsigned checkpointCount = map->getCheckPointCount();
+        unsigned finish = checkpointCount;
+        for (unsigned id = 0; id < checkpointCount; ++id) {
+            if (map->getCheckPoint(id)->isFinishLine()) finish = id;
+        }
+        struct CheckpointLinks {
+            std::array<System::CpuCourseCheckpointLink, System::MapdataCheckPath::MAX_NEIGHBORS> values;
+            unsigned count;
+            [[nodiscard]] bool empty() const { return count == 0; }
+            [[nodiscard]] unsigned size() const { return count; }
+            auto begin() const { return values.begin(); }
+            auto end() const { return values.begin() + count; }
+        };
+        const auto readLinks = [map](unsigned id) {
+            const auto *point = map->getCheckPoint(id);
+            CheckpointLinks links{};
+            links.count = point->nextCount();
+            for (unsigned i = 0; i < links.count; ++i) {
+                links.values[i] = {point->nextPoint(i)->id(), point->nextDistance(i)};
+            }
+            return links;
+        };
+        const auto length = System::CpuGrandPrixCourseLength(finish, checkpointCount, readLinks);
+        cpuCourseLength_ = length.value_or(0.0f);
+        RaceLog("ordered-course-length checkpoints=%u finish=%u valid=%u length=%.9f\n",
+                checkpointCount, finish, unsigned(length.has_value()), cpuCourseLength_);
+    }
+#endif
+#if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
+    if (orderedField_ && System::CpuGpSelectByRacePosition(courseInCup)) {
+        std::array<System::CpuTargetRankCandidate, ScenarioCapacity - 1> candidates{};
+        for (unsigned slot = 1; slot < racerCount_; ++slot) {
+            candidates[slot - 1] = {slot, 0, false,
+                unsigned(System::RaceConfig::Instance()->raceScenario().startGridIndex(slot)) + 1, 0};
+        }
+        auto& raceRandom = System::RaceManager::Instance()->random();
+        System::Random rankProbeRandom(raceRandom);
+        const auto ranks = System::AssignOrdinaryCpuTargetRanks(
+                std::span(candidates).first(racerCount_ - 1), racerCount_, 1,
+                true, false, rankProbeRandom);
+        for (unsigned slot = 1; slot < racerCount_; ++slot) {
+            RaceLog("ordered-opening-rank slot=%u grid=%u target=%d\n", slot,
+                    candidates[slot - 1].racePlayerValue, ranks[slot - 1]);
+        }
+        if ((MKW_PSP_ORDERED_GP || Exists("qa-ordered-speed-cap")) && cpuCourseLength_ > 0.0f) {
+            size_t size = 0;
+            const auto *data = System::ResourceManager::Instance()->getFile(
+                    "kartAISpdParam.bin", &size, System::ArchiveId::Core);
+            const unsigned engine = cpuSpeedEngine_ = std::min(request.engine, 2u);
+            // The cooked Common archive retains the supplied Wii member byte-for-byte.
+            cpuSpeedDiagnostic_ = data && CpuTuningSource::ReadSpeed(
+                    {static_cast<const std::uint8_t *>(data), size}, 0, courseId, engine,
+                    cpuSpeedPreset_);
+            if (cpuSpeedDiagnostic_) {
+                for (unsigned slot = 1; slot < racerCount_; ++slot) {
+                    cpuTargetRanks_[slot] = ranks[slot - 1];
+                    cpuSpeed_[slot] = System::InitialOrdinaryGpSpeedController(engine);
+                }
+                RaceLog("ordered-speed-preset course=%u engine=%u base=%.9f scale=%.9f cap=%.9f\n",
+                        courseId, engine, cpuSpeedPreset_[0], cpuSpeedPreset_[1], cpuSpeedPreset_[2]);
+            }
+        }
+        RaceLog("ordered-opening-rng live=%016llx probe=%016llx\n",
+                static_cast<unsigned long long>(raceRandom.state()),
+                static_cast<unsigned long long>(rankProbeRandom.state()));
+    }
+#else
+    (void)courseInCup;
+#endif
+#if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
+    // Probe the 50cc default action table independently of other classes.
+    if (orderedField_ && request.engine == 0 && (MKW_PSP_ORDERED_GP || Exists("qa-ordered-drift-approach"))) {
+        size_t size = 0;
+        const auto *data = System::ResourceManager::Instance()->getFile(
+                "kartAIActionParam.bin", &size, System::ArchiveId::Core);
+        cpuActionsDiagnostic_ = data && CpuTuningSource::ReadActions(
+                {static_cast<const std::uint8_t *>(data), size}, 0, cpuActions_);
+        RaceLog("ordered-drift-approach table=0 available=%u\n", unsigned(cpuActionsDiagnostic_));
+    }
+#endif
     ReadState();
-    if (hasRival_) RaceLog("rival-loaded driver=%d vehicle=1\n", rivalDriver);
+    if (orderedField_) {
+        LogOrderedPhysicsHeadroom(*scene_, "loaded", 0);
+        const auto* pads = System::KPadDirector::Instance();
+        const auto* progress = System::RaceManager::Instance();
+        for (unsigned slot = 0; slot < racerCount_; ++slot) {
+            RacerModelIds ids{};
+            if (!RacerModel(slot, ids)) return false;
+            const auto model = Model(slot);
+            RaceLog("ordered-slot slot=%u driver=%u vehicle=%u x=%.4f y=%.4f z=%.4f pad=%d\n",
+                    slot, ids.driver, ids.vehicle, model.w.x, model.w.y, model.w.z,
+                    progress->player(slot).inputs() == &pads->playerInput(slot));
+            const auto& flags = Kart::KartObjectManager::Instance()->object(slot)->status();
+            RaceLog("ordered-role slot=%u cpu=%u strategy_auto=%u pad_auto=%u\n", slot,
+                    unsigned(flags.onBit(Kart::eStatus::CpuRacer)),
+                    unsigned(flags.onBit(Kart::eStatus::CpuAutomaticSteering)),
+                    unsigned(flags.onBit(Kart::eStatus::AutoDrift)));
+        }
+    } else if (hasRival_) {
+        RaceLog("rival-loaded driver=%d vehicle=1\n", rivalDriver);
+    }
 #if MKW_PSP_RACE_BENCH
     if (Exists("qa-kart-stat-trace")) {
         for (unsigned i = 0; i < RacerCount(); ++i) {
@@ -199,6 +416,18 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
     }
 #endif
     return true;
+}
+
+unsigned KinokoDrive::RacerFinishMs(unsigned slot) const
+{
+    if (slot >= racerCount_) return 0;
+    const auto& timer = System::RaceManager::Instance()->player(slot).raceTimer();
+    return timer.valid ? 60000u * timer.min + 1000u * timer.sec + timer.mil : 0u;
+}
+
+void* KinokoDrive::AllocateResultAtlas(size_t bytes)
+{
+    return scene_->currentScene()->heap()->alloc(static_cast<Kinoko::u32>(bytes), 64);
 }
 
 bool KinokoDrive::RacerModel(unsigned slot, RacerModelIds& ids) const
@@ -223,6 +452,274 @@ KinokoDrive::~KinokoDrive()
     if (fcsrSaved_) asm volatile("ctc1 %0,$31" :: "r"(originalFcsr_));
 }
 
+#if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
+namespace {
+void StepOrderedCpu(unsigned stage, unsigned raceMs, unsigned count, const RaceOrder& raceOrder,
+        const CpuTuningSource::Actions* actions)
+{
+    struct Opponent {
+        System::CpuGrandPrixRouteStrategy strategy{};
+        System::CpuRouteProgress route{};
+        System::CpuDriveActionState action{};
+        float outsideDriftRadians = 0.0f;
+        System::CpuDriftApproach approach;
+    };
+    static std::array<Opponent, 12> opponents;
+    static System::CpuEnemyGraph graph;
+    static const void* courseData = nullptr;
+    static unsigned ticks = 0;
+    constexpr EGG::Vector3f up{0, 1, 0};
+    constexpr System::CpuGrandPrixRouteTuning tuning{};
+    if (stage == 0) {
+        courseData = nullptr;
+        ticks = 0;
+    }
+    if (stage != 2) return;
+    const bool initializing = courseData == nullptr;
+    if (initializing) {
+        size_t size = 0;
+        const auto* data = System::ResourceManager::Instance()->getFile(
+                "course.kmp", &size, System::ArchiveId::Course);
+        if (!data || size < 16) return;
+        courseData = data;
+    }
+    const System::MapdataFileAccessor accessor(static_cast<const System::MapdataFileAccessor::SData*>(courseData));
+    const System::MapdataEnemyRouteProbe points(accessor);
+    const auto readPoint = [&](Kinoko::u8 id) { return points.point(id); };
+    auto& rng = System::RaceManager::Instance()->random();
+    if (initializing && (!graph.load(points) || graph.next(0).empty())) {
+        courseData = nullptr;
+        return;
+    }
+    for (unsigned slot = 1; slot < count; ++slot) {
+        auto& [strategy, route, action, outsideDriftRadians, approach] = opponents[slot];
+        const auto separateLane = [&](Kinoko::u8 point, float lateral, float width) {
+            std::array<System::CpuRouteLaneRacer, 11> racers{};
+            for (unsigned i = 1; i < count; ++i) {
+                const auto& other = opponents[i];
+                racers[i - 1] = i == slot ? System::CpuRouteLaneRacer{i, point, lateral, false} :
+                        System::CpuRouteLaneRacer{i, other.strategy.history.current,
+                                other.route.lateral, other.route.updating};
+            }
+            return System::CpuSeparateRouteLane(slot, point, lateral, width,
+                    std::span{racers.data(), count - 1});
+        };
+        if (initializing) {
+            opponents[slot] = {};
+            strategy.hasLaneOccupancy = true;
+            // Wii 80730510 and 8073CCA8 use the zero-based starting grid
+            // column, STGI pole direction, and half of the first ENPT width.
+            const auto* stageInfo = System::CourseMap::Instance()->getStageInfo();
+            const unsigned pole = stageInfo ? stageInfo->polePosition() : 1;
+            const auto grid = System::RaceConfig::Instance()->raceScenario().startGridIndex(slot);
+            const int column = int(grid % 3) - 1;
+            const float halfWidth = 0.5f * tuning.widthMultiplier * readPoint(0).radius;
+            const float initialLateral = float(pole == 1 ? -column : column) * halfWidth;
+            RaceLog("ordered-grid-route slot=%u column=%d pole=%u half=%.6f lateral=%.6f\n",
+                    slot, column, pole, halfWidth, initialLateral);
+            System::InitializeCpuGrandPrixRoute(strategy, route, 0, initialLateral, false, graph,
+                    tuning, up, rng, readPoint, separateLane);
+            route.mode = route.activeMode = route.defaultMode = 2;
+            route.nearDistance = route.nextNearDistance = 1000.0f;
+            // 80730510 passes REL float 808A2670 to 8073B5DC for subsequent turns.
+            route.turnBias = -0.3f;
+        }
+        auto* kart = Kart::KartObjectManager::Instance()->object(slot);
+        if (!kart->status().onBit(Kart::eStatus::CpuRacer)) continue;
+        auto* move = kart->move();
+        const auto& scenario = System::RaceConfig::Instance()->raceScenario();
+        const auto approachGate = [&](bool enabled) {
+            if (!actions) return true;
+            const auto place = raceOrder.Place(slot);
+            const auto threshold = CpuTuningSource::DriftApproachThreshold(*actions, place);
+            const auto before = rng.state();
+            const bool accepted = approach.update(enabled, threshold, false, rng);
+            if (before != rng.state()) {
+                RaceLog("ordered-drift-draw slot=%u race_ms=%u place=%u threshold=%u accepted=%u "
+                        "before=%016llx after=%016llx\n", slot, raceMs, place, unsigned(threshold),
+                        unsigned(accepted), static_cast<unsigned long long>(before),
+                        static_cast<unsigned long long>(rng.state()));
+            }
+            return accepted;
+        };
+        const auto decision = System::BuildCpuGrandPrixDecision(strategy, route, graph, tuning, kart->pos(),
+                up, action.phase == System::CpuDriveActionState::Phase::Driving, kart->speed(),
+                scenario.engineSpeedFactor * kart->param()->stats().speed,
+                rng, readPoint, separateLane, approachGate);
+        System::CpuRaceFrame frame;
+        const bool automatic = kart->status().onBit(Kart::eStatus::CpuAutomaticSteering);
+        const bool driving = action.phase == System::CpuDriveActionState::Phase::Driving;
+        const auto heading = automatic || !driving ? move->vel1Dir() :
+                kart->mainRot().rotateVector(EGG::Vector3f::ez);
+        auto roadNormal = move->smoothedUp();
+        if (roadNormal.squaredLength() <= std::numeric_limits<float>::epsilon()) {
+            roadNormal = EGG::Vector3f::ey;
+        }
+        const auto targetOffset = decision.target - kart->pos();
+        const auto steer = [&](const auto& state) {
+            if (automatic) {
+                frame.steering = System::CpuSteeringFromTarget(heading, targetOffset, roadNormal, 3.0f);
+            } else {
+                move->setCpuLeanInput(System::ReadCpuManualDriveSteering(state).movementLean);
+            }
+        };
+        const auto driveStatus = System::ReadCpuDriveStatus(kart->status());
+        if (ticks % 60 == 0) {
+            RaceLog("ordered-body-permission slot=%u ms=%u allowed=%u burnout=%u\n",
+                    slot, raceMs, unsigned(driveStatus.steeringStatus61),
+                    unsigned(kart->status().onBit(Kart::eStatus::Burnout)));
+        }
+        const auto driftSteer = [&](auto& state) {
+            if (automatic) {
+                steer(state);
+                return;
+            }
+            const auto input = System::UpdateCpuManualDriftSteering(state,
+                    kart->status().onBit(Kart::eStatus::TouchingGround), driveStatus.hop);
+            frame.steering = input.horizontal;
+            if (ticks % 15 == 0) {
+                RaceLog("ordered-manual-drift slot=%u ms=%u stick=%.6f auxiliary=%.6f\n",
+                        slot, raceMs, input.horizontal, input.auxiliary);
+            }
+        };
+        const auto steerFlags = System::UpdateCpuDriveAction(action, frame.buttons, automatic,
+                decision.checks, driveStatus, steer, driftSteer);
+        const float driftYaw = System::UpdateCpuOutsideDriftBodyYaw(outsideDriftRadians,
+                move->outsideDriftAngle(), driveStatus.manualDrift);
+        if (driftYaw != 0.0f) {
+            kart->dynamics()->setMainRot(System::ApplyCpuBodyYaw(kart->mainRot(), roadNormal, driftYaw));
+            if (ticks % 15 == 0) {
+                RaceLog("ordered-drift-body-yaw slot=%u ms=%u radians=%.9f\n", slot, raceMs, driftYaw);
+            }
+        }
+        if (steerFlags.kartStatus61) {
+            auto forward = heading;
+            forward.normalise2();
+            const float weight = steerFlags.primary ? decision.headingWeight : decision.steeringWeight;
+            const auto desired = System::CpuBlendedSteeringTarget(forward, targetOffset, roadNormal, weight);
+            if (desired.squaredLength() > std::numeric_limits<float>::epsilon()) {
+                EGG::Quatf correction;
+                correction.makeVectorRotation(forward, desired);
+                auto body = correction * kart->mainRot();
+                body.normalise();
+                kart->dynamics()->setMainRot(body);
+                if (driving && ticks % 60 == 0) {
+                    RaceLog("ordered-manual-body slot=%u ms=%u weight=%.9f delta_w=%.9f raw=%u\n",
+                            slot, raceMs, weight, correction.w,
+                            unsigned(System::CpuRawHorizontalStick(frame.steering)));
+                }
+            }
+        }
+        auto* pad = System::KPadDirector::Instance()->hostController(slot);
+        const bool accepted = pad && System::SubmitCpuRaceInput(*pad, frame);
+        if (kart->isBike() && ticks % 60 == 0) {
+            RaceLog("ordered-bike-lean slot=%u ms=%u auto=%u phase=%u steer=%.6f lean=%.6f\n",
+                    slot, raceMs, unsigned(automatic), unsigned(action.phase),
+                    frame.steering, move->bikeLeanInput());
+        }
+        if (ticks % 30 == 0)
+            RaceLog("ordered-cpu slot=%u ms=%u point=%u speed=%.4f raw=%u buttons=%u accepted=%u\n",
+                    slot, raceMs, unsigned(route.target.currentPoint), kart->speed(),
+                    unsigned(System::CpuRawHorizontalStick(frame.steering)), unsigned(frame.buttons), unsigned(accepted));
+        if (ticks % 60 == 0) {
+            const auto &progress = System::RaceManager::Instance()->player(slot);
+            const auto &status = kart->status();
+            const auto &pos = kart->pos();
+            const auto &target = decision.target;
+            const unsigned flags = unsigned(status.onBit(Kart::eStatus::TouchingGround)) |
+                    (unsigned(status.onBit(Kart::eStatus::WallCollision)) << 1) |
+                    (unsigned(status.onBit(Kart::eStatus::BeforeRespawn)) << 2) |
+                    (unsigned(status.onBit(Kart::eStatus::InRespawn)) << 3) |
+                    (unsigned(progress.drivingWrongWay()) << 4);
+            RaceLog("ordered-route-state slot=%u ms=%u point=%u checkpoint=%u flags=%u "
+                    "x=%.2f y=%.2f z=%.2f target_x=%.2f target_y=%.2f target_z=%.2f "
+                    "distance=%.3f near=%.3f mode=%u stick=%.5f speed=%.5f\n", slot, raceMs,
+                    unsigned(route.target.currentPoint), unsigned(progress.checkpointId()), flags,
+                    pos.x, pos.y, pos.z, target.x, target.y, target.z, route.distance,
+                    route.nearDistance, route.activeMode, frame.steering, kart->speed());
+        }
+    }
+    ++ticks;
+}
+}
+#endif
+
+namespace {
+std::array<double, RaceOrder::MaxRacers> CurrentRaceScores(
+        const System::RaceManager& race, unsigned count)
+{
+    std::array<double, RaceOrder::MaxRacers> scores{};
+    for (unsigned slot = 0; slot < count; ++slot) {
+        const auto& progress = race.player(slot);
+        const auto& finish = progress.raceTimer();
+        scores[slot] = finish.valid ? RaceOrder::FinishScore(slot, finish.min, finish.sec, finish.mil)
+                                    : progress.raceCompletion();
+    }
+    return scores;
+}
+}
+
+#if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
+void KinokoDrive::StepCpuDrivers() {
+    const auto* race = System::RaceManager::Instance();
+    const auto stage = race->stage();
+    const auto& timer = race->timerManager();
+    unsigned raceMs = 0;
+    if (timer.frameCounter() != 0) {
+        const auto now = timer.currentTimer();
+        if (now.valid) raceMs = now.min * 60000u + now.sec * 1000u + now.mil;
+    }
+    auto order = racerOrder_;
+    order.Update(CurrentRaceScores(*race, racerCount_));
+    if (cpuSpeedDiagnostic_ && stage == System::RaceManager::Stage::Race) {
+        auto *karts = Kart::KartObjectManager::Instance();
+        std::array<System::CpuGrandPrixProgress, RaceOrder::MaxRacers - 1> progress{};
+        std::array<unsigned, RaceOrder::MaxRacers - 1> cpuSlots{};
+        unsigned count = 0;
+        for (auto slot : order.Slots()) {
+            if (slot == 0) continue;
+            cpuSlots[count] = slot;
+            progress[count++].distance = System::CpuGrandPrixDistance(
+                    race->player(slot).raceCompletion(), cpuCourseLength_);
+        }
+        System::UpdateCpuGrandPrixLeaderGaps(std::span(progress).first(count));
+        // 80742944 applies a shared offset when the trailing human leads
+        // the first CPU by more than 6400 Wii distance units.
+        constexpr float LeadOffsetByEngine[] = {8.0f, 10.0f, 12.0f};
+        const float humanDistance = System::CpuGrandPrixDistance(
+                race->player(0).raceCompletion(), cpuCourseLength_);
+        const float humanLead = humanDistance - progress.front().distance;
+        const float leadOffset = std::clamp((humanLead - 6400.0f) / 6400.0f, 0.0f, 1.0f) *
+                LeadOffsetByEngine[cpuSpeedEngine_];
+        // This opening-course probe holds source initialization for the
+        // rank blend and comparison offset until their updates are bound.
+        constexpr float CourseStartRankBlend = 0.0f;
+        for (unsigned i = 0; i < count; ++i) {
+            const auto slot = cpuSlots[i];
+            auto *kart = karts->object(slot);
+            const auto phase = race->player(slot).highestLap();
+            const bool driftAuto = kart->status().onBit(Kart::eStatus::DriftAuto);
+            cpuSpeed_[slot].immediateOffset += leadOffset;
+            const auto cap = System::UpdateCpuGrandPrixSpeed(cpuSpeed_[slot], {
+                    cpuSpeedPreset_[0], cpuSpeedPreset_[1], cpuSpeedPreset_[2],
+                    static_cast<unsigned>(cpuTargetRanks_[slot]), CourseStartRankBlend,
+                    progress[i].gapToLeader, i + 1, phase, driftAuto});
+            kart->move()->setCpuSpeedCap(cap);
+            if (orderedPhysicsTick_ % 120 == 0) {
+                RaceLog("ordered-speed-cap tick=%u slot=%u cpu_position=%u rank=%u gap=%.9f "
+                        "highest_lap=%u drift=%u cap=%.9f grounded=%u jump=%u offset=%.9f\n",
+                        orderedPhysicsTick_, slot, i + 1, unsigned(cpuTargetRanks_[slot]),
+                        progress[i].gapToLeader, phase, unsigned(driftAuto), cap,
+                        unsigned(kart->status().onBit(Kart::eStatus::TouchingGround)),
+                        unsigned(kart->status().onBit(Kart::eStatus::JumpPad)), leadOffset);
+            }
+        }
+    }
+    StepOrderedCpu(unsigned(stage), raceMs, racerCount_, order,
+            cpuActionsDiagnostic_ ? &cpuActions_ : nullptr);
+}
+#endif
+
 void KinokoDrive::Step(const SceCtrlData& input)
 {
     const bool accelerate = input.Buttons & PSP_CTRL_CROSS;
@@ -243,7 +740,7 @@ void KinokoDrive::Step(const SceCtrlData& input)
     else if (input.Buttons & PSP_CTRL_DOWN) trick = System::Trick::Down;
     if (auto* controller = System::KPadDirector::Instance()->hostController())
         controller->setInputsRawStickZeroCenter(buttons, steer, -Axis(input.Ly), trick);
-    if (hasRival_) {
+    if (hasRival_ && !orderedField_) {
         SceCtrlData rivalInput{};
         rivalInput.Lx = 128;
         rivalRoute_.Steer(rivalState_, rivalInput);
@@ -254,7 +751,46 @@ void KinokoDrive::Step(const SceCtrlData& input)
     const auto previousItems = mushrooms_;
 #endif
     scene_->calc();
+#if MKW_PSP_RACE_BENCH
+    if (manualCpuProbe_) {
+        const auto& status = Kart::KartObjectManager::Instance()->object(1)->status();
+        const auto& pad = System::KPadDirector::Instance()->playerInput(1);
+        const bool current = pad.currentState().drift();
+        const bool previous = pad.lastState().drift();
+        const unsigned flags = unsigned(status.onBit(Kart::eStatus::DriftInput)) |
+                (unsigned(status.onBit(Kart::eStatus::HopStart)) << 1) |
+                (unsigned(status.onBit(Kart::eStatus::Hop)) << 2) |
+                (unsigned(status.onBit(Kart::eStatus::DriftManual)) << 3) |
+                (unsigned(status.onBit(Kart::eStatus::TouchingGround)) << 4);
+        if (current != previous || ((flags ^ cpuDriftProbeFlags_) & 0x0f) != 0) {
+            RaceLog("ordered-drift-physics slot=1 tick=%u ms=%u pad=%u last_pad=%u flags=%02x\n",
+                    orderedPhysicsTick_, raceTimeMs_, unsigned(current), unsigned(previous), flags);
+        }
+        cpuDriftProbeFlags_ = flags;
+    }
+    if (orderedField_ && state_.stage < 2 &&
+            System::RaceManager::Instance()->stage() == System::RaceManager::Stage::Race) {
+        const auto* pads = System::KPadDirector::Instance();
+        for (unsigned slot = 1; slot < racerCount_; ++slot) {
+            const auto& input = pads->playerInput(slot);
+            RaceLog("ordered-first-cpu-packet slot=%u previous=%u current=%u\n",
+                    slot, unsigned(input.lastState().accelerate()), unsigned(input.currentState().accelerate()));
+        }
+    }
+#endif
+    if (orderedField_ && ++orderedPhysicsTick_ % 120 == 0) {
+        LogOrderedPhysicsHeadroom(*scene_, "running", orderedPhysicsTick_);
+    }
     ReadState();
+#if MKW_PSP_ORDERED_GP
+    if (orderedField_ && state_.stage == 2 && orderedPhysicsTick_ % 8 == 0) {
+        RaceLog("ordered-local tick=%u race_ms=%u lap=%u checkpoint=%u x=%.4f z=%.4f "
+                "heading=%.6f speed=%.4f buttons=%08lx steering=%d\n",
+                orderedPhysicsTick_, raceTimeMs_, Lap(), state_.checkpoint, state_.position.x,
+                state_.position.z, state_.heading, state_.speed,
+                static_cast<unsigned long>(input.Buttons), steer);
+    }
+#endif
     const auto* karts = Kart::KartObjectManager::Instance();
 #if MKW_PSP_RACE_BENCH
     if (grandPrix_ && (input.Buttons & PSP_CTRL_TRIANGLE) && mushrooms_ < previousItems)
@@ -262,7 +798,7 @@ void KinokoDrive::Step(const SceCtrlData& input)
                 unsigned(karts->object(0)->status().onBit(Kart::eStatus::MushroomBoost)));
 #endif
     UpdateKartMotion(*karts->object(0), 0);
-    if (hasRival_) UpdateKartMotion(*karts->object(1), 1);
+    if (hasRival_ || orderedField_) UpdateKartMotion(*karts->object(1), 1);
     if (grandPrix_ && state_.stage == 2)
         courseItems_.Step(*karts->object(0), raceTimeMs_, place_);
 }
@@ -292,7 +828,7 @@ void KinokoDrive::LogLaunchFrame(int preStepCountdown, bool throttle) const
 bool KinokoDrive::LoadWheelMotion()
 {
     const auto& scenario = System::RaceConfig::Instance()->raceScenario();
-    for (unsigned i = 0; i < (hasRival_ ? 2u : 1u); ++i) {
+    for (unsigned i = 0; i < racerCount_; ++i) {
         const unsigned vehicle = unsigned(scenario.players[i].vehicle);
         const bool bike = vehicle >= 18;
         const unsigned recordBytes = bike ? 176 : 336; // PAL GetBike/KartPartsDispEntry.
@@ -467,15 +1003,41 @@ void KinokoDrive::ReadState()
             nextRivalLogMs_ = raceTimeMs_ + 5000;
         }
     }
+    for (unsigned slot = 2; slot < racerCount_; ++slot) {
+        UpdateKartMotion(*Kart::KartObjectManager::Instance()->object(slot), slot);
+    }
     if (grandPrix_ && !placeFinalized) {
-        std::array<double, RaceOrder::MaxRacers> scores{};
-        for (unsigned slot = 0; slot < racerCount_; ++slot) {
-            const auto& progress = race->player(slot);
-            const auto& finish = progress.raceTimer();
-            scores[slot] = finish.valid ? RaceOrder::FinishScore(slot, milliseconds(finish))
-                                        : progress.raceCompletion();
-        }
+        const auto scores = CurrentRaceScores(*race, racerCount_);
         racerOrder_.Update(scores);
+#if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
+        if (orderedField_ && orderedPhysicsTick_ % 120 == 0) {
+            if (cpuCourseLength_ > 0.0f) {
+                std::array<System::CpuGrandPrixProgress, RaceOrder::MaxRacers - 1> progress{};
+                std::array<unsigned, RaceOrder::MaxRacers - 1> cpuSlots{};
+                unsigned count = 0;
+                for (auto slot : racerOrder_.Slots()) {
+                    if (slot == 0) continue;
+                    cpuSlots[count] = slot;
+                    progress[count++].distance = System::CpuGrandPrixDistance(
+                            race->player(slot).raceCompletion(), cpuCourseLength_);
+                }
+                System::UpdateCpuGrandPrixLeaderGaps(std::span(progress).first(count));
+                for (unsigned i = 0; i < count; ++i) {
+                    const auto slot = cpuSlots[i];
+                    RaceLog("ordered-cpu-gap tick=%u slot=%u place=%u completion=%.9f "
+                            "distance=%.9f gap=%.9f\n", orderedPhysicsTick_, slot, RacerPlace(slot),
+                            race->player(slot).raceCompletion(), progress[i].distance,
+                            progress[i].gapToLeader);
+                }
+            }
+            for (auto slot : racerOrder_.Slots()) {
+                const auto& finish = race->player(slot).raceTimer();
+                RaceLog("ordered-position tick=%u stage=%u slot=%u place=%u score=%.9f finished=%u finish_ms=%u\n",
+                        orderedPhysicsTick_, unsigned(stage), unsigned(slot), RacerPlace(slot),
+                        scores[slot], unsigned(finish.valid), milliseconds(finish));
+            }
+        }
+#endif
         const unsigned place = RacerPlace(0);
 #if MKW_PSP_RACE_BENCH
         if (place != place_) RaceLog("race-place place=%u race_ms=%u\n", place, raceTimeMs_);
