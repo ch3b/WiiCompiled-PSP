@@ -2,6 +2,10 @@
 
 #include <cstdint>
 
+inline constexpr unsigned PspRaceDriverWeights[] = {
+    1, 0, 2, 2, 0, 0, 0, 1, 0, 2, 1, 2, 0, 0, 0, 1, 1, 1, 1, 2, 1, 2, 2, 2,
+};
+
 // Stock PAL IDs. An unset guest Mii means the first licence already exists.
 struct PspRaceRequest {
     unsigned engine = 0;
@@ -11,6 +15,8 @@ struct PspRaceRequest {
     unsigned cup = 0;
     int guestMii = -1;
     bool mixedVehicles = false;
+    uint32_t unlockedDrivers = 0;
+    uint64_t eligibleOpponentVehicles = 0;
 };
 
 const PspRaceRequest* PspPendingRace();
