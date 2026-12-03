@@ -26,6 +26,7 @@ struct Launch {
     Flight flight;
     float scale;
     uint32_t flags;
+    float releaseMode = 0.f;
 };
 
 // ObjThrowable::SetInitialPositionImpl chooses the initial speed passed to the
@@ -37,14 +38,21 @@ inline float RearDirectionSpeed(Vector forward, Vector motionDelta)
     return std::max(.15f * projected, 14.f);
 }
 
-// ObjBanana::SetInitialPosition supplies 85, 40, 10 to the shared throwable path.
+struct ThrowableParameters {
+    float speed, lift, rearLift;
+    unsigned mode = 0;
+};
+
+// ObjThrowable::SetInitialPositionImpl (807B7104).
+// ObjBanana::SetInitialPosition supplies 85, 40, 10 to this path.
 // resolveDirection binds the two PlayerObj direction helpers. sampleNoise binds
 // Raceinfo's RNG and is called in Z, X order when owner speed is below 30.
 template <typename DirectionResolver, typename SampleNoise>
-bool SetInitialLaunch(Launch& launch, const LaunchOwner& owner, bool forwardThrow,
-                      DirectionResolver resolveDirection, SampleNoise sampleNoise)
+bool SetThrowableLaunch(Launch& launch, const LaunchOwner& owner, bool forwardThrow,
+                      DirectionResolver resolveDirection, SampleNoise sampleNoise,
+                      ThrowableParameters parameters)
 {
-    auto launchDirection = forwardThrow ? resolveDirection(true, 85.f, 1.7f, 70.f)
+    auto launchDirection = forwardThrow ? resolveDirection(true, parameters.speed, 1.7f, 70.f)
         : resolveDirection(false, RearDirectionSpeed(owner.forward, owner.motionDelta), 1.f, 70.f);
     launchDirection.strength += (1.f - owner.cappedSpeedRatio) * 3.f;
     if (forwardThrow && owner.launchSpeedBonus > 0.f) {
@@ -56,9 +64,9 @@ bool SetInitialLaunch(Launch& launch, const LaunchOwner& owner, bool forwardThro
     }
 
     const float verticalMotion = owner.motionDelta.y;
-    float lift = 10.f + verticalMotion * (verticalMotion > 0.f ? .4f : 1.2f);
+    float lift = parameters.rearLift + verticalMotion * (verticalMotion > 0.f ? .4f : 1.2f);
     if (forwardThrow) {
-        lift = 40.f + .125f * owner.speed;
+        lift = parameters.lift + .125f * owner.speed;
         lift += std::clamp(verticalMotion * (verticalMotion > 0.f ? 2.f : .5f), -20.f, 20.f);
     }
     const auto axis = launchDirection.direction;
@@ -74,7 +82,17 @@ bool SetInitialLaunch(Launch& launch, const LaunchOwner& owner, bool forwardThro
         launch.flight.position.z += (owner.up.z - owner.forward.z) * 20.f;
     }
     launch.scale = std::max(.8f, launch.scale);
-    launch.flags = (launch.flags | 0x04040000u) & ~0x3800u;
+    launch.flags &= ~0x3800u;
+    launch.releaseMode = float(parameters.mode);
     return forwardThrow;
 }
+template <typename DirectionResolver, typename SampleNoise>
+bool SetInitialLaunch(Launch& launch, const LaunchOwner& owner, bool forwardThrow,
+                      DirectionResolver resolveDirection, SampleNoise sampleNoise)
+{
+    launch.flags |= 0x04040000u;
+    return SetThrowableLaunch(launch, owner, forwardThrow, resolveDirection, sampleNoise,
+                              {85.f, 40.f, 10.f});
+}
+
 }

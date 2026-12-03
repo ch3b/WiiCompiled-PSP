@@ -17,6 +17,40 @@ struct ParticleBirth {
     unsigned life;
 };
 
+struct SinCosPair {
+    float sine, cosine;
+};
+
+inline float ReadFloat(const uint8_t* bytes)
+{
+    const uint32_t bits = uint32_t(bytes[0]) << 24 | uint32_t(bytes[1]) << 16 |
+                          uint32_t(bytes[2]) << 8 | bytes[3];
+    return std::bit_cast<float>(bits);
+}
+
+inline SinCosPair SinCos(std::span<const uint8_t> table, float radians)
+{
+    const float phase = radians * 40.7436637878418f;
+    float wrapped = std::fabs(phase);
+    if (wrapped >= 65536.f) wrapped = std::fmod(wrapped, 65536.f);
+    const unsigned index = unsigned(wrapped);
+    const float fraction = wrapped - float(index);
+    const auto* row = table.data() + (index & 255) * 16;
+    const float sine = std::fma(ReadFloat(row + 8), fraction, ReadFloat(row));
+    const float cosine = std::fma(ReadFloat(row + 12), fraction, ReadFloat(row + 4));
+    return {phase < 0.f ? -sine : sine, cosine};
+}
+
+// 80037070 and the emitter angle path both transform the local +Y axis.
+inline Vec3 DirectionFromAngles(std::span<const uint8_t> table, Vec3 angles)
+{
+    const auto [sinX, cosX] = SinCos(table, angles.x);
+    const auto [sinY, cosY] = SinCos(table, angles.y);
+    const auto [sinZ, cosZ] = SinCos(table, angles.z);
+    return {std::fma(cosZ * sinX, sinY, -sinZ * cosX),
+            std::fma(sinZ * sinX, sinY, cosZ * cosX), cosY * sinX};
+}
+
 class SphereSpawn {
 public:
     bool Bind(const EmitterBank& bank, const EmitterRecord& emitter)
@@ -48,8 +82,8 @@ public:
         const float azimuth = firstAzimuth_ + azimuthRange_ * NextRandom(seed);
         const float inclination = 1.5707963705062866f + 3.1415927410125732f * NextRandom(seed);
 
-        const auto [sinInclination, cosInclination] = SinCos(inclination);
-        const auto [sinAzimuth, cosAzimuth] = SinCos(azimuth);
+        const auto [sinInclination, cosInclination] = SinCos(sineTable_, inclination);
+        const auto [sinAzimuth, cosAzimuth] = SinCos(sineTable_, azimuth);
         const float radius = radius_ * radialScale;
         return {sinAzimuth * (-cosInclination * radius), -sinInclination * radius,
                 cosAzimuth * (cosInclination * radius)};
@@ -79,12 +113,8 @@ public:
                              (p.z * inverseLength) * radialSpeed};
         const float directionalSpeed = ReadFloat(params.data() + 76);
         if (directionalSpeed != 0.f) {
-            const auto [sinX, cosX] = SinCos(ReadFloat(params.data() + 84));
-            const auto [sinY, cosY] = SinCos(ReadFloat(params.data() + 88));
-            const auto [sinZ, cosZ] = SinCos(ReadFloat(params.data() + 92));
-            // CalcVelocity multiplies the Euler matrix from 800371C0 by +Y.
-            const Vec3 direction{std::fma(cosZ * sinX, sinY, -sinZ * cosX),
-                                 std::fma(sinZ * sinX, sinY, cosZ * cosX), cosY * sinX};
+            const auto direction = DirectionFromAngles(sineTable_,
+                {ReadFloat(params.data() + 84), ReadFloat(params.data() + 88), ReadFloat(params.data() + 92)});
             particle.velocity.x += direction.x * directionalSpeed;
             particle.velocity.y += direction.y * directionalSpeed;
             particle.velocity.z += direction.z * directionalSpeed;
@@ -106,32 +136,6 @@ public:
     }
 
 private:
-    struct SinCosPair {
-        float sine, cosine;
-    };
-
-    SinCosPair SinCos(float radians) const
-    {
-        // Wii PSSinCosRad (80036FF0) uses an unsigned 16-bit truncation of
-        // absolute table phase, then wraps the lookup row to eight bits.
-        const float phase = radians * 40.7436637878418f;
-        float wrapped = std::fabs(phase);
-        if (wrapped >= 65536.f) wrapped = std::fmod(wrapped, 65536.f);
-        const unsigned index = unsigned(wrapped);
-        const float fraction = wrapped - float(index);
-        const auto* row = sineTable_.data() + (index & 255) * 16;
-        const float sine = std::fma(ReadFloat(row + 8), fraction, ReadFloat(row));
-        const float cosine = std::fma(ReadFloat(row + 12), fraction, ReadFloat(row + 4));
-        return {phase < 0.f ? -sine : sine, cosine};
-    }
-
-    static float ReadFloat(const uint8_t* bytes)
-    {
-        const uint32_t bits = uint32_t(bytes[0]) << 24 | uint32_t(bytes[1]) << 16 |
-                              uint32_t(bytes[2]) << 8 | bytes[3];
-        return std::bit_cast<float>(bits);
-    }
-
     std::span<const uint8_t> sineTable_;
     float radius_ = 0.f, innerRadius_ = 0.f, firstAzimuth_ = 0.f, azimuthRange_ = 0.f;
 };

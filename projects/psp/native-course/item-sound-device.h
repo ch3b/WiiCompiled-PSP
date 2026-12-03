@@ -1,0 +1,237 @@
+#pragma once
+
+#include "item-sound-player.h"
+
+#include <array>
+#include <atomic>
+#include <pspaudio.h>
+#include <pspkernel.h>
+
+namespace ItemSound {
+
+class Device {
+public:
+    struct Bank {
+        unsigned id;
+        Bytes instruments, waves;
+        WaveSource waveSource{};
+    };
+
+    Device() = default;
+    Device(const Device&) = delete;
+    Device& operator=(const Device&) = delete;
+    ~Device() { Stop(); }
+
+    // Bank storage belongs to the race and must outlive the output worker.
+    bool Start(Bytes sequences, std::span<const Bank> banks, const EnvelopeTable& envelopes)
+    {
+        if (thread_ >= 0 || sequences.empty() || banks.empty() || !envelopes.Valid())
+            return false;
+        sequences_ = sequences;
+        banks_ = banks;
+        envelopes_ = &envelopes;
+        read_.store(0, std::memory_order_relaxed);
+        write_.store(0, std::memory_order_relaxed);
+        age_ = 0;
+        for (auto& player : players_) player = {};
+        for (auto& cue : rendered_) cue.store(0, std::memory_order_relaxed);
+        channel_ = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, Frames, PSP_AUDIO_FORMAT_STEREO);
+        if (channel_ < 0) return false;
+        thread_ = sceKernelCreateThread("item audio", ThreadMain, 0x24, 0x8000, PSP_THREAD_ATTR_USER, nullptr);
+        if (thread_ < 0) {
+            sceAudioChRelease(channel_);
+            channel_ = -1;
+            return false;
+        }
+        running_.store(true, std::memory_order_release);
+        auto* self = this;
+        if (sceKernelStartThread(thread_, sizeof(self), &self) < 0) {
+            running_.store(false, std::memory_order_release);
+            sceKernelDeleteThread(thread_);
+            sceAudioChRelease(channel_);
+            thread_ = channel_ = -1;
+            return false;
+        }
+        return true;
+    }
+
+    // A single producer submits original RSAR sound IDs from race events.
+    bool Play(unsigned cue, float gain = 1.f, float pan = 0.f)
+    {
+        return Queue({cue, NoOwner, gain, pan, Operation::Play});
+    }
+
+    bool PlayNew(unsigned cue, unsigned owner, float gain, float pan)
+    {
+        return Queue({cue, owner, gain, pan, Operation::PlayNew});
+    }
+
+    bool Hold(unsigned cue, unsigned owner, float gain, float pan)
+    {
+        return Queue({cue, owner, gain, pan, Operation::Hold});
+    }
+
+    bool Release(unsigned cue, unsigned owner)
+    {
+        return Queue({cue, owner, 0.f, 0.f, Operation::Release});
+    }
+
+    unsigned RenderedCues(unsigned cue) const
+    {
+        return cue < rendered_.size() ? rendered_[cue].load(std::memory_order_relaxed) : 0;
+    }
+
+    void Stop()
+    {
+        if (thread_ < 0) return;
+        running_.store(false, std::memory_order_release);
+        sceKernelWaitThreadEnd(thread_, nullptr);
+        sceKernelDeleteThread(thread_);
+        sceAudioChRelease(channel_);
+        thread_ = channel_ = -1;
+    }
+
+private:
+    static constexpr unsigned NoOwner = 0xffffffffu;
+    enum class Operation { Play, PlayNew, Hold, Release };
+    struct Event { unsigned cue, owner; float gain, pan; Operation operation; };
+
+    bool Queue(Event event)
+    {
+        if (!running_.load(std::memory_order_acquire) || thread_ < 0) return false;
+        const auto write = write_.load(std::memory_order_relaxed);
+        const auto read = read_.load(std::memory_order_acquire);
+        if (write - read >= pending_.size()) return false;
+        pending_[write % pending_.size()] = event;
+        write_.store(write + 1, std::memory_order_release);
+        return true;
+    }
+
+    void Apply(Event event)
+    {
+        if (event.operation != Operation::Play) {
+            for (auto& slot : players_) {
+                if (!slot.active || slot.owner != event.owner || slot.cue != event.cue) continue;
+                if (event.operation == Operation::PlayNew) return;
+                if (!slot.held) continue;
+                if (event.operation == Operation::Release) {
+                    slot.player.Release();
+                    slot.owner = NoOwner;
+                    slot.held = false;
+                } else {
+                    slot.gain = event.gain;
+                    slot.player.SetAmbientPan(event.pan);
+                }
+                return;
+            }
+            if (event.operation == Operation::Release) return;
+        }
+
+        const auto cue = FindCue(sequences_, event.cue);
+        if (cue.sequence.empty()) return;
+        for (const auto& bank : banks_) {
+            if (cue.bank != bank.id) continue;
+            Slot* target = nullptr;
+            for (auto& slot : players_) {
+                if (!slot.active) {
+                    target = &slot;
+                    break;
+                }
+                if (!target || slot.priority < target->priority ||
+                    (slot.priority == target->priority && slot.age < target->age))
+                    target = &slot;
+            }
+            // NW4R SoundPlayer::detail_CanPlaySound permits replacement at
+            // equal or greater priority. Equal held cues keep their slots
+            // between periodic requests on the PSP's bounded mixer.
+            if (target->active && (cue.priority < target->priority ||
+                (cue.priority == target->priority && event.operation == Operation::Hold &&
+                 target->held)))
+                return;
+            *target = {};
+            if (target->player.Start(cue, bank.instruments, bank.waves, *envelopes_, 44100, event.pan, bank.waveSource)) {
+                target->cue = event.cue;
+                target->owner = event.owner;
+                target->held = event.operation == Operation::Hold;
+                target->gain = event.gain;
+                target->priority = cue.priority;
+                target->age = age_++;
+                target->active = true;
+                target->unreported = true;
+            } else {
+                *target = {};
+            }
+            return;
+        }
+    }
+
+    static int ThreadMain(SceSize size, void* arguments)
+    {
+        if (size != sizeof(Device*)) return -1;
+        Device* self;
+        std::memcpy(&self, arguments, sizeof(self));
+        return self->Output();
+    }
+
+    int Output()
+    {
+        alignas(64) std::array<int16_t, Frames * 2> out{}, voice{};
+        std::array<int, Frames * 2> sum{};
+        while (running_.load(std::memory_order_acquire)) {
+            auto read = read_.load(std::memory_order_relaxed);
+            const auto write = write_.load(std::memory_order_acquire);
+            while (read != write) {
+                Apply(pending_[read % pending_.size()]);
+                ++read;
+            }
+            read_.store(read, std::memory_order_release);
+            sum.fill(0);
+            std::array<bool, PlayerCount> audible{};
+            for (unsigned slot = 0; slot < players_.size(); ++slot) {
+                auto& current = players_[slot];
+                if (!current.active) continue;
+                current.player.RenderStereo(voice);
+                current.active = current.player.Active();
+                for (unsigned i = 0; i < sum.size(); ++i) {
+                    const int value = int(float(voice[i]) * current.gain);
+                    sum[i] += value;
+                    audible[slot] |= value != 0;
+                }
+            }
+            for (unsigned i = 0; i < out.size(); ++i)
+                out[i] = int16_t(std::clamp(sum[i], -32768, 32767));
+            const auto result = sceAudioOutputBlocking(channel_, PSP_AUDIO_VOLUME_MAX, out.data());
+            if (result < 0) {
+                running_.store(false, std::memory_order_release);
+                return result;
+            }
+            for (unsigned slot = 0; slot < players_.size(); ++slot) {
+                auto& current = players_[slot];
+                if (!current.unreported || !audible[slot] || current.cue >= rendered_.size()) continue;
+                current.unreported = false;
+                rendered_[current.cue].fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        return 0;
+    }
+
+    static constexpr unsigned Frames = 256, PlayerCount = 4;
+    Bytes sequences_;
+    std::span<const Bank> banks_;
+    const EnvelopeTable* envelopes_ = nullptr;
+    struct Slot {
+        Player player;
+        unsigned cue = 0, owner = NoOwner, priority = 0, age = 0;
+        float gain = 0.f;
+        bool active = false, unreported = false, held = false;
+    };
+    std::array<Slot, PlayerCount> players_{};
+    std::array<std::atomic<unsigned>, 296> rendered_{};
+    std::array<Event, 32> pending_{};
+    std::atomic<unsigned> read_{0}, write_{0};
+    std::atomic<bool> running_{false};
+    unsigned age_ = 0;
+    int thread_ = -1, channel_ = -1;
+};
+
+}

@@ -1,3 +1,21 @@
+#if MKW_PSP_ITEM_AUDIO
+#include "race-item-sound.h"
+#endif
+#if MKW_PSP_BLOOPER_BATCH
+#include "race-blooper-visual.h"
+#endif
+#if MKW_PSP_OTHER_ITEM_VISUALS
+#include "race-item-model-visual.h"
+#endif
+#if MKW_PSP_PICKUP_FX
+#include "race-pickup-visual.h"
+#endif
+#if MKW_PSP_HIGH_ITEM_BOX
+#include "race-item-box-visual.h"
+#endif
+#if MKW_PSP_BULLET_BATCH
+#include "race-bullet-visual.h"
+#endif
 #include <pspctrl.h>
 #include <pspdisplay.h>
 #include <pspgu.h>
@@ -48,6 +66,8 @@
 #endif
 #if MKW_PSP_KINOKO
 #include "kinoko-drive.h"
+#include "banana-visual.h"
+#include "shell-visual.h"
 #if MKW_PSP_FARM_ACTORS
 #include "farm-actors.h"
 #endif
@@ -110,6 +130,7 @@ constexpr unsigned WheelShift = 5;
 constexpr unsigned DriverFrameShift = 8;
 constexpr unsigned ItemBox = 1 << 11, ItemQuestion = 1 << 12;
 constexpr unsigned ItemFar = 1 << 13;
+constexpr unsigned ItemAdditive = 1 << 14, ItemCullFront = 1 << 15;
 #if MKW_PSP_KINOKO
 // The centered mesh, including its tilted shell and question card, extends
 // about 1.52 m below its origin. Keep the pickup sphere at its course position.
@@ -998,6 +1019,16 @@ static bool RunPreview()
 #if MKW_PSP_ORDERED_GP
     if (reserveOrderedArenasFirst) {
         lineupSeed = std::rotl(sceKernelGetSystemTimeLow(), 24);
+#if MKW_PSP_RACE_BENCH
+        // Pinned replays provide an explicit ordered-field seed. Normal
+        // races keep the local system-counter seed when the file is absent.
+        if (auto* marker = std::fopen("qa-ordered-field", "rb")) {
+            const bool validSeed = std::fread(&lineupSeed, sizeof(lineupSeed), 1, marker) == 1 &&
+                std::fgetc(marker) == EOF;
+            std::fclose(marker);
+            if (!validSeed) return false;
+        }
+#endif
 #else
     if (auto* marker = std::fopen("qa-ordered-field", "rb")) {
         const bool validSeed = std::fread(&lineupSeed, sizeof(lineupSeed), 1, marker) == 1 &&
@@ -1218,6 +1249,69 @@ static bool RunPreview()
     if (reserveOrderedArenasFirst) textureAt = uiVram.next;
 #endif
     const auto vramSize = sceGeEdramGetSize();
+    unsigned textureLimit = vramSize;
+#if MKW_PSP_KINOKO
+#if MKW_PSP_ITEM_AUDIO
+    ItemSound::RaceAudio itemAudio;
+    if (driving.GrandPrix() && itemAudio.Load()) {
+        const_cast<GrandPrixItems&>(driving.CourseItems()).BindSound(
+            &itemAudio, ItemSound::RaceAudio::Play, ItemSound::RaceAudio::Hold);
+        RaceLog("item-audio ready=1\n");
+    }
+#endif
+#if MKW_PSP_HIGH_ITEM_BOX
+    ItemBoxVisual::Model highBox;
+    const bool highBoxArt = FrameFormat == GU_PSM_5650 && driving.GrandPrix() &&
+        textureAt + BananaVisual::ScratchBytes <= vramSize && highBox.Load();
+    ItemBoxVisual::Model distantBox;
+    const bool distantBoxArt = highBoxArt && distantBox.Load(true);
+    if (driving.GrandPrix()) {
+        RaceLog("item-box-high-art loaded=%u\n", unsigned(highBoxArt));
+        RaceLog("item-box-distant-art loaded=%u\n", unsigned(distantBoxArt));
+    }
+#endif
+#if MKW_PSP_PICKUP_FX
+    ItemPickup::PickupVisual pickupArt;
+    const bool pickupArtLoaded = driving.GrandPrix() && pickupArt.Load();
+#endif
+#if MKW_PSP_OTHER_ITEM_VISUALS
+    ItemModelVisual::Model<4, 3> bombArt;
+    ItemModelVisual::Model<1, 3> bombBlastArt;
+    ItemModelVisual::Model<0, 6> fakeBoxArt;
+    ItemModelVisual::Model<1, 1> cloudArt;
+    std::array<bool, 4> firstItemLoad{true, true, true, true};
+#endif
+#if MKW_PSP_BLOOPER_BATCH
+    BlooperInk::Visual blooperInk;
+    ItemModelVisual::Model<3, 1> blooperBody;
+    bool blooperBodyReady = false, blooperBodyAttempted = false;
+    unsigned lastInkFrame = 0;
+    bool blooperInkReady = false, blooperLoadAttempted = false;
+#endif
+    static BananaVisual::Model bananaModel;
+    const bool bananaArt = FrameFormat == GU_PSM_5650 && driving.GrandPrix() &&
+        textureAt + BananaVisual::ScratchBytes <= vramSize && bananaModel.Load();
+    static std::array<ShellVisual::Model, 2> shellModels;
+    std::array<bool, 2> shellArt{};
+    static ShellVisual::BlueModel blueModel;
+#if MKW_PSP_BULLET_BATCH
+    BulletVisual::Model bulletModel;
+    bool bulletArt = false, bulletLoadAttempted = false;
+#endif
+    bool blueArt = false;
+    if (FrameFormat == GU_PSM_5650 && driving.GrandPrix() &&
+            textureAt + BananaVisual::ScratchBytes <= vramSize) {
+        shellArt[0] = shellModels[0].Load("koura_green.psp");
+        shellArt[1] = shellModels[1].Load("koura_red.psp");
+        blueArt = blueModel.Load("togezo_koura.psp");
+    }
+    const bool needsItemScratch = bananaArt || shellArt[0] || shellArt[1] || blueArt
+#if MKW_PSP_HIGH_ITEM_BOX
+        || highBoxArt
+#endif
+        ;
+    if (needsItemScratch) textureLimit -= BananaVisual::ScratchBytes;
+#endif
     // Keep the road resident even when authoring a larger texture set.
     for (bool road : {true, false}) {
         for (unsigned i = 0; i < header.textureCount; ++i) {
@@ -1233,7 +1327,7 @@ static bool RunPreview()
                 }
             }
             if (textureData[i]) continue;
-            if (textureAt + bytes > vramSize) {
+            if (textureAt + bytes > textureLimit) {
                 textureData[i] = payload + texture.offset;
                 continue;
             }
@@ -1802,6 +1896,22 @@ static bool RunPreview()
 #if MKW_PSP_NATIVE_DRIVE
         unsigned modelPart = 0;
         unsigned drawingKart = 0;
+#if MKW_PSP_BULLET_BATCH
+        unsigned bulletOwner = RaceOrder::MaxRacers;
+        if (!results) {
+            for (unsigned player = 0; player < RaceOrder::MaxRacers; ++player) {
+                if (driving.CourseItems().BulletVisualTick(player)) {
+                    if (!bulletLoadAttempted) {
+                        bulletLoadAttempted = true;
+                        bulletArt = bulletModel.Load();
+                        RaceLog("item-bullet-art loaded=%u\n", unsigned(bulletArt));
+                    }
+                    if (bulletArt) bulletOwner = player;
+                    break;
+                }
+            }
+        }
+#endif
 #if MKW_PSP_KINOKO
         const unsigned driverFrame = driving.DriverFrame();
         const unsigned rivalDriverFrame = rivalSlot ? driving.DriverFrame(1) : 1;
@@ -1829,6 +1939,10 @@ static bool RunPreview()
                 if (orderedVisible[slot]) orderedDriverFrames[slot] = driving.DriverFrame(slot);
             }
         }
+#if MKW_PSP_ITEM_AUDIO
+        itemAudio.SetListener(camera.eye, side, facing);
+        itemAudio.ReportRendered();
+#endif
         const auto& items = driving.CourseItems();
         // Cull once per instance, then reuse its visibility for each material.
         struct VisibleBox {
@@ -1926,6 +2040,9 @@ static bool RunPreview()
             }
             const auto frame = (flags >> DriverFrameShift) & 7;
             if (frame && frame != activeDriverFrame) continue;
+#if MKW_PSP_BULLET_BATCH
+            if (kartOwner && kartOwner - 1 == bulletOwner) continue;
+#endif
             if ((flags & ItemBox) && !boxCount) continue;
             if ((flags & ItemBox) && !(flags & ItemQuestion) &&
                 ((flags & ItemFar) ? !distantCount : distantCount == boxCount)) continue;
@@ -1984,8 +2101,8 @@ static bool RunPreview()
                 const bool bindTexture = legacyMaterialState || firstMaterial ||
                     (material & 0xffff) != (batch.material & 0xffff);
                 const bool setDepth = legacyMaterialState || firstMaterial;
-                const bool setBlend = setDepth || (changed & Blend);
-                const bool setAlpha = setDepth || (changed & Cutout);
+                const bool setBlend = setDepth || (changed & (Blend | ItemAdditive));
+                const bool setAlpha = setDepth || (changed & (Cutout | ItemAdditive));
                 const bool setDouble = bindTexture || (changed & DoubleRgb);
 #else
                 constexpr bool bindTexture = true, setDepth = true, setBlend = true;
@@ -2000,17 +2117,20 @@ static bool RunPreview()
                     unsigned(setDouble);
 #endif
                 if (setDepth) sceGuEnable(GU_DEPTH_TEST);
-                if (setBlend) sceGuDepthMask(bool(flags & Blend));
+                if (setBlend) sceGuDepthMask((flags & Blend) && !(flags & ItemAdditive));
                 if (setAlpha) {
                     if (flags & Cutout) {
                         sceGuEnable(GU_ALPHA_TEST);
-                        sceGuAlphaFunc(GU_GEQUAL, 128, 255);
+                        sceGuAlphaFunc(GU_GEQUAL, flags & ItemAdditive ? 1 : 128, 255);
                     } else sceGuDisable(GU_ALPHA_TEST);
                 }
                 if (setBlend) {
                     if (flags & Blend) {
                         sceGuEnable(GU_BLEND);
-                        sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+                        if (flags & ItemAdditive)
+                            sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0xffffffu, 0xffffffu);
+                        else
+                            sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
                     } else sceGuDisable(GU_BLEND);
                 }
                 if (bindTexture) {
@@ -2052,8 +2172,15 @@ static bool RunPreview()
 #if MKW_PSP_KINOKO
             if (flags & ItemBox) {
                 const bool billboard = flags & ItemQuestion;
+                if (!billboard) {
+                    sceGuEnable(GU_CULL_FACE);
+                    sceGuFrontFace(flags & ItemCullFront ? GU_CW : GU_CCW);
+                }
                 for (unsigned j = 0; j < boxCount; ++j) {
                     auto& instance = visibleBoxes[j];
+#if MKW_PSP_HIGH_ITEM_BOX
+                    if (highBoxArt && (!instance.distant || distantBoxArt)) continue;
+#endif
                     if (!billboard && instance.distant != bool(flags & ItemFar)) continue;
                     if (!billboard && !legacyItemMatrices && instance.shellReady) {
                         sceGumLoadMatrix(&itemShellMatrices[j]);
@@ -2084,6 +2211,10 @@ static bool RunPreview()
                     sceGumDrawArray(GU_TRIANGLES, VertexType | GU_INDEX_16BIT,
                                     batch.count, payload + batch.indices, payload + batch.vertices);
                     triangles += batch.count / 3;
+                }
+                if (!billboard) {
+                    sceGuDisable(GU_CULL_FACE);
+                    sceGuFrontFace(GU_CCW);
                 }
                 sceGumLoadIdentity();
                 continue;
@@ -2127,7 +2258,159 @@ static bool RunPreview()
 #endif
 #if MKW_PSP_NATIVE_DRIVE
 #if MKW_PSP_KINOKO
+#if MKW_PSP_HIGH_ITEM_BOX
+        if (highBoxArt && !results) {
+            for (unsigned j = 0; j < boxCount; ++j) {
+                auto& instance = visibleBoxes[j];
+                if (instance.distant && !distantBoxArt) continue;
+                const auto& box = *instance.box;
+                auto scale = box.scale;
+                ScePspFMatrix4 shell, question;
+                sceGumMatrixMode(GU_MODEL);
+                sceGumLoadIdentity();
+                sceGumTranslate(&instance.center);
+                sceGumRotateY(box.yaw + itemSpin);
+                sceGumRotateX(.45f);
+                sceGumScale(&scale);
+                sceGumStoreMatrix(&shell);
+                sceGumLoadIdentity();
+                sceGumTranslate(&instance.center);
+                sceGumRotateY(std::atan2(camera.eye.x - box.position.x, camera.eye.z - box.position.z));
+                sceGumScale(&scale);
+                sceGumStoreMatrix(&question);
+                if (instance.distant) {
+                    triangles += distantBox.DrawDistant(shell, question);
+                    continue;
+                }
+                const ScePspFVector3 delta{instance.center.x - camera.eye.x, instance.center.y - camera.eye.y,
+                                          instance.center.z - camera.eye.z};
+                const float depth = Dot(delta, facing);
+                const float radius = itemBoxRadius * std::max({std::abs(scale.x), std::abs(scale.y), std::abs(scale.z)});
+                ItemBoxVisual::Model::Scissor rect{0, 0, Width, Height};
+                if (depth > radius + 1.f) {
+                    const float focal = Height / (2.f * frustum.tanHalfFov);
+                    const float xpos = Dot(delta, frustum.right);
+                    const float ypos = Dot(delta, frustum.up);
+                    const float x = Width * .5f + focal * xpos / depth;
+                    const float y = Height * .5f - focal * ypos / depth;
+                    const float extent = focal * radius / (depth - radius);
+                    const float dx = extent * (1.f + std::abs(xpos) / depth) + 2.f;
+                    const float dy = extent * (1.f + std::abs(ypos) / depth) + 2.f;
+                    rect = {std::clamp(int(std::floor(x - dx)), 0, int(Width)),
+                            std::clamp(int(std::floor(y - dy)), 0, int(Height)),
+                            std::clamp(int(std::ceil(x + dx)), 0, int(Width)),
+                            std::clamp(int(std::ceil(y + dy)), 0, int(Height))};
+                }
+                if (rect.left < rect.right && rect.top < rect.bottom)
+                    triangles += highBox.Draw(shell, question, frustum.right, frustum.up, rect,
+                                              {drawBuffer, vram, textureLimit}, items.AnimationTick());
+            }
+        }
+#endif
+        if (!results && (bananaArt || shellArt[0] || shellArt[1] || blueArt
+#if MKW_PSP_OTHER_ITEM_VISUALS
+                         || driving.GrandPrix()
+#endif
+                         )) {
+            std::array<KartItem::Model, 36> itemModels{};
+            std::array<BananaVisual::Instance, BananaVisual::MaxInstances> visibleModels{};
+            const auto count = items.Models(itemModels);
+#if MKW_PSP_OTHER_ITEM_VISUALS
+            bombArt.BeginFrame();
+            bombBlastArt.BeginFrame();
+            fakeBoxArt.BeginFrame();
+            cloudArt.BeginFrame();
+            for (const auto& pose : std::span(itemModels).first(count)) {
+                using Throwables = KartItem::ThrowableRace;
+                if (pose.objectId == Throwables::FakeBoxObject) {
+                    if (std::exchange(firstItemLoad[0], false)) fakeBoxArt.Load("itemBoxNise.psp");
+                    triangles += fakeBoxArt.Draw(pose, frustum.right, frustum.up);
+                } else if (pose.objectId == Throwables::BombObject) {
+                    if (std::exchange(firstItemLoad[1], false)) bombArt.Load("bomb.psp");
+                    triangles += bombArt.Draw(pose, frustum.right, frustum.up);
+                } else if (pose.objectId == Throwables::BombBlastVisual) {
+                    if (std::exchange(firstItemLoad[2], false)) bombBlastArt.Load("bombCore.psp");
+                    triangles += bombBlastArt.Draw(pose, frustum.right, frustum.up, 0, float(pose.animationTick));
+                } else if (pose.objectId == 14) {
+                    if (std::exchange(firstItemLoad[3], false)) cloudArt.Load("kumo.psp");
+                    triangles += cloudArt.Draw(pose, frustum.right, frustum.up, 0, float(pose.animationTick % 30));
+                }
+            }
+#endif
+            for (unsigned objectId : {0u, 1u, 2u, 5u}) {
+                if (!(objectId == 5 ? blueArt : objectId == 2 ? bananaArt : shellArt[objectId])) continue;
+                unsigned visible = 0;
+                for (const auto& pose : std::span(itemModels).first(count)) {
+                    if (pose.objectId != objectId || visible == visibleModels.size()) continue;
+                    Batch bounds{};
+                    bounds.center[0] = pose.position.x;
+                    bounds.center[1] = pose.position.y;
+                    bounds.center[2] = pose.position.z;
+                    bounds.radius = (objectId == 5 ? blueModel.Radius() :
+                                     objectId == 2 ? bananaModel.Radius() : shellModels[objectId].Radius()) * pose.scale;
+                    if (frustum.Includes(bounds))
+                        visibleModels[visible++] = {pose.position, pose.right, pose.up, pose.rear, pose.scale};
+                }
+                const auto models = std::span(visibleModels).first(visible);
+                if (objectId == 5) {
+                    blueModel.Draw(models, frustum.right, frustum.up, textureLimit, drawBuffer, vram);
+                    triangles += visible * ShellVisual::BlueModel::TriangleCount;
+                } else if (objectId == 2) {
+                    const auto drawn = bananaModel.Draw(models, frustum.right, frustum.up,
+                                                        textureLimit, drawBuffer, vram);
+                    triangles += drawn * BananaVisual::BodyVertices / 3;
+                } else {
+                    shellModels[objectId].Draw(models, frustum.right, frustum.up,
+                                              textureLimit, drawBuffer, vram);
+                    triangles += visible * ShellVisual::BodyCount / 3;
+                }
+            }
+        }
+#if MKW_PSP_BULLET_BATCH
+        if (bulletOwner < RaceOrder::MaxRacers)
+            triangles += bulletModel.Draw(driving.Model(bulletOwner), items.BulletVisualTick(bulletOwner) - 1,
+                                          frustum.right, frustum.up);
+#endif
         if (!results) lakitu.Draw(kart, frustum.right, frustum.up);
+#if MKW_PSP_PICKUP_FX
+        if (!results && pickupArtLoaded)
+            triangles += pickupArt.Draw(items.PickupEffect(), frustum.right, frustum.up,
+                [&](ItemPickup::Vec3 point, float radius) {
+                    Batch bounds{};
+                    bounds.center[0] = point.x * .01f;
+                    bounds.center[1] = point.y * .01f;
+                    bounds.center[2] = point.z * .01f;
+                    bounds.radius = radius;
+                    return frustum.Includes(bounds);
+                });
+#endif
+#if MKW_PSP_BLOOPER_BATCH
+        KartItem::Model blooperStart;
+        if (!results && items.BlooperStartModel(blooperStart)) {
+            if (!std::exchange(blooperBodyAttempted, true)) {
+                blooperBodyReady = blooperBody.Load("gesso.psp");
+                RaceLog("item-blooper-body loaded=%u\n", unsigned(blooperBodyReady));
+            }
+            if (blooperBodyReady) {
+                blooperBody.BeginFrame();
+                triangles += blooperBody.Draw(blooperStart, frustum.right, frustum.up,
+                                              0, float(blooperStart.animationTick));
+            }
+        }
+        const auto ink = items.BlooperCue(0);
+        if (!results && ink.splats && items.Tick() - ink.frame < BlooperInk::Bank::Lifetime) {
+            if (!std::exchange(blooperLoadAttempted, true))
+                blooperInkReady = blooperInk.Load("blooper-ink.psp");
+            if (blooperInkReady) {
+                if (lastInkFrame != ink.frame) {
+                    blooperInk.Start(ink.splats, ink.emitterSeeds);
+                    lastInkFrame = ink.frame;
+                }
+                blooperInk.Draw(ink.splats, items.Tick() - ink.frame,
+                                Height / (2.f * frustum.tanHalfFov), Width, Height);
+            }
+        }
+#endif
         const bool endMenu = results && resultStage == ResultStage::EndMenu;
         if (endMenu) {
             pause.Draw(false, false, true, finalRound, canAdvance);
@@ -2240,7 +2523,7 @@ static bool RunPreview()
                         "tan=%.9g batches=%u input=%u submitted=%u hash=%08x\n",
                         total, kart.checkpoint, eye.x, eye.y, eye.z, facing.x, facing.y, facing.z,
                         side.x, side.y, side.z, up.x, up.y, up.z, frustum.tanHalfFov,
-                        terrainBatches, terrainInput, terrainSubmitted, terrainBatchHash);
+                        terrainBatches, terrainInput, terrainSubmitted, unsigned(terrainBatchHash));
             }
             if (traceIndexReuse)
                 RaceLog("clip-index-reuse frames=%u checkpoint=%u reused=%u\n",

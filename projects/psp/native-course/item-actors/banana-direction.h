@@ -60,9 +60,8 @@ inline Vector ShapeDirection(Vector axis, Vector up, float vertical)
     return length > 0.f ? axis * frsqrt(length) : axis;
 }
 
-// Item::PlayerObj's two initial-object direction routines with the
-// direction-height mode used by ObjBanana::SetInitialPosition.
-inline LaunchDirection ResolveLaunchDirection(const LaunchOwner& owner, const DirectionOwner& state,
+// Shared part of Item::PlayerObj forward and rear launch direction before surface shaping.
+inline LaunchDirection ResolveLaunchAxis(const LaunchOwner& owner, const DirectionOwner& state,
                                               bool forward, float speed, float multiplier, float cap)
 {
     const auto motion = owner.motionDelta;
@@ -93,6 +92,14 @@ inline LaunchDirection ResolveLaunchDirection(const LaunchOwner& owner, const Di
         }
         axis = axis * -1.f;
     }
-    return {ShapeDirection(axis, owner.up, state.directionY), speed};
+    return {axis, speed};
 }
+inline LaunchDirection ResolveLaunchDirection(const LaunchOwner& owner, const DirectionOwner& state,
+                                              bool forward, float speed, float multiplier, float cap)
+{
+    auto launch = ResolveLaunchAxis(owner, state, forward, speed, multiplier, cap);
+    launch.direction = ShapeDirection(launch.direction, owner.up, state.directionY);
+    return launch;
+}
+
 }

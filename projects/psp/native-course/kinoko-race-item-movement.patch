@@ -1,0 +1,283 @@
+diff --git a/source/game/kart/KartMove.cc b/source/game/kart/KartMove.cc
+index 7c60b64..1c0fa1a 100644
+--- a/source/game/kart/KartMove.cc
++++ b/source/game/kart/KartMove.cc
+@@ -206,6 +206,8 @@ void KartMove::init(bool b1, bool b2) {
+         m_invScale = 1.0f;
+         m_mushroomBoostTimer = 0;
+         m_shockTimer = 0;
++        m_starItemTicks = m_megaItemTicks = 0;
++        m_megaItemEnding = false;
+         m_crushTimer = 0;
+     }
+
+@@ -334,6 +336,7 @@ void KartMove::calc() {
+     calcMushroomBoost();
+     calcZipperBoost();
+     calcShock();
++    calcPowerItems();
+     calcCrushed();
+     calcScale();
+
+@@ -690,7 +693,7 @@ void KartMove::calcStickyRoad() {
+ void KartMove::calcOffroad() {
+     auto &status = KartObjectProxy::status();
+
+-    if (status.onBit(eStatus::BoostOffroadInvincibility)) {
++    if (status.onBit(eStatus::BoostOffroadInvincibility, eStatus::ThunderCloudItem)) {
+         m_kclSpeedFactor = 1.0f;
+         m_kclRotFactor = param()->stats().kclRot[0];
+     } else {
+@@ -1360,6 +1363,7 @@ void KartMove::calcVehicleSpeed() {
+         if (status.offBit(eStatus::JumpPad, eStatus::RampBoost)) {
+             if (status.onBit(eStatus::Accelerate)) {
+                 m_acceleration =
++                        status.onBit(eStatus::StarItem, eStatus::MegaItem) ? 3.0f :
+                         status.onBit(eStatus::HalfPipeRamp) ? 5.0f : calcVehicleAcceleration();
+             } else {
+                 if (status.offBit(eStatus::Brake) ||
+@@ -1454,6 +1458,19 @@ void KartMove::calcAcceleration() {
+         dynamics()->setKillExtVelY(status.onBit(eStatus::RespawnKillY));
+     }
+
++    // 8057BBB8 uses the engine-class factor and the active Killer speed scale.
++    if (status.onBit(eStatus::BulletBillItem) &&
++            status.offBit(eStatus::InCannon, eStatus::BeforeRespawn, eStatus::InRespawn)) {
++        const auto &scenario = System::RaceConfig::Instance()->raceScenario();
++        m_speed = scenario.engineSpeedFactor * 145.0f;
++        m_processedSpeed = m_speed;
++        m_speedRatio = EGG::Mathf::abs(m_speed / m_baseSpeed);
++        m_speedRatioCapped = std::min(1.0f, m_speedRatio);
++        m_dir = m_vel1Dir = m_lastDir = m_bulletBillHeading;
++        dynamics()->setIntVel(dynamics()->intVel() + m_speed * m_vel1Dir);
++        return;
++    }
++
+     if (status.onBit(eStatus::Burnout)) {
+         m_speed = 0.0f;
+     } else {
+@@ -1488,7 +1505,11 @@ void KartMove::calcAcceleration() {
+             m_cpuSpeedCap.value_or(m_baseSpeed) : m_baseSpeed;
+     f32 speedLimit = status.onBit(eStatus::JumpPad) ? m_jumpPadMaxSpeed : groundedLimit;
+     const f32 boostMultiplier = m_boost.multiplier();
+-    const f32 boostSpdLimit = m_boost.speedLimit();
++    f32 boostSpdLimit = m_boost.speedLimit();
++    // 8057BD34 uses the same 808B5CBC speed floor for these two item states.
++    if (status.onBit(eStatus::MegaItem, eStatus::ThunderCloudItem))
++        boostSpdLimit = std::max(boostSpdLimit, 95.0f);
++    if (status.onBit(eStatus::StarItem)) boostSpdLimit = std::max(boostSpdLimit, 105.0f);
+     m_jumpPadBoostMultiplier = boostMultiplier;
+
+     f32 scaleMultiplier = m_shockSpeedMultiplier;
+@@ -2305,6 +2326,72 @@ void KartMove::calcScale() {
+     m_invScale = m_scale.z > 1.0f ? 1.0f / m_scale.z : 1.0f;
+ }
+
++/// @addr{0x80580268}
++void KartMove::setBulletBillItem(bool active) {
++    auto &state = KartObjectProxy::status();
++    if (active) {
++        state.setBit(eStatus::BulletBillItem);
++        m_hardSpeedLimit = 145.0f;
++    } else {
++        state.resetBit(eStatus::BulletBillItem);
++        m_hardSpeedLimit = 120.0f;
++    }
++}
++
++bool KartMove::activateStarItem() {
++    auto &state = status();
++    if (state.onBit(eStatus::InAction, static_cast<eStatus>(72), static_cast<eStatus>(82),
++                    static_cast<eStatus>(83), static_cast<eStatus>(91))) {
++        return false;
++    }
++    state.setBit(eStatus::StarItem);
++    m_starItemTicks = 450;
++    setOffroadInvincibility(450);
++    if (state.onBit(eStatus::Crushed)) {
++        state.resetBit(eStatus::Crushed);
++        m_kartScale->endCrush();
++    }
++    return true;
++}
++
++/// @addr{0x80580B14}
++bool KartMove::activateMegaItem() {
++    auto &state = status();
++    state.setBit(eStatus::MegaItem);
++    m_megaItemTicks = 450;
++    m_megaItemEnding = false;
++    if (state.onBit(eStatus::Shocked)) deactivateShock(false);
++    if (state.onBit(eStatus::Crushed)) {
++        state.resetBit(eStatus::Crushed);
++        m_kartScale->endCrush();
++    }
++    m_kartScale->startShrink(1);
++    return true;
++}
++
++/// @addr{0x80580804}
++void KartMove::cancelMegaFromShock() {
++    status().resetBit(eStatus::MegaItem);
++    m_megaItemTicks = 0;
++    if (!m_megaItemEnding) {
++        m_kartScale->endShrink(1);
++    }
++    m_megaItemEnding = false;
++}
++
++/// @addr{0x805803F0} @addr{0x80580DC0}
++void KartMove::calcPowerItems() {
++    auto &state = status();
++    if (m_starItemTicks && --m_starItemTicks == 0) state.resetBit(eStatus::StarItem);
++    if (!m_megaItemTicks) return;
++    if (--m_megaItemTicks == 0) {
++        state.resetBit(eStatus::MegaItem);
++    } else if (m_megaItemTicks <= 25 && !m_megaItemEnding) {
++        m_megaItemEnding = true;
++        m_kartScale->endShrink(1);
++    }
++}
++
+ /// @addr{0x80580778}
+ void KartMove::applyShrink(u16 timer) {
+     auto &status = state()->status();
+diff --git a/source/game/kart/KartMove.hh b/source/game/kart/KartMove.hh
+index 13744a9..a36dfa5 100644
+--- a/source/game/kart/KartMove.hh
++++ b/source/game/kart/KartMove.hh
+@@ -183,6 +183,14 @@ public:
+
+     void applyShrink(u16 timer);
+     void calcShock();
++    void setBulletBillItem(bool active);
++    void setBulletBillHeading(const EGG::Vector3f &heading) {
++        m_bulletBillHeading = heading;
++    }
++    bool activateStarItem();
++    bool activateMegaItem();
++    void cancelMegaFromShock();
++    void calcPowerItems();
+     void deactivateShock(bool resetSpeed);
+
+     void enterCannon();
+@@ -414,6 +422,7 @@ protected:
+     f32 m_cpuLeanInput = 0.0f;
+     f32 m_baseSpeed;      ///< The speed associated with the current character/vehicle stats.
+     f32 m_softSpeedLimit; ///< Base speed + boosts + wheelies, restricted to the hard speed limit.
++    EGG::Vector3f m_bulletBillHeading{};
+     f32 m_speed;          ///< Current speed, restricted to the soft speed limit.
+     f32 m_lastSpeed;      ///< Last frame's speed, cached to calculate angular velocity.
+     f32 m_processedSpeed; ///< Offset 0x28. It's only ever just a copy of @ref m_speed.
+@@ -466,6 +475,9 @@ protected:
+     u16 m_mushroomBoostTimer; ///< Number of frames until the mushroom boost runs out.
+     f32 m_invScale;
+     u16 m_shockTimer;
++    u16 m_starItemTicks = 0;
++    u16 m_megaItemTicks = 0;
++    bool m_megaItemEnding = false;
+     u16 m_crushTimer; ///< Number of frames until player will be uncrushed.
+     u32 m_nonZipperAirtime;
+     f32 m_jumpPadMinSpeed; ///< Snaps the player to a minimum speed when first touching a jump pad.
+diff --git a/source/game/kart/KartObjectManager.cc b/source/game/kart/KartObjectManager.cc
+index 835b219..fbd772c 100644
+--- a/source/game/kart/KartObjectManager.cc
++++ b/source/game/kart/KartObjectManager.cc
+@@ -180,6 +180,8 @@ KartObjectManager::~KartObjectManager() {
+     EGG::egg_delete(s_thunderScaleUpAnmChr);
+     EGG::egg_delete(s_thunderScaleDownAnmChr);
+     EGG::egg_delete(s_pressScaleUpAnmChr);
++    EGG::egg_delete(s_megaScaleUpAnmChr);
++    EGG::egg_delete(s_megaScaleDownAnmChr);
+
+     // If the proxy list is not cleared when we're done with the KartObjectManager, the list's
+     // destructor calls delete on all of the links remaining in the list. Since the heaps are
+@@ -198,12 +200,18 @@ void KartObjectManager::loadScaleAnimations() {
+     s_thunderScaleUpAnmChr = EGG::egg_new<Abstract::g3d::ResAnmChr>(resAnmChr);
+     resAnmChr = Abstract::g3d::ResFile(file).resAnmChr("thunder_scale_down");
+     s_thunderScaleDownAnmChr = EGG::egg_new<Abstract::g3d::ResAnmChr>(resAnmChr);
++    resAnmChr = Abstract::g3d::ResFile(file).resAnmChr("kinoko_scale_up");
++    s_megaScaleUpAnmChr = EGG::egg_new<Abstract::g3d::ResAnmChr>(resAnmChr);
++    resAnmChr = Abstract::g3d::ResFile(file).resAnmChr("kinoko_scale_down");
++    s_megaScaleDownAnmChr = EGG::egg_new<Abstract::g3d::ResAnmChr>(resAnmChr);
+     resAnmChr = Abstract::g3d::ResFile(file).resAnmChr("press_scale_up");
+     s_pressScaleUpAnmChr = EGG::egg_new<Abstract::g3d::ResAnmChr>(resAnmChr);
+ }
+
+ Abstract::g3d::ResAnmChr *KartObjectManager::s_thunderScaleUpAnmChr = nullptr;
+ Abstract::g3d::ResAnmChr *KartObjectManager::s_thunderScaleDownAnmChr = nullptr;
++Abstract::g3d::ResAnmChr *KartObjectManager::s_megaScaleUpAnmChr = nullptr;
++Abstract::g3d::ResAnmChr *KartObjectManager::s_megaScaleDownAnmChr = nullptr;
+ Abstract::g3d::ResAnmChr *KartObjectManager::s_pressScaleUpAnmChr = nullptr;
+ KartObjectManager *KartObjectManager::s_instance = nullptr;
+
+diff --git a/source/game/kart/KartObjectManager.hh b/source/game/kart/KartObjectManager.hh
+index 5cb3636..24a8307 100644
+--- a/source/game/kart/KartObjectManager.hh
++++ b/source/game/kart/KartObjectManager.hh
+@@ -75,6 +75,14 @@ public:
+         return s_thunderScaleDownAnmChr;
+     }
+
++    [[nodiscard]] static const Abstract::g3d::ResAnmChr *MegaScaleUpAnmChr() {
++        return s_megaScaleUpAnmChr;
++    }
++
++    [[nodiscard]] static const Abstract::g3d::ResAnmChr *MegaScaleDownAnmChr() {
++        return s_megaScaleDownAnmChr;
++    }
++
+     [[nodiscard]] static const Abstract::g3d::ResAnmChr *PressScaleUpAnmChr() {
+         return s_pressScaleUpAnmChr;
+     }
+@@ -101,6 +109,8 @@ private:
+
+     static Abstract::g3d::ResAnmChr *s_thunderScaleUpAnmChr;   ///< @addr{0x809C18A0}
+     static Abstract::g3d::ResAnmChr *s_thunderScaleDownAnmChr; ///< @addr{0x809C18A4}
++    static Abstract::g3d::ResAnmChr *s_megaScaleUpAnmChr;
++    static Abstract::g3d::ResAnmChr *s_megaScaleDownAnmChr;
+     static Abstract::g3d::ResAnmChr *s_pressScaleUpAnmChr;     ///< @addr{0x809C18B0}
+     static KartObjectManager *s_instance;                      ///< @addr{0x809C18F8}
+ };
+diff --git a/source/game/kart/KartScale.cc b/source/game/kart/KartScale.cc
+index 9ee6596..8813627 100644
+--- a/source/game/kart/KartScale.cc
++++ b/source/game/kart/KartScale.cc
+@@ -49,6 +49,10 @@ void KartScale::calc() {
+             scaleAnm = KartObjectManager::ThunderScaleUpAnmChr();
+         } else if (m_type == 1) {
+             scaleAnm = KartObjectManager::ThunderScaleDownAnmChr();
++        } else if (m_type == 2) {
++            scaleAnm = KartObjectManager::MegaScaleUpAnmChr();
++        } else if (m_type == 3) {
++            scaleAnm = KartObjectManager::MegaScaleDownAnmChr();
+         } else {
+             PANIC("Invalid scale type");
+         }
+diff --git a/source/game/kart/Status.hh b/source/game/kart/Status.hh
+index 358e847..2e4f2d6 100644
+--- a/source/game/kart/Status.hh
++++ b/source/game/kart/Status.hh
+@@ -66,6 +66,7 @@ enum class eStatus {
+     RejectRoadTrigger = 60, ///< e.g. DK Summit ending, and Maple Treeway side walls.
+     CpuBodySteering = 61, ///< Direction update permits CPU body rotation.
+     Trickable = 62,
++    StarItem = 63,
+
+     WheelieRot = 68,
+     SkipWheelCalc = 69,
+@@ -76,11 +77,14 @@ enum class eStatus {
+     CollidingOffroad = 76,
+     InRespawn = 77,
+     AfterRespawn = 78,
++    MegaItem = 79,
+     Crushed = 80,
+     JumpPadFixedSpeed = 84,
+     MovingWaterDecaySpeed = 85,
+     JumpPadDisableYsusForce = 86,
+     HalfpipeMidair = 87,
++    BulletBillItem = 91, ///< Source KartState bit used by Kart::Killer.
++    ThunderCloudItem = 93, ///< 80581A28 enables the cloud movement state.
+
+     SoftWallSuspension = 97,      ///< Changes wheel physics after touching a soft wall.
+     SoftWallPush = 99,            ///< Tracks whether we are being pushed by a soft wall or HWG.

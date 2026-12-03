@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 // Native state from PAL UsePow, PowMgr::DeployPow, and PowMgr::Update.
@@ -40,6 +41,22 @@ public:
             if (remaining_ == WaveTicks[i]) return {0, i + 1};
         }
         return {};
+    }
+
+    struct ModelPose { unsigned clip, frame; };
+
+    std::optional<ModelPose> Model(unsigned racer) const
+    {
+        if (!remaining_ || !Targets(racer)) return std::nullopt;
+        for (unsigned clip = ModelTicks.size(); clip != 0; --clip) {
+            const auto start = ModelTicks[clip - 1];
+            if (remaining_ <= start) {
+                // PowMgr::AnimateModel selects attack1–attack3, all 60-frame
+                // CHR0s linked by PowScreen's constructor at 807B2540.
+                return ModelPose{clip - 1, start - remaining_};
+            }
+        }
+        return std::nullopt;
     }
 
     bool Targets(unsigned racer) const { return (targets_ & (1u << racer)) != 0; }

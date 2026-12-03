@@ -1,0 +1,45 @@
+--- a/source/game/field/ObjectCollisionKart.hh
++++ b/source/game/field/ObjectCollisionKart.hh
+@@ -29,6 +29,9 @@
+     void init(u32 idx);
+     size_t checkCollision(const EGG::Matrix34f &mat, const EGG::Vector3f &v);
+
++    [[nodiscard]] bool checkItemSphere(const EGG::Matrix34f &mat, const EGG::Vector3f &velocity,
++            const EGG::Vector3f &center, f32 radius);
++
+     [[nodiscard]] static EGG::Vector3f GetHitDirection(u16 idx);
+     [[nodiscard]] static constexpr std::span<const EGG::Vector3f> GetVehicleVertices(
+             Vehicle vehicle);
+--- a/source/game/field/ObjectCollisionKart.cc
++++ b/source/game/field/ObjectCollisionKart.cc
+@@ -2,6 +2,7 @@
+
+ #include "game/field/BoxColManager.hh"
+ #include "game/field/ObjectCollisionConvexHull.hh"
++#include "game/field/ObjectCollisionSphere.hh"
+ #include "game/field/ObjectDirector.hh"
+ #include "game/field/obj/ObjectCollidable.hh"
+
+@@ -66,6 +67,22 @@
+     m_hull->setBoundingRadius(scale.x * ObjectCollisionConvexHull::InitRadius());
+
+     return ObjectDirector::Instance()->checkKartObjectCollision(m_kartObject, m_hull);
++}
++
++// Bind the source 8081E25C sphere call to the existing native object hull.
++bool ObjectCollisionKart::checkItemSphere(const EGG::Matrix34f &mat, const EGG::Vector3f &velocity,
++        const EGG::Vector3f &center, f32 radius) {
++    if (!m_hull) {
++        return false;
++    }
++
++    const EGG::Vector3f &scale = m_kartObject->scale();
++    m_hull->transform(mat, scale, velocity);
++    m_hull->setBoundingRadius(scale.x * ObjectCollisionConvexHull::InitRadius());
++
++    const ObjectCollisionSphere sphere(radius, center);
++    EGG::Vector3f separation;
++    return m_hull->check(sphere, separation);
+ }
+
+ /// @addr{0x80572544}

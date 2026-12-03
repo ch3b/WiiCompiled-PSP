@@ -10,10 +10,17 @@ namespace ItemPickup {
 
 enum class EmitterKind { Root, Chips, Shards };
 
-inline float NextRandom(uint32_t& seed)
+// nw4r::ef shares this update for the system's emitter seed, the
+// emitter's particle seed, and the emission form's floating-point draws.
+constexpr uint16_t NextEffectSeed(uint32_t& seed)
 {
     seed = seed * 214013u + 2531011u;
-    return float(seed >> 16) / 65536.f;
+    return uint16_t(seed >> 16);
+}
+
+inline float NextRandom(uint32_t& seed)
+{
+    return float(NextEffectSeed(seed)) / 65536.f;
 }
 
 class EmitterRecord {
@@ -58,6 +65,7 @@ public:
     {
         return emitter_.empty() || i >= 6 ? 0.f : std::bit_cast<float>(Read32(emitter_.data() + 28 + i * 4));
     }
+    uint16_t AuthoredSeed() const { return emitter_.empty() ? 0 : Read16(emitter_.data() + 138); }
     unsigned Duration() const { return emitter_.empty() ? 0 : Read16(emitter_.data() + 8); }
     unsigned StartDelay() const { return emitter_.empty() ? 0 : Read16(emitter_.data() + 20); }
     float BaseEmissionCount() const
