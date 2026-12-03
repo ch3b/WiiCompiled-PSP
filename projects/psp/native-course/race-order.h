@@ -18,12 +18,18 @@ public:
     }
 
     // 805336D8 reads these two score constants at 80890160 and 80890168.
-    static constexpr double FinishScore(unsigned slot, unsigned milliseconds)
+    static constexpr double FinishScore(unsigned slot, unsigned minutes, unsigned seconds,
+            unsigned milliseconds)
     {
         constexpr double FinishedBase = 6000099.0;
-        constexpr double SlotFraction = 0.01f;
-        constexpr unsigned LastMillisecond = 5999999;
-        return SlotFraction * slot + (FinishedBase - std::min(milliseconds, LastMillisecond));
+        constexpr double SlotFraction = static_cast<double>(0.01f);
+        if (minutes > 99) {
+            minutes = 99;
+            seconds = 59;
+            milliseconds = 999;
+        }
+        const unsigned elapsed = ((minutes * 60u) + seconds) * 1000u + milliseconds;
+        return SlotFraction * slot + (FinishedBase - static_cast<double>(elapsed));
     }
 
     void Update(std::span<const double> scores)
@@ -38,6 +44,11 @@ public:
             }
             slots_[place] = slot;
         }
+    }
+
+    [[nodiscard]] std::span<const uint8_t> Slots() const
+    {
+        return std::span(slots_).first(count_);
     }
 
     [[nodiscard]] unsigned Place(unsigned slot) const

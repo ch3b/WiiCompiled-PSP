@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <numeric>
 
 namespace PspCourseBank {
 
@@ -12,6 +13,7 @@ inline constexpr uint32_t MaxBytes = 12 * 1024 * 1024;
 inline constexpr uint32_t MaxTextures = 128;
 inline constexpr uint32_t MaxBatches = 4096;
 inline constexpr unsigned MaxRacers = 12;
+inline constexpr uint16_t NoParcelBatch = UINT16_MAX;
 inline constexpr uint32_t Kart = 1u << 20; // Batch material bit 16 + KART.
 inline constexpr uint32_t Sky = 1u << 16;
 inline constexpr uint32_t Blend = 1u << 18;
@@ -78,11 +80,39 @@ struct RacerPair {
     uint8_t driver, vehicle;
 };
 
+// Apply the same material ordering while retaining the original index for
+// each model batch. Use the caller's output as the permutation scratch space.
+inline void SortModelBatches(std::span<CourseBatch> models, std::span<uint16_t> order)
+{
+    std::iota(order.begin(), order.end(), uint16_t{0});
+    std::sort(order.begin(), order.end(), [&](auto a, auto b) {
+        return models[a].material < models[b].material;
+    });
+    constexpr uint16_t Visited = 0x8000;
+    static_assert(MaxBatches < Visited);
+    for (size_t i = 0; i < order.size(); ++i) {
+        if (order[i] & Visited) continue;
+        const auto first = models[i];
+        auto at = i;
+        while (order[at] != i) {
+            const auto next = order[at];
+            models[at] = models[next];
+            order[at] |= Visited;
+            at = next;
+        }
+        models[at] = first;
+        order[at] |= Visited;
+    }
+    for (auto& value : order) value &= uint16_t(~Visited);
+}
+
 // Link the scenario field into WCTRACK6. Slot zero is scenery, and each model
 // slot is its scenario index plus one. Copy the parcels directly into the
-// retained renderer buffer.
+// retained renderer buffer. Optional parcelBatches follows the assembled draw
+// order and identifies the batch's original index in its model parcel.
 template <class Storage>
-Loaded Load(Storage& storage, std::span<const RacerPair> field, const char* coursePath = "course.psp")
+Loaded Load(Storage& storage, std::span<const RacerPair> field, const char* coursePath = "course.psp",
+            std::span<uint16_t> parcelBatches = {})
 {
     if (field.empty() || field.size() > MaxRacers) return {};
     PspKartBank::Bank bank;
@@ -107,7 +137,9 @@ Loaded Load(Storage& storage, std::span<const RacerPair> field, const char* cour
         batchCount += part.header.batchCount;
         triangles += part.header.triangles;
     }
-    if (textureCount > MaxTextures || batchCount > MaxBatches) return {};
+    if (textureCount > MaxTextures || batchCount > MaxBatches ||
+        (!parcelBatches.empty() && parcelBatches.size() < batchCount)) return {};
+    if (!parcelBatches.empty()) parcelBatches = parcelBatches.first(batchCount);
     const uint32_t batchesAt = sizeof(CourseHeader) + textureCount * sizeof(CourseTexture);
     const uint32_t rosterAt = batchesAt + batchCount * sizeof(CourseBatch);
     const uint32_t slotsAt = rosterAt + 1 + 2 * field.size();
@@ -124,6 +156,8 @@ Loaded Load(Storage& storage, std::span<const RacerPair> field, const char* cour
     auto* batches = reinterpret_cast<CourseBatch*>(payload + batchesAt);
     uint32_t dataDst = dataAt, textureBase = 0, batchBase = 0;
     std::array<uint32_t, MaxRacers> modelTextureEnds{};
+    std::array<uint32_t, MaxRacers> modelBatchEnds{};
+    const auto sceneryCount = parts[0].header.batchCount;
     for (unsigned i = 0; i < parts.size(); ++i) {
         const auto& part = parts[i];
         dataDst = Align16(dataDst);
@@ -132,18 +166,33 @@ Loaded Load(Storage& storage, std::span<const RacerPair> field, const char* cour
             return {};
         dataDst += part.bytes - part.dataAt;
         textureBase += part.header.textureCount;
-        if (i) modelTextureEnds[i - 1] = textureBase;
         batchBase += part.header.batchCount;
+        if (i) {
+            modelTextureEnds[i - 1] = textureBase;
+            modelBatchEnds[i - 1] = batchBase - sceneryCount;
+        }
     }
 
     // Match the cooker: model materials follow the opaque scenery and sit
     // ahead of the trailing blended terrain batches.
-    auto* sceneryEnd = batches + parts[0].header.batchCount;
+    auto* sceneryEnd = batches + sceneryCount;
     auto* modelsAt = std::find_if(batches, sceneryEnd, [](auto& batch) { return (batch.material & (Blend | Sky)) == Blend; });
-    const auto modelCount = batchCount - parts[0].header.batchCount;
-    std::sort(sceneryEnd, batches + batchCount, [](const auto& a, const auto& b) {
-        return a.material < b.material;
-    });
+    const auto modelCount = batchCount - sceneryCount;
+    if (parcelBatches.empty()) {
+        std::sort(sceneryEnd, batches + batchCount, [](const auto& a, const auto& b) {
+            return a.material < b.material;
+        });
+    } else {
+        std::fill_n(parcelBatches.begin(), sceneryCount, NoParcelBatch);
+        const auto sources = parcelBatches.subspan(sceneryCount);
+        SortModelBatches(std::span(sceneryEnd, modelCount), sources);
+        for (auto& source : sources) {
+            const auto owner = std::upper_bound(modelBatchEnds.begin(), modelBatchEnds.begin() + field.size(), source);
+            if (owner != modelBatchEnds.begin()) source -= owner[-1];
+        }
+        std::rotate(parcelBatches.begin() + (modelsAt - batches),
+                    parcelBatches.begin() + sceneryCount, parcelBatches.end());
+    }
     std::rotate(modelsAt, sceneryEnd, batches + batchCount);
 
     auto* roster = payload + rosterAt;
@@ -172,14 +221,15 @@ Loaded Load(Storage& storage, std::span<const RacerPair> field, const char* cour
 }
 
 template <class Storage>
-Loaded Load(Storage& storage, unsigned driver, unsigned vehicle, const char* coursePath = "course.psp")
+Loaded Load(Storage& storage, unsigned driver, unsigned vehicle, const char* coursePath = "course.psp",
+            std::span<uint16_t> parcelBatches = {})
 {
     if (driver >= PspKartBank::DriverCount || vehicle >= PspKartBank::VehicleCount) return {};
     const RacerPair field[] = {
         {uint8_t(driver), uint8_t(vehicle)},
         {uint8_t(driver == 0 ? 7 : 0), 1},
     };
-    return Load(storage, std::span<const RacerPair>(field), coursePath);
+    return Load(storage, std::span<const RacerPair>(field), coursePath, parcelBatches);
 }
 
 } // namespace PspCourseBank

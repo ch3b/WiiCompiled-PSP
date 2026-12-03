@@ -1,9 +1,22 @@
 #pragma once
 
+#ifndef MKW_PSP_ORDERED_GP
+#define MKW_PSP_ORDERED_GP 0
+#endif
+
+#include "CpuGrandPrixSpeed.hh"
+#include "CpuTuningSource.hh"
+
 #include "driving.h"
+
+#include <span>
 #include "grand-prix-items.h"
 #include "race-bench-route.h"
 #include "race-order.h"
+
+namespace PspCourseBank {
+struct RacerPair;
+}
 
 namespace Kinoko::EGG {
 class ExpHeap;
@@ -41,8 +54,11 @@ public:
     struct RacerModelIds {
         unsigned driver, vehicle;
     };
+    static bool PrepareOrderedPhysicsArena(const char* phase, bool allocate);
     bool Load(const float* origin, float heading, const PspRaceRequest& request, int rivalDriver,
-              unsigned courseId, const char* archive, const char* rivalRoute);
+              unsigned courseId, const char* archive, const char* rivalRoute,
+              std::span<const PspCourseBank::RacerPair> orderedField = {}, uint32_t lineupSeed = 0,
+              unsigned courseInCup = 0);
     void Step(const SceCtrlData& input);
     const DriveState& State() const { return state_; }
     KinokoView View(bool rear = false) const;
@@ -64,6 +80,8 @@ public:
     unsigned RacerCount() const { return racerCount_; }
     bool RacerModel(unsigned slot, RacerModelIds& ids) const;
     unsigned RacerPlace(unsigned slot) const { return racerOrder_.Place(slot); }
+    unsigned RacerFinishMs(unsigned slot) const;
+    void* AllocateResultAtlas(size_t bytes);
     const DriveState& RivalState() const { return rivalState_; }
     unsigned Place() const { return place_; }
 #if MKW_PSP_RACE_BENCH
@@ -83,6 +101,9 @@ private:
     bool LoadWheelMotion();
     void UpdateKartMotion(const Kinoko::Kart::KartObject& kart, unsigned player);
     void ReadState();
+#if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
+    void StepCpuDrivers();
+#endif
     const char* loadError_ = "physics-load-failed";
     Kinoko::EGG::ExpHeap* heap_ = nullptr;
     Kinoko::Host::SceneCreatorDynamic* creator_ = nullptr;
@@ -91,17 +112,28 @@ private:
     DriveState rivalState_{};
     RaceBenchRoute rivalRoute_;
     RaceOrder racerOrder_;
+    float cpuCourseLength_ = 0.0f;
+    std::array<Kinoko::System::CpuGrandPrixSpeedController, RaceOrder::MaxRacers> cpuSpeed_{};
+    std::array<int, RaceOrder::MaxRacers> cpuTargetRanks_{};
+    CpuTuningSource::Speed cpuSpeedPreset_{};
+    unsigned cpuSpeedEngine_ = 0;
+    bool cpuSpeedDiagnostic_ = false;
+    CpuTuningSource::Actions cpuActions_{};
+    bool cpuActionsDiagnostic_ = false;
+    bool manualCpuProbe_ = false;
+    unsigned cpuDriftProbeFlags_ = 0;
     GrandPrixItems courseItems_;
     RaceBanner banner_{};
     KinokoLakituState lakitu_{};
-    WheelMotion wheels_[2]{};
-    DriverMotion drivers_[2]{};
+    WheelMotion wheels_[RaceOrder::MaxRacers]{};
+    DriverMotion drivers_[RaceOrder::MaxRacers]{};
     unsigned raceTimeMs_ = 0, lap_ = 1, mushrooms_ = 0;
     unsigned place_ = 1, racerCount_ = 0;
     bool grandPrix_ = false;
-    bool hasRival_ = false;
+    bool hasRival_ = false, orderedField_ = false;
     bool rivalRespawning_ = false;
     unsigned nextRivalLogMs_ = 0;
+    unsigned orderedPhysicsTick_ = 0;
     bool wasRespawning_ = false, fcsrSaved_ = false;
     uint32_t originalFcsr_ = 0;
 };

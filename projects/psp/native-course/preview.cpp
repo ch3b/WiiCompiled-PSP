@@ -13,12 +13,16 @@
 #endif
 #if MKW_PSP_KART_BANK
 #include "course-bank.h"
+#include "course-bank-index.h"
+#include "opponent-lineup.h"
 #endif
 
 #include <algorithm>
 #include <cstdarg>
 #include <cmath>
 #include <cstdint>
+#include <bit>
+#include <optional>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -143,14 +147,17 @@ struct RaceHud {
     BannerKey bannerKeys[BannerFrames]{};
     uint16_t* pixels = nullptr;
     uint16_t* bannerPixels = nullptr;
+    bool borrowed = false;
 
     ~RaceHud()
     {
-        free(bannerPixels);
-        free(pixels);
+        if (!borrowed) {
+            free(bannerPixels);
+            free(pixels);
+        }
     }
 
-    bool Load(const char* path)
+    bool Load(const char* path, RaceUiVram* vram = nullptr)
     {
         auto* file = fopen(path, "rb");
         if (!file) return false;
@@ -211,15 +218,16 @@ struct RaceHud {
             }
         }
         constexpr auto bytes = Size * Size * sizeof(uint16_t);
-        pixels = static_cast<uint16_t*>(memalign(64, bytes));
+        borrowed = bool(vram);
+        pixels = AllocateRaceUiTexture(vram, bytes);
         const auto bannerBytes = Size * bannerHeight * sizeof(uint16_t);
-        bannerPixels = static_cast<uint16_t*>(memalign(64, bannerBytes));
+        bannerPixels = AllocateRaceUiTexture(vram, bannerBytes);
         const unsigned bannerRegions = BannerCount + BaseWidgets + (rivalWidgets ? RivalWidgets : 0);
-        const auto read = pixels && bannerPixels && fread(pixels, bytes, 1, file) == 1 &&
+        const auto read = pixels && bannerPixels && ReadRaceUiTexture(file, pixels, bytes, borrowed) &&
             fread(banners, sizeof(Region), bannerRegions, file) == bannerRegions &&
             (!fullItems || fread(itemIcons.data(), sizeof(Region), itemIcons.size(), file) == itemIcons.size()) &&
             fread(bannerKeys, sizeof(bannerKeys), 1, file) == 1 &&
-            fread(bannerPixels, bannerBytes, 1, file) == 1 && details.Load(file);
+            ReadRaceUiTexture(file, bannerPixels, bannerBytes, borrowed) && details.Load(file, vram);
         fclose(file);
         if (!read) return false;
         for (unsigned i = 0; i < bannerRegions; ++i) {
@@ -234,8 +242,10 @@ struct RaceHud {
         for (const auto& key : bannerKeys) {
             if (!std::isfinite(key.scale) || key.scale <= 0 || key.scale > 100) return false;
         }
-        sceKernelDcacheWritebackRange(pixels, bytes);
-        sceKernelDcacheWritebackRange(bannerPixels, bannerBytes);
+        if (!borrowed) {
+            sceKernelDcacheWritebackRange(pixels, bytes);
+            sceKernelDcacheWritebackRange(bannerPixels, bannerBytes);
+        }
         return true;
     }
 
@@ -926,7 +936,7 @@ bool FileAvailable(const char* path)
 
 struct GrandPrixSession {
     unsigned round = 0;
-    unsigned totals[2]{};
+    unsigned totals[RaceOrder::MaxRacers]{};
 #if MKW_PSP_QA_DIRECT_COURSE
     bool singleRace = false;
 #endif
@@ -955,7 +965,19 @@ static bool RunPreview()
     RaceHud hud;
     RaceLakitu lakitu;
     RacePause pause;
-    if (!hud.Load(course.hud) || !pause.Load()) return false;
+#if MKW_PSP_ORDERED_GP
+    const bool reserveOrderedArenasFirst = request.engine == 0 && course.id == MushroomCup[0].id;
+#else
+    const bool reserveOrderedArenasFirst = FileAvailable("qa-ordered-field") &&
+                                          FileAvailable("qa-ordered-arenas-first");
+#endif
+    constexpr unsigned firstTexture = 2 * FrameBytes + DepthBytes;
+    RaceUiVram uiVram{reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()), firstTexture, sceGeEdramGetSize()};
+    if (reserveOrderedArenasFirst) {
+        if (!KinokoDrive::PrepareOrderedPhysicsArena("before-course", true)) return false;
+    } else if (!hud.Load(course.hud) || !pause.Load()) {
+        return false;
+    }
 #else
     Driving driving;
 #endif
@@ -971,7 +993,51 @@ static bool RunPreview()
 #endif
     KartVariants variants;
 #if MKW_PSP_KART_BANK
-    const auto loaded = PspCourseBank::Load(courseStorage, request.driver, request.vehicle, course.mesh);
+    std::optional<PspOpponentLineup::Lineup> orderedField;
+    uint32_t lineupSeed = 0;
+#if MKW_PSP_ORDERED_GP
+    if (reserveOrderedArenasFirst) {
+        lineupSeed = std::rotl(sceKernelGetSystemTimeLow(), 24);
+#else
+    if (auto* marker = std::fopen("qa-ordered-field", "rb")) {
+        const bool validSeed = std::fread(&lineupSeed, sizeof(lineupSeed), 1, marker) == 1 &&
+                std::fgetc(marker) == EOF;
+        std::fclose(marker);
+        if (!validSeed) return false;
+#endif
+        PspKartBank::Bank bank;
+        if (!bank.Load()) return false;
+        const PspCourseBank::RacerPair player{uint8_t(request.driver), uint8_t(request.vehicle)};
+        orderedField = PspOpponentLineup::Select(bank.Entries(), player, PspRaceDriverWeights,
+                request.unlockedDrivers, request.eligibleOpponentVehicles, lineupSeed);
+        if (!orderedField) {
+            RaceLog("ordered-field-selection-failed masks=%08lx,%016llx\n",
+                    static_cast<unsigned long>(request.unlockedDrivers),
+                    static_cast<unsigned long long>(request.eligibleOpponentVehicles));
+            return false;
+        }
+        RaceLog("ordered-field-selection seed=%08lx\n", static_cast<unsigned long>(lineupSeed));
+        for (unsigned slot = 0; slot < orderedField->size(); ++slot) {
+            const auto& pair = (*orderedField)[slot];
+            RaceLog("ordered-bank slot=%u driver=%u vehicle=%u\n", slot,
+                    unsigned(pair.driver), unsigned(pair.vehicle));
+        }
+    }
+    const auto roster = orderedField ? std::span<const PspCourseBank::RacerPair>(*orderedField) :
+            std::span<const PspCourseBank::RacerPair>{};
+    PspCourseBank::Loaded loaded;
+    if (orderedField) {
+        constexpr size_t CourseWorkspaceBytes = 10876425;
+        char indexPath[96];
+        const auto length = std::snprintf(indexPath, sizeof(indexPath), "%s.field", course.mesh);
+        if (length < 0 || unsigned(length) >= sizeof(indexPath)) return false;
+        loaded = PspCourseBank::Indexed::Load(courseStorage, roster, CourseWorkspaceBytes,
+                                              indexPath, course.mesh, "karts.psp");
+        RaceLog("ordered-compact-payload bytes=%lu reserve=%lu\n", static_cast<unsigned long>(loaded.size),
+                static_cast<unsigned long>(CourseWorkspaceBytes));
+    } else {
+        loaded = PspCourseBank::Load(courseStorage, request.driver, request.vehicle, course.mesh);
+    }
     auto* payload = loaded.payload;
     const auto size = loaded.size;
     if (!payload || !Valid(payload, size, variants)) {
@@ -1047,8 +1113,18 @@ static bool RunPreview()
             break;
         }
     }
+    if (reserveOrderedArenasFirst) {
+        KinokoDrive::PrepareOrderedPhysicsArena("after-course-before-hud", false);
+        if (!hud.Load(course.hud, &uiVram) || !pause.Load(&uiVram)) {
+            RaceLog("ordered-hud-allocation-failed\n");
+            return false;
+        }
+        RaceLog("ordered-hud-vram bytes=%u world_cache_bytes=%u\n", uiVram.next - firstTexture,
+                uiVram.limit - uiVram.next);
+        KinokoDrive::PrepareOrderedPhysicsArena("after-hud", false);
+    }
     const bool drivingLoaded = driving.Load(start, yaw, race, rivalSlot ? rivalDriver : -1,
-                                            course.id, course.archive, course.rival);
+                                            course.id, course.archive, course.rival, roster, lineupSeed, cup.round);
     if (!driving.HasRival()) rivalSlot = 0;
 #if MKW_PSP_FARM_ACTORS
     FarmActors farmActors;
@@ -1056,6 +1132,8 @@ static bool RunPreview()
         RaceLog("farm-actors-load-failed path=courses/farm/actors.psp\n");
         return false;
     }
+    if (reserveOrderedArenasFirst && drivingLoaded && course.id == 1)
+        RaceLog("ordered-farm-actors-loaded path=courses/farm/actors.psp\n");
 #endif
 #else
     const bool drivingLoaded = driving.Load(start, yaw, race);
@@ -1069,10 +1147,32 @@ static bool RunPreview()
         return false;
     }
 #if MKW_PSP_KINOKO
-    lakitu.Load();
-    const unsigned frontWheelCount[] = {
-        driving.FrontWheelCount(0), rivalSlot ? driving.FrontWheelCount(1) : 0,
-    };
+    const bool lakituLoaded = lakitu.Load();
+    if (reserveOrderedArenasFirst && !lakituLoaded) {
+        RaceLog("ordered-lakitu-assets-load-failed\n");
+        return false;
+    }
+    if (reserveOrderedArenasFirst)
+        KinokoDrive::PrepareOrderedPhysicsArena("after-actors", false);
+    const bool drawOrderedField = !roster.empty();
+    std::array<unsigned, RaceOrder::MaxRacers> frontWheelCount{};
+    frontWheelCount[0] = driving.FrontWheelCount(0);
+    if (rivalSlot) frontWheelCount[1] = driving.FrontWheelCount(1);
+    if (drawOrderedField) {
+        if (!variants.slots || variants.count != roster.size() || driving.RacerCount() != roster.size())
+            return false;
+        for (unsigned slot = 0; slot < roster.size(); ++slot) {
+            KinokoDrive::RacerModelIds ids{};
+            const auto& pair = roster[slot];
+            if (!driving.RacerModel(slot, ids) || ids.driver != pair.driver || ids.vehicle != pair.vehicle ||
+                variants.pairs[2 * slot] != pair.driver || variants.pairs[2 * slot + 1] != pair.vehicle)
+                return false;
+            frontWheelCount[slot] = driving.FrontWheelCount(slot);
+            RaceLog("ordered-render-slot slot=%u driver=%u vehicle=%u front_wheels=%u\n",
+                    slot, ids.driver, ids.vehicle, frontWheelCount[slot]);
+        }
+    }
+    unsigned renderedField = 0;
 #endif
     const auto vram = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr());
     const uint8_t* textureData[128]{};
@@ -1093,7 +1193,7 @@ static bool RunPreview()
 #endif
 #endif
     for (unsigned i = 0; i < header.batchCount; ++i) {
-        if (variants.slots && variants.slots[i] && variants.slots[i] != kartSlot &&
+        if (!drawOrderedField && variants.slots && variants.slots[i] && variants.slots[i] != kartSlot &&
             variants.slots[i] != rivalSlot) continue;
         drawBatches[drawCount++] = i;
         usedTextures[batches[i].material & 0xffff] = true;
@@ -1114,6 +1214,9 @@ static bool RunPreview()
     const float itemBoxRadius = std::sqrt(itemBoxRadiusSquared) + 0.02f;
 #endif
     unsigned textureAt = 2 * FrameBytes + DepthBytes;
+#if MKW_PSP_KINOKO
+    if (reserveOrderedArenasFirst) textureAt = uiVram.next;
+#endif
     const auto vramSize = sceGeEdramGetSize();
     // Keep the road resident even when authoring a larger texture set.
     for (bool road : {true, false}) {
@@ -1255,7 +1358,8 @@ static bool RunPreview()
 #if MKW_PSP_KINOKO
     const bool benchGrandPrixRoute = allowBenchInput && !cup.round &&
         driving.GrandPrix() && benchRoute.Load();
-    const bool benchFullRace = !allowBenchInput || cup.round || !driving.GrandPrix() || benchGrandPrixRoute;
+    const bool benchFullRace = !allowBenchInput || cup.round || !driving.GrandPrix() ||
+        benchGrandPrixRoute || FileAvailable("qa-ordered-cpu");
 #else
     constexpr bool benchGrandPrixRoute = false;
     constexpr bool benchFullRace = false;
@@ -1337,7 +1441,7 @@ static bool RunPreview()
     bool trialLogged = false;
     bool resultsShown = false;
     RaceLeaderboard leaderboard;
-    RaceLeaderboard::Row resultRows[2]{};
+    RaceLeaderboard::Row resultRows[RaceOrder::MaxRacers]{};
     unsigned resultCount = 0;
     using ResultPage = RaceLeaderboard::Page;
     ResultPage resultPage = ResultPage::Race;
@@ -1351,7 +1455,7 @@ static bool RunPreview()
     const bool finalRound = lastCourse;
 #endif
     const bool canAdvance = finalRound || HasSuccessor(cup);
-    RaceLeaderboard::Row cupRows[2]{};
+    RaceLeaderboard::Row cupRows[RaceOrder::MaxRacers]{};
 #endif
     constexpr bool culled = true;
 #else
@@ -1416,25 +1520,38 @@ static bool RunPreview()
             if (!resultsShown) {
                 resultsShown = true;
                 RaceLog("results-open race_ms=%u place=%u\n", driving.State().finishMs, driving.Place());
-                const unsigned count = driving.HasRival() ? 2 : 1;
+                const unsigned count = driving.RacerCount();
                 const unsigned localRank = driving.Place();
-                if (localRank && localRank <= count && leaderboard.Load(pause.LeaderboardOffset())) {
-                    resultCount = count;
-                    const unsigned localPoints = RaceLeaderboard::Points(count, localRank);
-                    cup.totals[0] += localPoints;
-                    resultRows[localRank - 1] =
-                        {race.driver, localRank, localPoints, cup.totals[0], true, driving.State().finishMs};
-                    if (count == 2) {
-                        const unsigned rivalRank = 3 - localRank;
-                        const unsigned rivalPoints = RaceLeaderboard::Points(count, rivalRank);
-                        cup.totals[1] += rivalPoints;
-                        resultRows[rivalRank - 1] = {unsigned(rivalDriver), rivalRank, rivalPoints, cup.totals[1],
-                                                     false, driving.RivalState().finishMs};
+                void* const resultAtlas = drawOrderedField
+                        ? driving.AllocateResultAtlas(RaceLeaderboard::AtlasBytes()) : nullptr;
+                if (localRank && localRank <= count &&
+                        (!drawOrderedField || resultAtlas) &&
+                        leaderboard.Load(pause.LeaderboardOffset(), resultAtlas)) {
+                    for (unsigned slot = 0; slot < count; ++slot) {
+                        KinokoDrive::RacerModelIds ids{};
+                        const unsigned rank = driving.RacerPlace(slot);
+                        if (!rank || rank > count || !driving.RacerModel(slot, ids)) break;
+                        const unsigned points = RaceLeaderboard::Points(count, rank);
+                        resultRows[rank - 1] =
+                            {ids.driver, rank, points, cup.totals[slot] + points,
+                             slot == 0, driving.RacerFinishMs(slot)};
+                        ++resultCount;
                     }
-                    std::copy_n(resultRows, resultCount, cupRows);
-                    if (count == 2 && (cupRows[0].cupPoints < cupRows[1].cupPoints ||
-                                       (cupRows[0].cupPoints == cupRows[1].cupPoints && cupRows[1].local)))
-                        std::swap(cupRows[0], cupRows[1]);
+                    if (resultCount == count) {
+                        for (unsigned slot = 0; slot < count; ++slot) {
+                            const unsigned rank = driving.RacerPlace(slot);
+                            cup.totals[slot] = resultRows[rank - 1].cupPoints;
+                        }
+                        std::copy_n(resultRows, count, cupRows);
+                        std::stable_sort(cupRows, cupRows + count,
+                                [count](const auto& first, const auto& second) {
+                                    return first.cupPoints > second.cupPoints ||
+                                           (count == 2 && first.cupPoints == second.cupPoints &&
+                                            first.local && !second.local);
+                                });
+                    } else {
+                        resultCount = 0;
+                    }
                     for (unsigned i = 0; i < resultCount; ++i) {
                         cupRows[i].rank = i + 1;
                         const auto& row = resultRows[i];
@@ -1695,6 +1812,23 @@ static bool RunPreview()
         rivalBounds.center[2] = rivalPosition.z;
         rivalBounds.radius = 3.0f;
         const bool rivalVisible = rivalSlot && frustum.Includes(rivalBounds);
+        std::array<unsigned, RaceOrder::MaxRacers> orderedDriverFrames{};
+        std::array<bool, RaceOrder::MaxRacers> orderedVisible{};
+        unsigned submittedField = 0;
+        if (drawOrderedField) {
+            orderedDriverFrames[0] = driverFrame;
+            orderedVisible[0] = true;
+            for (unsigned slot = 1; slot < roster.size(); ++slot) {
+                const auto pose = driving.Model(slot);
+                Batch bounds{};
+                bounds.center[0] = pose.w.x;
+                bounds.center[1] = pose.w.y;
+                bounds.center[2] = pose.w.z;
+                bounds.radius = rivalBounds.radius;
+                orderedVisible[slot] = frustum.Includes(bounds);
+                if (orderedVisible[slot]) orderedDriverFrames[slot] = driving.DriverFrame(slot);
+            }
+        }
         const auto& items = driving.CourseItems();
         // Cull once per instance, then reuse its visibility for each material.
         struct VisibleBox {
@@ -1779,12 +1913,19 @@ static bool RunPreview()
             unsigned kartOwner = (flags & Kart) ? 1 : 0;
 #endif
 #if MKW_PSP_KINOKO
-            if (rivalSlot && variants.slots[i] == rivalSlot) {
+            unsigned activeDriverFrame = driverFrame;
+            if (drawOrderedField && kartOwner) {
+                kartOwner = variants.slots[i];
+                const unsigned slot = kartOwner - 1;
+                if (!orderedVisible[slot]) continue;
+                activeDriverFrame = orderedDriverFrames[slot];
+            } else if (rivalSlot && variants.slots[i] == rivalSlot) {
                 if (!rivalVisible) continue;
                 kartOwner = 2;
+                activeDriverFrame = rivalDriverFrame;
             }
             const auto frame = (flags >> DriverFrameShift) & 7;
-            if (frame && frame != (kartOwner == 2 ? rivalDriverFrame : driverFrame)) continue;
+            if (frame && frame != activeDriverFrame) continue;
             if ((flags & ItemBox) && !boxCount) continue;
             if ((flags & ItemBox) && !(flags & ItemQuestion) &&
                 ((flags & ItemFar) ? !distantCount : distantCount == boxCount)) continue;
@@ -1967,7 +2108,16 @@ static bool RunPreview()
                             batch.count, payload + batch.indices, vertices);
             ++submitted;
             triangles += batch.count / 3;
+#if MKW_PSP_KINOKO
+            if (drawOrderedField && kartOwner) submittedField |= 1u << (kartOwner - 1);
+#endif
         }
+#if MKW_PSP_KINOKO
+        if (drawOrderedField && (submittedField & ~renderedField)) {
+            renderedField |= submittedField;
+            RaceLog("ordered-render-draw current=%03x total=%03x\n", submittedField, renderedField);
+        }
+#endif
         if (scrollingTexture) sceGuTexOffset(0, 0);
 #if MKW_PSP_FARM_ACTORS
         if (course.id == 1) {

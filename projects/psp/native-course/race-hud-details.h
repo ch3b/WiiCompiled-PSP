@@ -11,13 +11,14 @@
 #include <cstring>
 #include <iterator>
 #include <malloc.h>
+#include "race-ui-vram.h"
 
 class RaceHudDetails {
 public:
-    ~RaceHudDetails() { free(pixels_); }
+    ~RaceHudDetails() { if (!borrowed_) free(pixels_); }
 
     // The base HUD loader can read its original package without this extension.
-    bool Load(std::FILE* file)
+    bool Load(std::FILE* file, RaceUiVram* vram = nullptr)
     {
         char magic[8];
         const auto bytesRead = std::fread(magic, 1, sizeof(magic), file);
@@ -38,10 +39,11 @@ public:
             if (!r.w || !r.h || r.x + r.w > AtlasWidth || r.y + r.h > AtlasHeight) return false;
 
         constexpr unsigned bytes = AtlasWidth * AtlasHeight * sizeof(uint16_t);
-        pixels_ = static_cast<uint16_t*>(memalign(64, bytes));
-        if (!pixels_) return true;
-        if (std::fread(pixels_, bytes, 1, file) != 1) return false;
-        sceKernelDcacheWritebackRange(pixels_, bytes);
+        borrowed_ = bool(vram);
+        pixels_ = AllocateRaceUiTexture(vram, bytes);
+        if (!pixels_) return !vram;
+        if (!ReadRaceUiTexture(file, pixels_, bytes, borrowed_)) return false;
+        if (!borrowed_) sceKernelDcacheWritebackRange(pixels_, bytes);
         return true;
     }
 
@@ -113,6 +115,7 @@ private:
     Region regions_[Drivers + 2]{};
     uint8_t alpha_[FadeFrames]{};
     uint16_t* pixels_ = nullptr;
+    bool borrowed_ = false;
     unsigned fade_ = 0;
     float nameX_ = 0, nameY_ = 0;
 };

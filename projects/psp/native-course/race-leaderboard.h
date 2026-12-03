@@ -1,5 +1,7 @@
 #pragma once
 
+#include "race-gp-points.h"
+
 #include <pspgu.h>
 #include <pspkernel.h>
 
@@ -21,11 +23,12 @@ public:
         unsigned finishMs = 0;
     };
 
-    ~RaceLeaderboard() { free(pixels_); }
+    ~RaceLeaderboard() { if (owned_) free(pixels_); }
+    static constexpr unsigned AtlasBytes() { return Width * Height * sizeof(uint16_t); }
     bool SupportsSequence() const { return sequence_; }
     bool Available() const { return pixels_ != nullptr; }
 
-    bool Load(long offset)
+    bool Load(long offset, void* storage = nullptr)
     {
         if (offset <= 0) return false;
         auto* file = fopen("pause.ui", "rb");
@@ -52,16 +55,17 @@ public:
             fclose(file);
             return false;
         }
-        constexpr unsigned bytes = Width * Height * sizeof(uint16_t);
-        auto* pixels = static_cast<uint16_t*>(memalign(64, bytes));
+        constexpr unsigned bytes = AtlasBytes();
+        auto* pixels = static_cast<uint16_t*>(storage ? storage : memalign(64, bytes));
         const bool read = pixels && fread(pixels, bytes, 1, file) == 1;
         fclose(file);
         if (!read) {
-            free(pixels);
+            if (!storage) free(pixels);
             return false;
         }
         sceKernelDcacheWritebackRange(pixels, bytes);
         pixels_ = pixels;
+        owned_ = !storage;
         return true;
     }
 
@@ -174,12 +178,9 @@ public:
                        used, nullptr, vertices);
     }
 
-    // PAL RacedataScenario::UpdatePoints reads the 12-byte row for the
-    // entrant count at guest address 0x80890030. This package has at most two.
     static unsigned Points(unsigned count, unsigned rank)
     {
-        constexpr unsigned score[2][2]{{15, 0}, {15, 7}};
-        return score[count - 1][rank - 1];
+        return GrandPrixPoints(count, rank);
     }
 
 private:
@@ -224,6 +225,7 @@ private:
     }
 
     uint16_t* pixels_ = nullptr;
+    bool owned_ = false;
     bool animated_ = false, sequence_ = false, palette_ = false;
     float rowY_[Ranks]{};
     uint8_t delays_[Ranks]{};

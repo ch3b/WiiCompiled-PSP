@@ -1,0 +1,1129 @@
+diff --git a/source/game/field/BoxColManager.cc b/source/game/field/BoxColManager.cc
+index 391f90a..cd5992c 100644
+--- a/source/game/field/BoxColManager.cc
++++ b/source/game/field/BoxColManager.cc
+@@ -69,6 +69,7 @@ void BoxColUnit::search(const BoxColFlag &flag) {
+ /// @addr{0x8078597C}
+ /// @brief Clears the result cache and resets the iterator indices
+ void BoxColManager::clear() {
++    m_nextDriverID = MAX_UNIT_COUNT;
+     m_nextObjectID = MAX_UNIT_COUNT;
+     m_nextDrivableID = MAX_UNIT_COUNT;
+     m_maxID = 0;
+@@ -229,6 +230,11 @@ BoxColUnit *BoxColManager::insertDrivable(f32 radius, f32 maxSpeed, const EGG::V
+     return insert(radius, maxSpeed, pos, flag, userData);
+ }
+ 
++/// @addr{0x80785D8C}
++Kart::KartObject *BoxColManager::getNextDriver() {
++    return static_cast<Kart::KartObject *>(getNextImpl(m_nextDriverID, eBoxColFlag::Driver));
++}
++
+ /// @addr{0x80785E5C}
+ /// @brief Retrieves the next collidable object in the iteration sequence
+ /// @return A pointer to the next @ref ObjectCollidable, or `nullptr` if there are no more
+@@ -251,9 +257,14 @@ bool BoxColManager::hasNextObject() const {
+ }
+ 
+ /// @addr{0x80785F2C}
+-/// @brief Resets the iteration sequence for both collidable and drivable objects, setting the
+-/// iterators to the first object in each sequence
++/// @brief Resets the drivers, objects and drivable objects to the first result of each type.
+ void BoxColManager::resetIterators() {
++    m_nextDriverID = MAX_UNIT_COUNT;
++    if (m_cacheFlag.onBit(eBoxColFlag::Driver)) {
++        m_nextDriverID = -1;
++        iterate(m_nextDriverID, eBoxColFlag::Driver);
++    }
++
+     m_nextObjectID = -1;
+     iterate(m_nextObjectID, eBoxColFlag::Object);
+ 
+@@ -341,6 +352,11 @@ void BoxColManager::remove(BoxColUnit *&unit) {
+ /// @param unit The collision unit to check for collisions
+ /// @param flag The collision flag to filter which units to check against
+ void BoxColManager::search(BoxColUnit *unit, const BoxColFlag &flag) {
++    if (flag.onBit(eBoxColFlag::Driver) && unit->m_flag.offBit(eBoxColFlag::Active)) {
++        clear();
++        return;
++    }
++
+     searchImpl(unit, flag);
+     resetIterators();
+ }
+diff --git a/source/game/field/BoxColManager.hh b/source/game/field/BoxColManager.hh
+index d96a24d..f7915cc 100644
+--- a/source/game/field/BoxColManager.hh
++++ b/source/game/field/BoxColManager.hh
+@@ -107,6 +107,7 @@ public:
+     [[nodiscard]] BoxColUnit *insertDrivable(f32 radius, f32 maxSpeed, const EGG::Vector3f *pos,
+             bool alwaysRecalc, void *userData);
+ 
++    [[nodiscard]] Kart::KartObject *getNextDriver();
+     [[nodiscard]] ObjectCollidable *getNextObject();
+     [[nodiscard]] ObjectDrivable *getNextDrivable();
+     [[nodiscard]] bool hasNextObject() const;
+@@ -160,6 +161,7 @@ private:
+ 
+     s32 m_unitCount;            ///< Number of currently active units
+     s32 m_nextUnitID;           ///< Head of the free list; next pool index to allocate
++    s32 m_nextDriverID;         ///< Iterator index into @ref m_units for kart traversal
+     s32 m_nextObjectID;         ///< Iterator index into @ref m_units for object traversal
+     s32 m_nextDrivableID;       ///< Iterator index into @ref m_units for drivable traversal
+     s32 m_maxID;                ///< Number of valid entries in @ref m_units after a search
+diff --git a/source/game/kart/KartCollide.cc b/source/game/kart/KartCollide.cc
+index 97e56f8..6b99c27 100644
+--- a/source/game/kart/KartCollide.cc
++++ b/source/game/kart/KartCollide.cc
+@@ -42,6 +42,7 @@ void KartCollide::init() {
+     m_surfaceFlags.makeAllZero();
+     m_respawnTimer = 0;
+     m_solidOobTimer = 0;
++    m_kartContactCooldown = 0;
+     m_shrinkTimer = 0;
+     m_smoothedBack = 0.0f;
+     m_sumFloorBottomHeight = 0.0f;
+@@ -528,6 +529,18 @@ void KartCollide::applySomeFloorMoment(f32 down, f32 rate, CollisionGroup *hitbo
+     }
+ }
+ 
++/// @addr{0x805713B8}
++void KartCollide::advanceKartContactCooldown() {
++    m_kartContactCooldown = std::max(0, m_kartContactCooldown - 1);
++}
++
++/// @addr{0x805710E0}
++void KartCollide::beginKartContactCooldown() {
++    m_kartContactCooldown = 10;
++    applyWeakFloorMomentScalar();
++    status().setBit(eStatus::KartContactReaction);
++}
++
+ /// @addr{0x805713FC}
+ /// @brief Calculates the scalar used to affect the kart's floor alignment
+ /// @details If in a rotating action, the scalar is set to its minimum value of `0.01f`. Otherwise,
+diff --git a/source/game/kart/KartCollide.hh b/source/game/kart/KartCollide.hh
+index 2f5f354..3a2d4d9 100644
+--- a/source/game/kart/KartCollide.hh
++++ b/source/game/kart/KartCollide.hh
+@@ -64,6 +64,13 @@ public:
+     void calcFloorMomentScalar();
+     void applyWeakFloorMomentScalar();
+ 
++    void advanceKartContactCooldown();
++    void beginKartContactCooldown();
++
++    [[nodiscard]] bool hasKartContactCooldown() const {
++        return m_kartContactCooldown > 0;
++    }
++
+     /// @beginSetters
+ 
+     /// @brief Sets the tangent offset vector for the kart
+@@ -232,6 +239,7 @@ private:
+     EGG::Vector3f m_movement;      ///< Represents the actual movement of the kart after collision
+     s16 m_respawnTimer;            ///< After triggering OOB, frames until the kart is respawned
+     s16 m_solidOobTimer;           ///< Frames the kart has been colliding with solid OOB collision
++    s16 m_kartContactCooldown;
+     s16 m_shrinkTimer;             ///< Cooldown timer to prevent repeated shrink ejections
+     f32 m_smoothedBack;            ///< Smoothed back direction of the kart
+     f32 m_sumSoftwallBottomHeight; ///< Accumulated bottom height of all colliding soft walls
+diff --git a/source/game/kart/KartContact.hh b/source/game/kart/KartContact.hh
+new file mode 100644
+index 0000000..5fc28ed
+--- /dev/null
++++ b/source/game/kart/KartContact.hh
+@@ -0,0 +1,72 @@
++#pragma once
++
++#include "game/kart/CollisionGroup.hh"
++
++#include <egg/math/BoundBox.hh>
++
++#include <algorithm>
++
++namespace Kinoko::Kart {
++
++// The two component-wise extrema pairs accumulated by 8056EEF4.
++struct KartBodyOverlap {
++    EGG::BoundBox3f separation;
++    EGG::BoundBox3f surface;
++};
++
++inline void ExtendKartContactBounds(EGG::BoundBox3f &bounds, const EGG::Vector3f &value) {
++    bounds.min.x = std::min(bounds.min.x, value.x);
++    bounds.min.y = std::min(bounds.min.y, value.y);
++    bounds.min.z = std::min(bounds.min.z, value.z);
++    bounds.max.x = std::max(bounds.max.x, value.x);
++    bounds.max.y = std::max(bounds.max.y, value.y);
++    bounds.max.z = std::max(bounds.max.z, value.z);
++}
++
++[[nodiscard]] inline bool CheckKartBodyOverlap(CollisionGroup &first, CollisionGroup &second,
++        KartBodyOverlap &overlap) {
++    overlap.separation.setZero();
++    overlap.surface.setZero();
++    bool intersects = false;
++
++    for (u16 i = 0; i < first.hitboxCount(); ++i) {
++        const Hitbox &a = first.hitbox(i);
++        for (u16 j = 0; j < second.hitboxCount(); ++j) {
++            const Hitbox &b = second.hitbox(j);
++            EGG::Vector3f dir = b.worldPos() - a.worldPos();
++            const f32 radius = a.radius() + b.radius();
++            const f32 distanceSquared = dir.squaredLength();
++            const f32 radiusSquared = radius * radius;
++            if (!(distanceSquared < radiusSquared)) {
++                continue;
++            }
++
++            // The source refines the square roots of both squared lengths.
++            const f32 depth = EGG::Mathf::sqrt(radiusSquared) - EGG::Mathf::sqrt(distanceSquared);
++            dir.normalise();
++            const EGG::Vector3f surface = a.worldPos() + dir * a.radius();
++            const EGG::Vector3f separation = dir * depth;
++            ExtendKartContactBounds(overlap.surface, surface);
++            ExtendKartContactBounds(overlap.separation, separation);
++            intersects = true;
++        }
++    }
++    return intersects;
++}
++
++// 8056FB1C normalizes the sum of the extrema before scaling it by its length
++// and the -0.5 word at 80891748. The other racer receives the opposite offset.
++[[nodiscard]] inline EGG::Vector3f KartContactDisplacement(const KartBodyOverlap &overlap) {
++    auto direction = overlap.separation.min + overlap.separation.max;
++    const f32 depth = direction.normalise();
++    return direction * (-0.5f * depth);
++}
++
++
++// 8056F7F0 supplies this point to the per-owner contact effect at 8056FD14.
++[[nodiscard]] inline EGG::Vector3f KartContactEffectOrigin(const KartBodyOverlap &overlap,
++        const EGG::Vector3f &ownerDisplacement) {
++    return (overlap.surface.min + overlap.surface.max) + ownerDisplacement;
++}
++
++} // namespace Kinoko::Kart
+diff --git a/source/game/kart/KartContactForce.hh b/source/game/kart/KartContactForce.hh
+new file mode 100644
+index 0000000..969ac62
+--- /dev/null
++++ b/source/game/kart/KartContactForce.hh
+@@ -0,0 +1,101 @@
++#pragma once
++
++#include "game/kart/KartCollide.hh"
++#include "game/kart/KartMove.hh"
++#include "game/kart/KartObject.hh"
++
++#include <egg/math/Vector.hh>
++
++#include <algorithm>
++#include <cmath>
++
++namespace Kinoko::Kart {
++
++// Numeric input bindings to the accepted-pair impulse at 80570DA8.
++struct KartContactForceInputs {
++    EGG::Vector3f receiverPosition;
++    EGG::Vector3f receiverUp;
++    EGG::Vector3f projectedSide;
++    EGG::Vector3f contactNormal;
++    EGG::Vector3f ownerPhysicsAxis;
++    f32 senderSpeed;
++    f32 receiverSpeed;
++    f32 senderWeight;
++    f32 receiverWeight;
++    f32 receiverBoundsRadius;
++    f32 directionSign;
++    u32 ownerWeightClass;
++    bool senderStatus12Bit1;
++    bool receiverStatus12Bit1;
++    bool senderMove280Bit2;
++    bool receiverMove280Bit2;
++    bool receiverOverZipper;
++    bool receiverAirtimeOver20;
++};
++
++struct KartContactForce {
++    EGG::Vector3f wrenchPoint;
++    EGG::Vector3f force;
++    f32 receiverSpeed;
++    f32 angularZ;
++};
++
++[[nodiscard]] inline KartContactForce CalcKartContactForce(const KartContactForceInputs &in) {
++    // Source constants at 80891730 through 80891768.
++    f32 senderWeight = in.senderWeight;
++    f32 receiverWeight = in.receiverWeight;
++    if (in.senderStatus12Bit1 && senderWeight < receiverWeight) senderWeight = receiverWeight;
++    if (in.receiverStatus12Bit1 && receiverWeight < senderWeight) receiverWeight = senderWeight;
++    if (in.senderMove280Bit2) senderWeight *= 1.5f;
++    if (in.receiverMove280Bit2) senderWeight *= 0.5f;
++    const f32 ratio = senderWeight / receiverWeight;
++
++    const auto perpendicular = in.projectedSide.perpInPlane(in.receiverUp, true);
++    const f32 strength = std::min(100.0f, ratio * (3.0f + 0.11f * std::fabs(in.senderSpeed)));
++    const f32 classScale = 0.3f * (1.0f + static_cast<f32>(in.ownerWeightClass));
++    const auto point = in.receiverPosition + in.contactNormal *
++            (classScale * (-in.directionSign * in.receiverBoundsRadius));
++
++    f32 scale = in.directionSign * strength;
++    if (in.receiverOverZipper) {
++        scale *= 0.2f;
++    } else if (in.receiverAirtimeOver20) {
++        scale *= 0.5f;
++    }
++    const auto force = (perpendicular * scale).rej(in.receiverUp);
++    const f32 absoluteSpeed = std::fabs(in.receiverSpeed);
++    const f32 newSpeed = std::max(0.5f * absoluteSpeed, absoluteSpeed - 0.5f * strength) *
++            (in.receiverSpeed < 0.0f ? -1.0f : 1.0f);
++    const f32 angularSign = perpendicular.cross(in.ownerPhysicsAxis).y < 0.0f ? 1.0f : -1.0f;
++    return {point, force, newSpeed, angularSign * (0.05f * strength)};
++}
++
++// The pair routine selects whether to call this response for each receiver.
++inline bool ApplyKartContactForce(KartObject &owner, KartObject &sender, KartObject &receiver,
++        const EGG::Vector3f &projectedSide, const EGG::Vector3f &normal, f32 directionSign) {
++    auto *collision = receiver.collide();
++    if (collision->hasKartContactCooldown()) return false;
++
++    const auto *senderMove = sender.move();
++    auto *receiverMove = receiver.move();
++    const auto &ownerStats = owner.param()->stats();
++    constexpr auto ContactWeightFloor = static_cast<eStatus>(65); // 80570E60, 80570E80
++    const auto response = CalcKartContactForce({receiver.pos(), receiverMove->smoothedUp(),
++            projectedSide, normal, owner.physics()->zAxis(), senderMove->speed(),
++            receiverMove->speed(), sender.param()->stats().weight, receiver.param()->stats().weight,
++            collision->boundingRadius(), directionSign, static_cast<u32>(ownerStats.weightClass),
++            sender.status().onBit(ContactWeightFloor), receiver.status().onBit(ContactWeightFloor),
++            senderMove->isStandstillMiniTurboCharged(), receiverMove->isStandstillMiniTurboCharged(),
++            receiver.status().onBit(eStatus::OverZipper),
++            receiver.status().onBit(eStatus::AirtimeOver20)});
++
++    auto *dynamics = receiver.dynamics();
++    dynamics->addForce(response.force);
++    dynamics->applyWrenchScaled(response.wrenchPoint, response.force, ownerStats.bumpDeviationLevel);
++    receiverMove->setSpeed(response.receiverSpeed);
++    collision->beginKartContactCooldown();
++    dynamics->addKartContactAngularVelocity(response.angularZ);
++    return true;
++}
++
++} // namespace Kinoko::Kart
+diff --git a/source/game/kart/KartDynamics.hh b/source/game/kart/KartDynamics.hh
+index 81da8ca..0c5e3a0 100644
+--- a/source/game/kart/KartDynamics.hh
++++ b/source/game/kart/KartDynamics.hh
+@@ -35,6 +35,11 @@ public:
+             const EGG::Vector3f &Frot, bool ignoreX);
+     void applyWrenchScaled(const EGG::Vector3f &p, const EGG::Vector3f &f, f32 scale);
+ 
++    // 80571158 writes dynamics +172, the Z component damped and clamped by 805B5170.
++    void addKartContactAngularVelocity(f32 z) {
++        m_angVel0.z += z;
++    }
++
+     /// @addr{0x805B6388}
+     void addForce(const EGG::Vector3f &pos) {
+         m_totalForce += pos;
+diff --git a/source/game/kart/KartMove.cc b/source/game/kart/KartMove.cc
+index 6d64f8e..7c60b64 100644
+--- a/source/game/kart/KartMove.cc
++++ b/source/game/kart/KartMove.cc
+@@ -144,6 +144,7 @@ void KartMove::setTurnParams() {
+ 
+ /// @addr{0x805784D4}
+ void KartMove::init(bool b1, bool b2) {
++    m_cpuLeanInput = 0.0f;
+     m_lastSpeed = 0.0f;
+     const f32 engineSpeedFactor = System::RaceConfig::Instance()->raceScenario().engineSpeedFactor;
+     m_baseSpeed = engineSpeedFactor * param()->stats().speed;
+@@ -551,6 +552,7 @@ void KartMove::calcDirs() {
+     local_88.normalise();
+     m_flags.setBit(eFlags::LaunchBoost);
+     auto &status = KartObjectProxy::status();
++    status.resetBit(eStatus::CpuBodySteering);
+ 
+     if (status.offBit(eStatus::InATrick, eStatus::OverZipper) &&
+             (((status.onBit(eStatus::TouchingGround) || status.offBit(eStatus::RampBoost) ||
+@@ -588,6 +590,10 @@ void KartMove::calcDirs() {
+             }
+         }
+ 
++        // Wii 8057A5B8–8057A5D8 skips this status write when either source bit is set.
++        constexpr auto SourceStatus72 = static_cast<eStatus>(72);
++        status.changeBit(status.offBit(eStatus::Burnout, SourceStatus72), eStatus::CpuBodySteering);
++
+         m_vel1Dir = m_dir.perpInPlane(m_smoothedUp, true);
+         m_flags.resetBit(eFlags::LaunchBoost);
+     } else {
+@@ -1478,7 +1484,9 @@ void KartMove::calcAcceleration() {
+         }
+     }
+ 
+-    f32 speedLimit = status.onBit(eStatus::JumpPad) ? m_jumpPadMaxSpeed : m_baseSpeed;
++    const f32 groundedLimit = status.onBit(eStatus::TouchingGround) ?
++            m_cpuSpeedCap.value_or(m_baseSpeed) : m_baseSpeed;
++    f32 speedLimit = status.onBit(eStatus::JumpPad) ? m_jumpPadMaxSpeed : groundedLimit;
+     const f32 boostMultiplier = m_boost.multiplier();
+     const f32 boostSpdLimit = m_boost.speedLimit();
+     m_jumpPadBoostMultiplier = boostMultiplier;
+@@ -2516,6 +2524,11 @@ void KartMoveBike::createSubsystems(const KartParam::Stats &stats) {
+ /// @stage All
+ /// @brief Every frame, calculates rotation, EV, and angular velocity for the bike.
+ /// @addr{0x80587D68}
++// 80587D68 takes CPU lean from movement and player lean from the pad.
++f32 KartMove::bikeLeanInput() const {
++    return status().onBit(eStatus::CpuRacer) ? m_cpuLeanInput : state()->stickX();
++}
++
+ void KartMoveBike::calcVehicleRotation(f32 turn) {
+     f32 leanRotInc = m_turningParams->leanRotIncRace;
+     f32 leanRotCap = m_turningParams->leanRotCapRace;
+@@ -2537,7 +2550,7 @@ void KartMoveBike::calcVehicleRotation(f32 turn) {
+     m_leanRotCap += 0.3f * (leanRotCap - m_leanRotCap);
+     m_leanRotInc += 0.3f * (leanRotInc - m_leanRotInc);
+ 
+-    f32 stickX = state()->stickX();
++    const f32 stickX = bikeLeanInput();
+     f32 extVelXFactor = 0.0f;
+     f32 leanRotMin = -m_leanRotCap;
+     f32 leanRotMax = m_leanRotCap;
+diff --git a/source/game/kart/KartMove.hh b/source/game/kart/KartMove.hh
+index 8ea55b7..13744a9 100644
+--- a/source/game/kart/KartMove.hh
++++ b/source/game/kart/KartMove.hh
+@@ -12,6 +12,8 @@
+ 
+ #include <egg/core/BitFlag.hh>
+ 
++#include <optional>
++
+ namespace Kinoko::Kart {
+ 
+ /// @brief Responsible for reacting to player inputs and moving the kart.
+@@ -88,6 +90,16 @@ public:
+     void calcDeceleration();
+     [[nodiscard]] f32 calcVehicleAcceleration() const;
+     void calcAcceleration();
++
++    void setCpuLeanInput(f32 lean) {
++        m_cpuLeanInput = lean;
++    }
++
++    [[nodiscard]] f32 bikeLeanInput() const;
++
++    void setCpuSpeedCap(f32 cap) {
++        m_cpuSpeedCap = cap;
++    }
+     [[nodiscard]] f32 calcWallCollisionSpeedFactor(f32 &f1);
+     void calcWallCollisionStart(f32 param_2);
+     void calcStandstillBoostRot();
+@@ -258,6 +270,10 @@ public:
+         return m_softSpeedLimit;
+     }
+ 
++    [[nodiscard]] bool isStandstillMiniTurboCharged() const {
++        return m_flags.onBit(eFlags::SsmtCharged);
++    }
++
+     [[nodiscard]] f32 speed() const {
+         return m_speed;
+     }
+@@ -298,6 +314,10 @@ public:
+         return m_lastDir;
+     }
+ 
++    [[nodiscard]] f32 outsideDriftAngle() const {
++        return m_outsideDriftAngle;
++    }
++
+     [[nodiscard]] const EGG::Vector3f &vel1Dir() const {
+         return m_vel1Dir;
+     }
+@@ -390,6 +410,8 @@ protected:
+         f32 boostRotFactor;
+     };
+ 
++    std::optional<f32> m_cpuSpeedCap;
++    f32 m_cpuLeanInput = 0.0f;
+     f32 m_baseSpeed;      ///< The speed associated with the current character/vehicle stats.
+     f32 m_softSpeedLimit; ///< Base speed + boosts + wheelies, restricted to the hard speed limit.
+     f32 m_speed;          ///< Current speed, restricted to the soft speed limit.
+diff --git a/source/game/kart/KartObjectManager.cc b/source/game/kart/KartObjectManager.cc
+index fedcd9d..835b219 100644
+--- a/source/game/kart/KartObjectManager.cc
++++ b/source/game/kart/KartObjectManager.cc
+@@ -1,6 +1,7 @@
+ #include "KartObjectManager.hh"
+ 
+ #include "game/kart/KartCollide.hh"
++#include "game/kart/KartContactForce.hh"
+ #include "game/kart/KartParamFileManager.hh"
+ #include "game/system/RaceConfig.hh"
+ #include "game/system/ResourceManager.hh"
+@@ -9,6 +10,50 @@
+ 
+ namespace Kinoko::Kart {
+ 
++namespace {
++
++/// @addr{0x8056F840}
++[[nodiscard]] bool CanCheckKartContact(const Status &status) {
++    // Unnamed entries are the same flag indices in the five source status words.
++    return status.offAnyBit(eStatus::Crushed, static_cast<eStatus>(81)) &&
++            status.offAllBit(eStatus::TriggerRespawn, static_cast<eStatus>(40),
++                    eStatus::CannonStart, eStatus::InCannon, static_cast<eStatus>(72),
++                    eStatus::InRespawn, eStatus::AfterRespawn, static_cast<eStatus>(82),
++                    static_cast<eStatus>(83), static_cast<eStatus>(89),
++                    eStatus::AfterCannon, eStatus::KartContactDisabled);
++}
++
++
++// In a non-team Grand Prix, no special contact status reaches 805703A4, 80570730,
++// then both receivers at 80570800 and 8057083C. The item-hit branches are separate.
++[[nodiscard]] bool HasStandardGrandPrixContactStatus(const Status &status) {
++    return status.offAllBit(static_cast<eStatus>(63), static_cast<eStatus>(79),
++            eStatus::Crushed, static_cast<eStatus>(91));
++}
++
++void ApplyStandardGrandPrixContactForce(KartObject &owner, KartObject &other,
++        const KartBodyOverlap &overlap) {
++    if (System::RaceConfig::Instance()->raceScenario().mode !=
++                    System::RaceConfig::Scenario::GameMode::Grand_Prix ||
++            !HasStandardGrandPrixContactStatus(owner.status()) ||
++            !HasStandardGrandPrixContactStatus(other.status())) {
++        return;
++    }
++
++    auto normal = overlap.separation.min + overlap.separation.max;
++    normal.normalise();
++    const auto otherSide = other.physics()->xAxis().perpInPlane(other.move()->dir(), true);
++    auto otherProjection = normal.proj(otherSide);
++    otherProjection.normalise();
++    const auto ownerSide = owner.physics()->xAxis().perpInPlane(owner.move()->dir(), true);
++    auto ownerProjection = otherProjection.proj(ownerSide);
++    ownerProjection.normalise();
++    ApplyKartContactForce(owner, owner, other, otherProjection, normal, 1.0f);
++    ApplyKartContactForce(owner, other, owner, ownerProjection, normal, -1.0f);
++}
++
++} // namespace
++
+ /// @addr{0x8058FEE0}
+ void KartObjectManager::init() {
+     for (size_t i = 0; i < m_count; ++i) {
+@@ -25,6 +70,18 @@ void KartObjectManager::calc() {
+         object->collide()->setMovement(EGG::Vector3f::zero);
+     }
+ 
++    if (checksKartContact()) {
++        // 8058FFE8 clears the pair masks, updates every kart, then checks collisions.
++        m_kartPairsChecked.fill(0);
++        for (size_t i = 0; i < m_count; ++i) {
++            m_objects[i]->calcSub();
++        }
++        for (size_t i = 0; i < m_count; ++i) {
++            m_objects[i]->calc();
++        }
++        return;
++    }
++
+     for (size_t i = 0; i < m_count; ++i) {
+         KartObject *object = m_objects[i];
+         object->calcSub();
+@@ -32,6 +89,47 @@ void KartObjectManager::calc() {
+     }
+ }
+ 
++void KartObjectManager::checkKartContact(u8 self, KartObject &candidate) {
++    const u8 other = candidate.param()->playerIdx();
++    if (self == other || (m_kartPairsChecked[self] & (1u << other))) {
++        return;
++    }
++
++    auto *first = object(self);
++    if (!CanCheckKartContact(first->status()) || !CanCheckKartContact(candidate.status())) {
++        return;
++    }
++
++    // 8056F7F0 marks both directions before checking the body spheres.
++    m_kartPairsChecked[self] |= 1u << other;
++    m_kartPairsChecked[other] |= 1u << self;
++
++    KartBodyOverlap overlap;
++    if (!CheckKartBodyOverlap(*first->physics()->hitboxGroup(),
++                *candidate.physics()->hitboxGroup(), overlap)) {
++        return;
++    }
++
++    const auto offset = KartContactDisplacement(overlap);
++    if (m_kartContactDisplacementEnabled) {
++        auto *firstCollide = first->collide();
++        auto *secondCollide = candidate.collide();
++        firstCollide->setTangentOff(firstCollide->tangentOff() + offset);
++        firstCollide->setMovement(firstCollide->movement() + offset);
++        secondCollide->setTangentOff(secondCollide->tangentOff() - offset);
++        secondCollide->setMovement(secondCollide->movement() - offset);
++    }
++    if (m_kartContactEffectSink) {
++        m_kartContactEffectSink(self, other, KartContactEffectOrigin(overlap, offset));
++    }
++    if (m_standardGrandPrixContactForceEnabled) {
++        ApplyStandardGrandPrixContactForce(*first, candidate, overlap);
++    }
++    if (m_kartOverlapProbe) {
++        m_kartOverlapProbe(self, other, overlap);
++    }
++}
++
+ /// @addr{0x8058FAA8}
+ KartObjectManager *KartObjectManager::CreateInstance() {
+     ASSERT(!s_instance);
+diff --git a/source/game/kart/KartObjectManager.hh b/source/game/kart/KartObjectManager.hh
+index c044bd9..5cb3636 100644
+--- a/source/game/kart/KartObjectManager.hh
++++ b/source/game/kart/KartObjectManager.hh
+@@ -1,6 +1,8 @@
+ #pragma once
+ 
++#include "game/kart/KartContact.hh"
+ #include "game/kart/KartObject.hh"
++#include "game/system/RaceConfig.hh"
+ 
+ #include <abstract/g3d/ResAnmChr.hh>
+ 
+@@ -24,6 +26,35 @@ public:
+     void init();
+     void calc();
+ 
++    // Install a diagnostic sink for BSP overlaps. It runs during pass 1 and must not mutate
++    // simulation state or start another BoxCol search.
++    using KartOverlapProbe = void (*)(u8 self, u8 other, const KartBodyOverlap &overlap);
++    void setKartOverlapProbe(KartOverlapProbe probe) {
++        m_kartOverlapProbe = probe;
++    }
++
++    // The 8056FD14 handoff precedes the velocity response. The sink may queue presentation data.
++    using KartContactEffectSink = void (*)(u8 owner, u8 other, const EGG::Vector3f &origin);
++    void setKartContactEffectSink(KartContactEffectSink sink) {
++        m_kartContactEffectSink = sink;
++    }
++
++    // Opt in to the paired displacement while the remaining force and FX bindings are audited.
++    void setKartContactDisplacementEnabled(bool enabled) {
++        m_kartContactDisplacementEnabled = enabled;
++    }
++
++    void setStandardGrandPrixContactForceEnabled(bool enabled) {
++        m_standardGrandPrixContactForceEnabled = enabled;
++    }
++
++    [[nodiscard]] bool checksKartContact() const {
++        return m_count > 1 && (m_kartContactDisplacementEnabled || m_kartOverlapProbe ||
++                m_kartContactEffectSink || m_standardGrandPrixContactForceEnabled);
++    }
++
++    void checkKartContact(u8 self, KartObject &candidate);
++
+     /// @beginGetters
+     /// @addr{0x80590100}
+     [[nodiscard]] KartObject *object(size_t i) const {
+@@ -62,6 +93,11 @@ private:
+ 
+     size_t m_count;
+     KartObject **m_objects;
++    KartOverlapProbe m_kartOverlapProbe = nullptr;
++    KartContactEffectSink m_kartContactEffectSink = nullptr;
++    bool m_kartContactDisplacementEnabled = false;
++    bool m_standardGrandPrixContactForceEnabled = false;
++    std::array<u16, std::tuple_size_v<decltype(System::RaceConfig::Scenario::players)>> m_kartPairsChecked{};
+ 
+     static Abstract::g3d::ResAnmChr *s_thunderScaleUpAnmChr;   ///< @addr{0x809C18A0}
+     static Abstract::g3d::ResAnmChr *s_thunderScaleDownAnmChr; ///< @addr{0x809C18A4}
+diff --git a/source/game/kart/KartState.cc b/source/game/kart/KartState.cc
+index d48e1df..195aabf 100644
+--- a/source/game/kart/KartState.cc
++++ b/source/game/kart/KartState.cc
+@@ -7,6 +7,7 @@
+ #include "game/kart/KartJump.hh"
+ #include "game/kart/KartMove.hh"
+ 
++#include "game/system/RaceConfig.hh"
+ #include "game/system/RaceManager.hh"
+ 
+ namespace Kinoko::Kart {
+@@ -38,15 +39,24 @@ KartState::KartState() {
+ 
+ /// @addr{0x8059455C}
+ void KartState::init() {
+-    m_status.changeBit(inputs()->driftIsAuto(), eStatus::AutoDrift);
++    const auto &player = System::RaceConfig::Instance()->raceScenario().players[param()->playerIdx()];
++    const bool cpu = player.type == System::RaceConfig::Player::Type::Cpu;
++    const bool automatic = inputs()->driftIsAuto();
++    m_status.changeBit(cpu, eStatus::CpuRacer)
++            .changeBit(cpu && automatic, eStatus::CpuAutomaticSteering)
++            .changeBit(automatic, eStatus::AutoDrift);
+     reset();
+ }
+ 
+ /// @addr{0x80594594}
+ void KartState::reset() {
+     // In the base game, we only wipe bitfield 0, 1, 2, and 3, so we need to bring back bitfield4.
+-    bool isAutoDrift = m_status.onBit(eStatus::AutoDrift);
+-    m_status.makeAllZero().changeBit(isAutoDrift, eStatus::AutoDrift);
++    const bool isAutoDrift = m_status.onBit(eStatus::AutoDrift);
++    const bool isCpu = m_status.onBit(eStatus::CpuRacer);
++    const bool cpuAutomatic = m_status.onBit(eStatus::CpuAutomaticSteering);
++    m_status.makeAllZero().changeBit(isAutoDrift, eStatus::AutoDrift)
++            .changeBit(isCpu, eStatus::CpuRacer)
++            .changeBit(cpuAutomatic, eStatus::CpuAutomaticSteering);
+ 
+     m_airtime = 0;
+     m_top.setZero();
+diff --git a/source/game/kart/KartSub.cc b/source/game/kart/KartSub.cc
+index f4df9fc..a054849 100644
+--- a/source/game/kart/KartSub.cc
++++ b/source/game/kart/KartSub.cc
+@@ -5,6 +5,7 @@
+ #include "game/kart/KartCollide.hh"
+ #include "game/kart/KartMove.hh"
+ #include "game/kart/KartObject.hh"
++#include "game/kart/KartObjectManager.hh"
+ #include "game/kart/KartPullPath.hh"
+ #include "game/kart/KartState.hh"
+ #include "game/kart/KartSuspensionPhysics.hh"
+@@ -166,6 +167,15 @@ void KartSub::calcPass0() {
+     if (status.offBit(eStatus::InCannon)) {
+         collisionGroup()->setHitboxScale(move()->totalScale());
+     }
++
++    if (KartObjectManager::Instance()->checksKartContact()) {
++        // 8056EE24 refreshes body centers after movement and before the candidate pass.
++        auto *group = physics()->hitboxGroup();
++        for (u16 i = 0; i < group->hitboxCount(); ++i) {
++            group->hitbox(i).calc(move()->totalScale(), body()->sinkDepth(), scale(), fullRot(),
++                    pos());
++        }
++    }
+ }
+ 
+ /// @stage All
+@@ -185,11 +195,22 @@ void KartSub::calcPass1() {
+     m_maxSuspOvertravel.setZero();
+     m_minSuspOvertravel.setZero();
+ 
+-    // The flag is really 0x1f, but we only care about objects.
++    auto *kartManager = KartObjectManager::Instance();
++    const bool checkKartContact = kartManager->checksKartContact();
+     Field::BoxColFlag flags;
+     flags.setBit(Field::eBoxColFlag::Drivable, Field::eBoxColFlag::Object);
++    if (checkKartContact) {
++        flags.setBit(Field::eBoxColFlag::Driver);
++    }
+     boxColUnit()->search(flags);
+ 
++    if (checkKartContact) {
++        auto *boxCol = Field::BoxColManager::Instance();
++        while (auto *candidate = boxCol->getNextDriver()) {
++            kartManager->checkKartContact(param()->playerIdx(), *candidate);
++        }
++    }
++
+     collide()->calcObjectCollision();
+     dynamics()->setPos(pos() + collide()->tangentOff());
+ 
+@@ -252,6 +273,7 @@ void KartSub::calcPass1() {
+         }
+ 
+         collide()->calcFloorEffect();
++        collide()->advanceKartContactCooldown();
+         collide()->calcFloorMomentScalar();
+ 
+         if (colData.bFloor) {
+diff --git a/source/game/kart/Status.hh b/source/game/kart/Status.hh
+index 60a45df..358e847 100644
+--- a/source/game/kart/Status.hh
++++ b/source/game/kart/Status.hh
+@@ -60,9 +60,11 @@ enum class eStatus {
+     Burnout = 50,               ///< Set during a burnout on race start.
+     TrickRot = 54,
+     JumpPadMushroomVelYInc = 55,
++    KartContactReaction = 56, ///< Set by the source kart-contact impulse.
+     ChargingSSMT = 57,      ///< Tracks whether we are charging a stand-still mini-turbo.
+     RejectRoad = 59,        ///< Collision which causes a change in the player's pos and rot.
+     RejectRoadTrigger = 60, ///< e.g. DK Summit ending, and Maple Treeway side walls.
++    CpuBodySteering = 61, ///< Direction update permits CPU body rotation.
+     Trickable = 62,
+ 
+     WheelieRot = 68,
+@@ -90,7 +92,10 @@ enum class eStatus {
+     MovingWaterVertical = 105,
+     EndHalfPipe = 107,
+ 
++    CpuRacer = 128, ///< Scenario player type is CPU.
++    CpuAutomaticSteering = 132, ///< CPU driving strategy selects the automatic steering action.
+     AutoDrift = 133, ///< True if auto transmission, false if manual.
++    KartContactDisabled = 134, ///< Fifth status word, bit 6, checked by kart pair detection.
+ 
+     FlagMax, ///< Internal. Total number of bits in the status.
+ };
+diff --git a/source/game/scene/RaceScene.cc b/source/game/scene/RaceScene.cc
+index 0947d88..06ddaae 100644
+--- a/source/game/scene/RaceScene.cc
++++ b/source/game/scene/RaceScene.cc
+@@ -110,6 +110,8 @@ void RaceScene::calcEngines() {
+     raceMgr->calc();
+     Field::BoxColManager::Instance()->calc();
+     Field::ObjectDirector::Instance()->calc();
++    if (m_cpuInputCallback) m_cpuInputCallback(m_cpuInputArgument);
++    System::KPadDirector::Instance()->calcCpuInputs();
+     Kart::KartObjectManager::Instance()->calc();
+     Field::JugemDirector::Instance()->calc();
+     Item::ItemDirector::Instance()->calc();
+diff --git a/source/game/scene/RaceScene.hh b/source/game/scene/RaceScene.hh
+index 838ecca..f298484 100644
+--- a/source/game/scene/RaceScene.hh
++++ b/source/game/scene/RaceScene.hh
+@@ -16,6 +16,15 @@ public:
+     void destroyEngines() override;
+     void configure() override;
+     void onReinit() override;
++
++    void setCpuInputCallback(void (*callback)(void *), void *argument) {
++        m_cpuInputCallback = callback;
++        m_cpuInputArgument = argument;
++    }
++
++private:
++    void (*m_cpuInputCallback)(void *) = nullptr;
++    void *m_cpuInputArgument = nullptr;
+ };
+ 
+ } // namespace Kinoko::Scene
+diff --git a/source/game/system/KPadController.cc b/source/game/system/KPadController.cc
+index e3c46a1..c69b065 100644
+--- a/source/game/system/KPadController.cc
++++ b/source/game/system/KPadController.cc
+@@ -264,7 +264,7 @@ void KPadPlayer::setGhostController(KPadGhostController *controller, const u8 *i
+     controller->readGhostBuffer(m_ghostBuffer, driftIsAuto);
+ }
+ 
+-void KPadPlayer::setHostController(KPadHostController *controller, bool driftIsAuto) {
++void KPad::setHostController(KPadHostController *controller, bool driftIsAuto) {
+     m_controller = controller;
+     m_controller->setDriftIsAuto(driftIsAuto);
+ }
+diff --git a/source/game/system/KPadController.hh b/source/game/system/KPadController.hh
+index c64fde4..d4461ea 100644
+--- a/source/game/system/KPadController.hh
++++ b/source/game/system/KPadController.hh
+@@ -328,6 +328,7 @@ public:
+ 
+     void calc();
+     void reset();
++    void setHostController(KPadHostController *controller, bool driftIsAuto);
+ 
+     [[nodiscard]] const RaceInputState &currentState() const {
+         return m_currentInputState;
+@@ -354,7 +355,6 @@ public:
+     ~KPadPlayer();
+ 
+     void setGhostController(KPadGhostController *controller, const u8 *inputs, bool driftIsAuto);
+-    void setHostController(KPadHostController *controller, bool driftIsAuto);
+ 
+     void startGhostProxy(); ///< Signals to start reading ghost data after fade-in.
+     void endGhostProxy();   ///< Signals to stop reading ghost data after race completion.
+diff --git a/source/game/system/KPadDirector.cc b/source/game/system/KPadDirector.cc
+index bfc3727..098225d 100644
+--- a/source/game/system/KPadDirector.cc
++++ b/source/game/system/KPadDirector.cc
+@@ -6,8 +6,18 @@ namespace Kinoko::System {
+ void KPadDirector::calc() {
+     calcPads();
+     m_playerInput.calc();
+-    if (m_rivalController) {
+-        m_rivalInput.calc();
++    const auto &race = RaceConfig::Instance()->raceScenario();
++    for (size_t i = 0; i < m_rivalCount; ++i) {
++        if (race.players[i + 1].type != RaceConfig::Player::Type::Cpu) m_rivalInputs[i].calc();
++    }
++}
++
++void KPadDirector::calcCpuInputs() {
++    const auto &race = RaceConfig::Instance()->raceScenario();
++    for (size_t i = 0; i < m_rivalCount; ++i) {
++        if (race.players[i + 1].type != RaceConfig::Player::Type::Cpu) continue;
++        m_rivalControllers[i].calc();
++        m_rivalInputs[i].calc();
+     }
+ }
+ 
+@@ -15,16 +25,17 @@ void KPadDirector::calc() {
+ void KPadDirector::calcPads() {
+     m_ghostController->calc();
+     m_hostController->calc();
+-    if (m_rivalController) {
+-        m_rivalController->calc();
++    const auto &race = RaceConfig::Instance()->raceScenario();
++    for (size_t i = 0; i < m_rivalCount; ++i) {
++        if (race.players[i + 1].type != RaceConfig::Player::Type::Cpu) m_rivalControllers[i].calc();
+     }
+ }
+ 
+ /// @addr{0x80523690}
+ void KPadDirector::reset() {
+     m_playerInput.reset();
+-    if (m_rivalController) {
+-        m_rivalInput.reset();
++    for (size_t i = 0; i < m_rivalCount; ++i) {
++        m_rivalInputs[i].reset();
+     }
+ }
+ 
+@@ -48,8 +59,11 @@ void KPadDirector::setHostPad(bool driftIsAuto) {
+ }
+ 
+ void KPadDirector::setRivalPad(bool driftIsAuto) {
+-    m_rivalController = EGG::egg_new<KPadHostController>();
+-    m_rivalInput.setHostController(m_rivalController, driftIsAuto);
++    ASSERT(m_rivalCount < MaxRivals);
++    auto &pad = m_rivalInputs[m_rivalCount];
++    pad = KPad{};
++    pad.setHostController(&m_rivalControllers[m_rivalCount], driftIsAuto);
++    ++m_rivalCount;
+ }
+ 
+ /// @addr{0x8052313C}
+diff --git a/source/game/system/KPadDirector.hh b/source/game/system/KPadDirector.hh
+index 3e2fc8b..1c4d16c 100644
+--- a/source/game/system/KPadDirector.hh
++++ b/source/game/system/KPadDirector.hh
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "game/system/KPadController.hh"
++#include "game/system/RaceConfig.hh"
+ 
+ namespace Kinoko {
+ 
+@@ -20,20 +21,25 @@ class KPadDirector : EGG::Disposer {
+ public:
+     void calc();
+     void calcPads();
++    void calcCpuInputs();
+ 
+     /// @addr{0x80523724}
+-    void clear() {}
++    void clear() { m_rivalCount = 0; }
+ 
+     void reset();
+     void startGhostProxies();
+     void endGhostProxies();
+ 
+-    [[nodiscard]] const KPadPlayer &playerInput(unsigned index = 0) const {
+-        return index == 0 ? m_playerInput : m_rivalInput;
++    [[nodiscard]] const KPad &playerInput(unsigned index = 0) const {
++        ASSERT(index <= m_rivalCount);
++        return index == 0 ? static_cast<const KPad &>(m_playerInput) : m_rivalInputs[index - 1];
+     }
+ 
+     [[nodiscard]] KPadHostController *hostController(unsigned index = 0) {
+-        return index == 0 ? m_hostController : m_rivalController;
++        if (index == 0) {
++            return m_hostController;
++        }
++        return index <= m_rivalCount ? &m_rivalControllers[index - 1] : nullptr;
+     }
+ 
+     void setGhostPad(const u8 *inputs, bool driftIsAuto);
+@@ -54,8 +60,11 @@ private:
+     ~KPadDirector() override;
+ 
+     KPadPlayer m_playerInput;
+-    KPadPlayer m_rivalInput;
+-    KPadHostController *m_rivalController = nullptr;
++    static constexpr size_t MaxRivals = RaceConfig::Scenario::MaxRacers - 1;
++    // Only the local pad needs ghost replay storage.
++    std::array<KPad, MaxRivals> m_rivalInputs;
++    std::array<KPadHostController, MaxRivals> m_rivalControllers;
++    size_t m_rivalCount = 0;
+     KPadGhostController *m_ghostController;
+     KPadHostController *m_hostController;
+ 
+diff --git a/source/game/system/RaceConfig.cc b/source/game/system/RaceConfig.cc
+index 369ce60..a8a85cc 100644
+--- a/source/game/system/RaceConfig.cc
++++ b/source/game/system/RaceConfig.cc
+@@ -21,9 +21,12 @@ void RaceConfig::initRace() {
+         s_onInitCallback(this, s_onInitCallbackArg);
+     }
+ 
++    ASSERT(m_raceScenario.playerCount >= 1 && m_raceScenario.playerCount <= Scenario::MaxRacers);
++    auto *pads = KPadDirector::Instance();
++    pads->clear();
+     initControllers();
+-    if (m_raceScenario.playerCount == 2) {
+-        KPadDirector::Instance()->setRivalPad(m_raceScenario.players[1].driftIsAuto);
++    for (u8 i = 1; i < m_raceScenario.playerCount; ++i) {
++        pads->setRivalPad(m_raceScenario.players[i].driftIsAuto);
+     }
+ }
+ 
+diff --git a/source/game/system/RaceConfig.hh b/source/game/system/RaceConfig.hh
+index c661d6a..4157b98 100644
+--- a/source/game/system/RaceConfig.hh
++++ b/source/game/system/RaceConfig.hh
+@@ -28,6 +28,7 @@ public:
+     public:
+         enum class Type {
+             Local = 0, // Inputs managed by ML algorithm
++            Cpu = 1,   // Inputs supplied by the native CPU driver
+             Ghost = 3, // Inputs managed by ghost
+             None = 5,
+         };
+@@ -48,10 +49,16 @@ public:
+ 
+         void init();
+ 
+-        std::array<Player, 12> players;
++        static constexpr size_t MaxRacers = 12;
++        std::array<Player, MaxRacers> players;
+         u8 playerCount;
+         Course course;
+         f32 engineSpeedFactor = 1.0f;
++        bool reverseGrandPrixGrid = false;
++
++        [[nodiscard]] u8 startGridIndex(u8 slot) const {
++            return reverseGrandPrixGrid ? playerCount - slot - 1 : slot;
++        }
+         GameMode mode = GameMode::Time_Trial;
+     };
+ 
+diff --git a/source/game/system/RaceManager.cc b/source/game/system/RaceManager.cc
+index 37b3672..74764eb 100644
+--- a/source/game/system/RaceManager.cc
++++ b/source/game/system/RaceManager.cc
+@@ -13,22 +13,21 @@ namespace Kinoko::System {
+ 
+ /// @addr{0x80532F88}
+ void RaceManager::init() {
+-    m_player.init();
+-    m_hasRival = RaceConfig::Instance()->raceScenario().playerCount == 2;
+-    if (m_hasRival) {
+-        m_rival.init();
++    for (u8 i = 0; i < m_playerCount; ++i) {
++        m_players[i]->init();
+     }
+ }
+ 
+ /// @addr{0x805362DC}
+ void RaceManager::findKartStartPoint(EGG::Vector3f &pos, EGG::Vector3f &angles, u8 index) {
+-    u8 playerCount = RaceConfig::Instance()->raceScenario().playerCount;
++    const auto &scenario = RaceConfig::Instance()->raceScenario();
++    u8 playerCount = scenario.playerCount;
+     u32 startPointIdx = 0;
+ 
+     MapdataStartPoint *kartpoint = CourseMap::Instance()->getStartPoint(startPointIdx);
+ 
+     if (kartpoint) {
+-        kartpoint->findKartStartPoint(pos, angles, index, playerCount);
++        kartpoint->findKartStartPoint(pos, angles, scenario.startGridIndex(index), playerCount);
+     } else {
+         pos.setZero();
+         angles = EGG::Vector3f::ex;
+@@ -47,9 +46,8 @@ void RaceManager::calc() {
+     constexpr u16 STAGE_INTRO_DURATION = 172;
+ 
+     m_timerManager.calc();
+-    m_player.calc();
+-    if (m_hasRival) {
+-        m_rival.calc();
++    for (u8 i = 0; i < m_playerCount; ++i) {
++        m_players[i]->calc();
+     }
+ 
+     switch (m_stage) {
+@@ -98,6 +96,10 @@ void RaceManager::DestroyInstance() {
+ RaceManager::RaceManager()
+     : m_random(RNG_SEED), m_stage(Stage::Intro), m_introTimer(0), m_timer(0) {
+     const auto *config = RaceConfig::Instance();
++    m_playerCount = config->raceScenario().playerCount;
++    for (u8 i = 0; i < m_playerCount; ++i) {
++        m_players[i].emplace(i);
++    }
+     if (config->raceScenario().mode == RaceConfig::Scenario::GameMode::Grand_Prix) {
+         m_random = Random(config->grandPrixSeed());
+     }
+diff --git a/source/game/system/RaceManager.hh b/source/game/system/RaceManager.hh
+index 745ed4f..a9bd14f 100644
+--- a/source/game/system/RaceManager.hh
++++ b/source/game/system/RaceManager.hh
+@@ -1,12 +1,15 @@
+ #pragma once
+ 
+ #include "game/system/KPadController.hh"
++#include "game/system/RaceConfig.hh"
+ #include "game/system/Random.hh"
+ #include "game/system/map/MapdataCheckPoint.hh"
+ #include "game/system/map/MapdataJugemPoint.hh"
+ 
+ #include <egg/math/Vector.hh>
+ 
++#include <optional>
++
+ namespace Kinoko {
+ 
+ namespace Host {
+@@ -44,6 +47,10 @@ public:
+             return m_checkpointId;
+         }
+ 
++        [[nodiscard]] unsigned highestLap() const {
++            return static_cast<unsigned>(m_maxLap);
++        }
++
+         [[nodiscard]] f32 raceCompletion() const {
+             return m_raceCompletion;
+         }
+@@ -134,7 +141,8 @@ public:
+     }
+ 
+     [[nodiscard]] const Player &player(u8 index = 0) const {
+-        return index == 0 ? m_player : m_rival;
++        ASSERT(index < m_playerCount);
++        return *m_players[index];
+     }
+ 
+     [[nodiscard]] const TimerManager &timerManager() const {
+@@ -165,9 +173,8 @@ private:
+     ~RaceManager() override;
+ 
+     Random m_random;
+-    Player m_player{0};
+-    Player m_rival{1};
+-    bool m_hasRival = false;
++    std::array<std::optional<Player>, RaceConfig::Scenario::MaxRacers> m_players;
++    u8 m_playerCount = 0;
+     TimerManager m_timerManager;
+     Stage m_stage;
+     u16 m_introTimer;
+diff --git a/source/game/system/map/MapdataCheckPoint.hh b/source/game/system/map/MapdataCheckPoint.hh
+index 2a59aea..9f57e16 100644
+--- a/source/game/system/map/MapdataCheckPoint.hh
++++ b/source/game/system/map/MapdataCheckPoint.hh
+@@ -100,6 +100,11 @@ public:
+         return m_prevPoints[i];
+     }
+ 
++    [[nodiscard]] f32 nextDistance(size_t i) const {
++        ASSERT(i < m_nextCount);
++        return m_nextPoints[i].distance;
++    }
++
+     [[nodiscard]] MapdataCheckPoint *nextPoint(size_t i) const {
+         ASSERT(i < m_nextPoints.size());
+         return m_nextPoints[i].checkpoint;
