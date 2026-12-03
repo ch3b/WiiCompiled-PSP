@@ -35,6 +35,12 @@ TEXTURE_SPECULAR = 1 << 10
 ROAD_NAME = "mainROAD_all_mip"
 ROAD_BANDS = (0, 352, 704, 1024)
 ROAD_MARGIN = 64
+FARM_SURFACE_LEVELS = {
+    "road_kusa_03": (1, 2),
+    "t_waki_da107b": (1, 2),
+    "tuti": (1, 2, 3, 4),
+    "tuti_tire05": (0,),
+}
 WHEEL_SHIFT = 5
 DRIVER_FRAME_SHIFT = 8
 ITEM_BOX = 1 << 11
@@ -49,12 +55,34 @@ MAX_BATCHES = 4096
 MAX_PROJECTED_VERTICES = 2048
 
 
-def decode(texture, decoder, directory):
+def decode_payload(data, format_id, width, height, decoder, directory):
     src, dst = directory / "texture.gx", directory / "texture.rgba"
-    src.write_bytes(texture.data)
-    subprocess.run([decoder, str(texture.format), str(texture.width), str(texture.height),
+    src.write_bytes(data)
+    subprocess.run([decoder, str(format_id), str(width), str(height),
                     src, dst], check=True)
-    return Image.frombytes("RGBA", (texture.width, texture.height), dst.read_bytes())
+    return Image.frombytes("RGBA", (width, height), dst.read_bytes())
+
+
+def decode(texture, decoder, directory):
+    return decode_payload(texture.data, texture.format, texture.width, texture.height, decoder, directory)
+
+
+def farm_surface_mips(texture, decoder, directory):
+    wanted = FARM_SURFACE_LEVELS[texture.name]
+    block_width, block_height, block_bytes = {6: (4, 4, 64), 14: (8, 8, 32)}[texture.format]
+    if wanted[-1] >= texture.num_images:
+        raise ValueError(f"missing original Farm texture levels: {texture.name}")
+    result = []
+    offset = 0
+    for level in range(wanted[-1] + 1):
+        width, height = texture.width >> level, texture.height >> level
+        bytes_at_level = ((width + block_width - 1) // block_width *
+                          ((height + block_height - 1) // block_height) * block_bytes)
+        if level in wanted:
+            result.append(decode_payload(texture.data[offset:offset + bytes_at_level],
+                                         texture.format, width, height, decoder, directory))
+        offset += bytes_at_level
+    return result
 
 
 def texture_pixels(image, alpha):
@@ -65,7 +93,7 @@ def texture_pixels(image, alpha):
     return (r >> 3) | ((g >> 2) << 5) | ((b >> 3) << 11)
 
 
-def pack_texture(image, driving, key):
+def pack_texture(image, driving, key, source_mips=None):
     # Preserve larger near-field art and keep the whole texture set in EDRAM.
     cap = 256 if driving and ("kart_model" in key[3] or "driver_model" in key[3]) else 128
     if not driving:
@@ -76,13 +104,21 @@ def pack_texture(image, driving, key):
     if driving and key[0] == "t_tree_otubo":
         width_cap = cap = 64
     width, height = max(8, min(width, width_cap)), max(8 if driving else 1, min(height, cap))
-    image = image.resize((width, height), Image.Resampling.LANCZOS)
-    alpha = image.getextrema()[3][0] < 255
-    mip_count = min(3, min(width, height).bit_length() - 4) if driving else 0
+    if source_mips:
+        width, height = source_mips[0].size
+        mip_count = len(source_mips) - 1
+        alpha = any(level.getextrema()[3][0] < 255 for level in source_mips)
+    else:
+        image = image.resize((width, height), Image.Resampling.LANCZOS)
+        alpha = image.getextrema()[3][0] < 255
+        mip_count = min(3, min(width, height).bit_length() - 4) if driving else 0
     levels = []
     for level in range(mip_count + 1):
         w, h = width >> level, height >> level
-        mip = image if not level else image.resize((w, h), Image.Resampling.LANCZOS)
+        if source_mips:
+            mip = source_mips[level]
+        else:
+            mip = image if not level else image.resize((w, h), Image.Resampling.LANCZOS)
         pixels = texture_pixels(mip, alpha).astype("<u2")
         if driving:
             # PSP swizzle tiles contain eight rows of 16 bytes each.
@@ -199,6 +235,37 @@ def sample_light(image, coords):
                   fx * rgba[(y0 + 1) % height, (x0 + 1) % width]))
 
 
+def diffuse_lightmap(material):
+    stages = material.shader.stages
+    if len(material.layers) != 2 or len(stages) != 2:
+        return None
+    shadow, diffuse = stages
+    if any(not stage.enabled or stage.map_id not in (0, 1) or
+           stage.map_id != stage.coord_id or stage.ind_matrix or
+           stage.bias or stage.oper or stage.dest or not stage.clamp or
+           stage.bias_a or stage.oper_a or stage.dest_a or stage.scale_a or not stage.clamp_a
+           for stage in stages) or shadow.map_id == diffuse.map_id:
+        return None
+    light_layer = material.layers[shadow.map_id]
+    if light_layer.name != "kage" or light_layer.uwrap != 1 or light_layer.vwrap != 1:
+        return None
+    rgb = [(stage.sel_a, stage.sel_b, stage.sel_c, stage.sel_d, stage.scale) for stage in stages]
+    if rgb != [(2, 10, 8, 15, 0), (15, 8, 0, 15, 1)]:
+        return None
+    alpha = [(stage.sel_a_a, stage.sel_b_a, stage.sel_c_a, stage.sel_d_a) for stage in stages]
+    if alpha == [(7, 4, 6, 7), (7, 4, 5, 7)]:
+        keep_vertex_alpha = True
+    elif alpha == [(7, 4, 6, 7), (4, 7, 6, 0)] and all(stage.constant_a == 31 for stage in stages):
+        # K3A mixes the two map alphas. When coverage matters, preserve the
+        # materials whose authored coefficient is zero (diffuse alpha only).
+        if (material.blend_enabled or material.ref0) and material.constant_colors[3][3]:
+            return None
+        keep_vertex_alpha = False
+    else:
+        return None
+    return diffuse.map_id, light_layer, keep_vertex_alpha
+
+
 def posed_vertices(geometry, pose):
     result = geometry.vertices.points.copy()
     influences = geometry.influences.influences
@@ -209,6 +276,18 @@ def posed_vertices(geometry, pose):
             point = np.append(position, 1.0)
             result[index] = sum(weight.weight * (pose[weight.bone.name] @ point)[:3] for weight in weights)
     return result
+
+
+def rigid_bone_ids(geometry, bones):
+    influences = geometry.influences.influences
+    rigid = next(iter(influences.values())) if len(influences) == 1 else None
+    result = []
+    for index in range(len(geometry.vertices.points)):
+        weights = tuple((rigid or influences[index]).bone_weights.values())
+        if len(weights) != 1 or weights[0].weight != 1:
+            raise ValueError(f"{geometry.name} has a non-rigid vertex at {index}")
+        result.append(bones[weights[0].bone.name])
+    return np.array(result, dtype=np.uint8)[geometry.vertices.face_indices]
 
 
 def road_textures(image, key, textures):
@@ -289,18 +368,23 @@ def vertex_color_surface(material, geometry, textures):
 
 
 def model_batches(brres, sky, images, textures, batches, placement=None,
-                  kart_part=None, driving=False, pose=None, wheel=0, driver_frame=0, full_road=False, item_box=False, kart_slot=0, part_transform=None):
+                  kart_part=None, driving=False, pose=None, wheel=0, driver_frame=0,
+                  full_road=False, item_box=False, kart_slot=0, part_transform=None,
+                  rigid_bones=None, source_mips=None):
     for model in brres.models:
         if kart_part and model.name != kart_part:
             continue
         for polygon in model.objects:
             material = polygon.material
             geom = polygon.get_decoded()
+            bone_ids = rigid_bone_ids(geom, rigid_bones) if rigid_bones is not None else None
             # The PSP pass uses the authored arrow gradient from the boost material.
             is_boost = tuple(layer.name for layer in material.layers) == (
                 "ef_rainbowRed2", "ef_arrowBumpS", "ef_arrowGradS",
             )
-            layer = material.layers[2 if is_boost else 0] if material.layers else None
+            lightmap = diffuse_lightmap(material)
+            layer_index = 2 if is_boost else lightmap[0] if lightmap else 0
+            layer = material.layers[layer_index] if material.layers else None
             scroll = boost_scroll(material, 2) if is_boost else None
             specular = layer is not None and layer.map_mode == 4
             if layer is None:
@@ -336,7 +420,10 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
                         mirror.paste(image, (0, 0))
                         mirror.paste(image.transpose(Image.Transpose.FLIP_TOP_BOTTOM), (0, height))
                         image = mirror
-                packed = pack_texture(image, driving, texture_key)
+                mips = source_mips.get(layer.name) if source_mips else None
+                if mips and (layer.uwrap == 2 or layer.vwrap == 2):
+                    raise ValueError(f"unsupported mirrored Farm surface {layer.name}")
+                packed = pack_texture(image, driving, texture_key, mips)
                 if scroll:
                     width, height, flags, pixels = packed
                     packed = width, height, flags | TEXTURE_SCROLL, pixels + animation
@@ -373,17 +460,21 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
             stages = material.shader.stages
             if stages[-1].scale == 1:
                 flags |= DOUBLE_RGB
-            if len(material.layers) > 1 and material.layers[1].name.endswith("_kage_04"):
-                light_uv = uv_for(geom, material.layers[1])
-                light = sample_light(images[material.layers[1].name], light_uv)
+            if lightmap or (len(material.layers) > 1 and material.layers[1].name.endswith("_kage_04")):
+                light_layer = lightmap[1] if lightmap else material.layers[1]
+                light = sample_light(images[light_layer.name], uv_for(geom, light_layer))
                 # The terrain TEV stage mixes its authored shadow colour
                 # with the original vertex colour using the lightmap RGB.
                 shadow = np.array(material.colors[0][:3])
                 colors[..., :3] = shadow + (colors[..., :3] - shadow) * light[..., :3]
+                if lightmap and not lightmap[2]:
+                    colors[..., 3] = 255
 
             cell_size = DRIVE_CELL_SIZE if driving else CELL_SIZE
             for i, (pos, tex, col) in enumerate(zip(positions, uv, colors.astype(np.uint8))):
-                cell = (0, 0) if sky or kart_part or item_box else tuple(np.floor(pos.mean(axis=0)[[0, 2]] / cell_size))
+                cell = (0, 0) if sky or kart_part or item_box or bone_ids is not None else tuple(
+                    np.floor(pos.mean(axis=0)[[0, 2]] / cell_size)
+                )
                 if road_keys:
                     for tile, triangle in road_triangles(tex, col, pos, road_keys):
                         batches[tile, flags, *cell, kart_slot].append(triangle)
@@ -393,6 +484,8 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
                     ]
                     if specular:
                         triangle = [(*vertex, *normal) for vertex, normal in zip(triangle, normals[i])]
+                    if bone_ids is not None:
+                        triangle = [(*vertex, bone) for vertex, bone in zip(triangle, bone_ids[i])]
                     batches[texture_key, flags, *cell, kart_slot].append(triangle)
 
 
@@ -555,8 +648,12 @@ def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, 
             model = Brres(str(model_file))
             images = {texture.name: decode(texture, decoder, directory)
                       for texture in model.textures}
+            source_mips = {
+                texture.name: farm_surface_mips(texture, decoder, directory)
+                for texture in model.textures if texture.name in FARM_SURFACE_LEVELS
+            } if course.stem == "farm_course" and name == "course_model.brres" and driving else None
             model_batches(model, name.startswith("vrcorn"), images, textures, batches,
-                          placement, driving=driving, full_road=full_road)
+                          placement, driving=driving, full_road=full_road, source_mips=source_mips)
         if stock_pose and "itembox.brres" in archive:
             source = directory / "itembox.brres"
             source.write_bytes(archive[source.name])

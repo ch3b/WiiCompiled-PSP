@@ -2,11 +2,12 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <span>
 
 namespace PspNativeMenu {
 
-enum class MenuScreen { Cup, Drift, Class, Driver, Start, Kart, Licence, Mii, Records, Loading };
+enum class MenuScreen { Cup, Drift, Class, Driver, Start, Kart, Licence, Mii, Records, Loading, Main, SinglePlayer };
 inline constexpr unsigned kDriverRoster[] = {6, 1, 8, 14, 0, 7, 10, 16, 11, 2, 9, 3};
 inline constexpr std::array<uint8_t, 24> kAllDrivers = {
     6, 12, 8, 13, 1, 14, 4, 5,
@@ -32,6 +33,7 @@ struct LicenceCard {
     std::array<char, 11> name{};
     std::array<uint8_t, 8> miiId{};
     std::array<uint8_t, 4> completed{};
+    std::array<std::array<uint8_t, 8>, 4> medals{};
     uint8_t cupUnlocks = 0x33;
     bool mirror = false;
     bool occupied = false;
@@ -40,6 +42,18 @@ struct CupResult {
     uint8_t trophy = 0, rank = 0;
     bool played = false;
 };
+struct LicenceNameView {
+    static constexpr unsigned kWidth = 512, kBandHeight = 64;
+    struct Name {
+        int left = 0;
+        unsigned width = 0, advance = 0;
+    };
+    std::array<Name, 4> names{};
+    unsigned fontWidth = 0, fontHeight = 0;
+    alignas(64) std::array<uint16_t, kWidth * kBandHeight * 4> pixels{};
+};
+bool PrepareLicenceNames(std::FILE& font,
+                         const std::array<std::array<char16_t, 11>, 4>& names, LicenceNameView& view);
 struct MenuExtras {
     std::array<CupResult, 8> cupResults;
     KartView kart;
@@ -47,7 +61,10 @@ struct MenuExtras {
     LicenceCard licence;
     std::array<LicenceCard, 4> licences{};
     std::span<const uint8_t> licenceView{};
+    std::span<const uint8_t> guestView{};
     std::span<const uint8_t> movieFrame{};
+    std::span<const uint8_t> modeView{};
+    const LicenceNameView* licenceNames = nullptr;
     unsigned miiCount = 0, miiTab = 0;
     unsigned miiPortraits = 0;
 };
@@ -58,7 +75,20 @@ inline constexpr unsigned kLicenceViewBytes = kLicenceViewHeader + 2 * kLicenceT
 inline constexpr unsigned kLicencePortraitHeader = 64, kLicencePortraitTile = 128, kLicencePortraitExtent = 96;
 inline constexpr unsigned kLicencePortraitViewBytes = kLicenceViewBytes + kLicencePortraitHeader +
                                                      4 * kLicencePortraitTile * kLicencePortraitTile * 4;
+inline constexpr unsigned kLicenceMedalBytes = 64;
+constexpr bool LicenceHasMedalData(unsigned bytes)
+{
+    return bytes == kLicenceViewBytes + kLicenceMedalBytes ||
+           bytes == kLicencePortraitViewBytes + kLicenceMedalBytes;
+}
+constexpr bool IsLicenceViewSize(unsigned bytes)
+{
+    return bytes == kLicenceViewBytes || bytes == kLicencePortraitViewBytes || LicenceHasMedalData(bytes);
+}
 bool ValidateLicenceView(std::span<const uint8_t> view);
+inline constexpr unsigned kGuestViewHeader = 64, kGuestViewWidth = 512, kGuestViewHeight = 256;
+inline constexpr unsigned kGuestViewBytes = kGuestViewHeader + kGuestViewWidth * kGuestViewHeight * 4;
+
 inline constexpr unsigned kClassSwitchAvailable = 1u << 8;
 
 enum class CupAction { None, Confirm, Back };
@@ -87,6 +117,23 @@ inline constexpr unsigned kCupLabelCount = 79, kCupLabelStride = 64;
 inline constexpr unsigned kCupUiTextureOffset = 16 + 96 + kCupLabelCount * kCupLabelStride;
 inline constexpr unsigned kDriftStillOffset = kCupUiTextureOffset + kCupUiWidth * kCupUiHeight * 2;
 inline constexpr unsigned kDriftStillWidth = 128, kDriftStillHeight = 32;
+inline constexpr unsigned kModeViewHeader = 192, kModeStateHeader = 640;
+inline constexpr unsigned kModeStateBytes = kModeStateHeader + kLicenceTextureBytes;
+inline constexpr unsigned kModeMaxControls = 8;
+inline constexpr unsigned kClassViewVariants = 5;
+constexpr unsigned ModeControlCount(MenuScreen screen) { return screen == MenuScreen::Main ? 8 : 4; }
+constexpr unsigned ModeViewBytes(MenuScreen screen)
+{
+    return kModeViewHeader + kLicenceTextureBytes + ModeControlCount(screen) * kModeStateBytes;
+}
+bool ValidateModeView(std::span<const uint8_t> view, MenuScreen screen);
+constexpr unsigned ClassViewBytes(unsigned rows)
+{
+    return kModeViewHeader + kLicenceTextureBytes + kClassViewVariants * rows * kModeStateBytes;
+}
+bool ValidateClassView(std::span<const uint8_t> view, unsigned rows);
+unsigned MoveModeFocus(std::span<const uint8_t> view, unsigned focus, int horizontal, int vertical);
+
 inline constexpr unsigned kMenuMovieWidth = 256, kMenuMovieHeight = 128, kMenuMovieHeader = 64;
 inline constexpr unsigned kMenuMovieFrameBytes = kMenuMovieWidth * kMenuMovieHeight * sizeof(uint16_t);
 inline constexpr unsigned kCupUiBytes = kDriftStillOffset + kDriftStillWidth * kDriftStillHeight * 2;

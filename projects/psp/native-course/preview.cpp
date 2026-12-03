@@ -36,13 +36,19 @@
 #include "race-log.h"
 #if MKW_PSP_QA_DIRECT_COURSE
 #include "qa-direct-course.h"
+#include <Common.hh>
+#include <string_view>
 #endif
 #if MKW_PSP_RACE_BENCH
 #include "race-bench-route.h"
 #endif
 #if MKW_PSP_KINOKO
 #include "kinoko-drive.h"
+#if MKW_PSP_FARM_ACTORS
+#include "farm-actors.h"
+#endif
 #include "race-hud-details.h"
+#include "race-lakitu.h"
 #include "race-leaderboard.h"
 #include "race-pause.h"
 #endif
@@ -874,6 +880,40 @@ constexpr GrandPrixCourse MushroomCup[]{
     {4, "courses/factory/course.psp", "courses/factory/race.ui", "Race/Course/factory_course.szs", "courses/factory/rival.route"},
 };
 
+#if MKW_PSP_QA_DIRECT_COURSE
+constexpr GrandPrixCourse DirectOnlyCourses[]{
+    {unsigned(Kinoko::Course::Wario_Gold_Mine),
+     "courses/truck_course/course.psp", "courses/truck_course/race.ui",
+     "Race/Course/truck_course.szs", "courses/truck_course/rival.route"},
+    {unsigned(Kinoko::Course::GCN_Peach_Beach),
+     "courses/old_peach_gc/course.psp", "courses/old_peach_gc/race.ui",
+     "Race/Course/old_peach_gc.szs", "courses/old_peach_gc/rival.route"},
+    {unsigned(Kinoko::Course::DS_Yoshi_Falls),
+     "courses/old_falls_ds/course.psp", "courses/old_falls_ds/race.ui",
+     "Race/Course/old_falls_ds.szs", "courses/old_falls_ds/rival.route"},
+    {unsigned(Kinoko::Course::N64_Sherbet_Land),
+     "courses/old_sherbet_64/course.psp", "courses/old_sherbet_64/race.ui",
+     "Race/Course/old_sherbet_64.szs", "courses/old_sherbet_64/rival.route"},
+    {unsigned(Kinoko::Course::N64_Bowsers_Castle),
+     "courses/old_koopa_64/course.psp", "courses/old_koopa_64/race.ui",
+     "Race/Course/old_koopa_64.szs", "courses/old_koopa_64/rival.route"},
+};
+
+constexpr bool ArchiveMatchesCourse(const GrandPrixCourse& course)
+{
+    constexpr std::string_view prefix = "Race/Course/";
+    constexpr std::string_view suffix = ".szs";
+    const std::string_view archive = course.archive;
+    return course.id < std::size(Kinoko::COURSE_NAMES) &&
+        archive.starts_with(prefix) && archive.ends_with(suffix) &&
+        archive.substr(prefix.size(), archive.size() - prefix.size() - suffix.size()) ==
+            Kinoko::COURSE_NAMES[course.id];
+}
+
+static_assert(std::all_of(std::begin(MushroomCup), std::end(MushroomCup), ArchiveMatchesCourse));
+static_assert(std::all_of(std::begin(DirectOnlyCourses), std::end(DirectOnlyCourses), ArchiveMatchesCourse));
+#endif
+
 enum class RaceAction { ReturnToLicence, NextRace };
 
 bool FileAvailable(const char* path)
@@ -900,7 +940,8 @@ bool HasSuccessor(const GrandPrixSession& cup)
 }
 }
 
-static bool RunDrive(const PspRaceRequest& request, [[maybe_unused]] GrandPrixSession& cup,
+static bool RunDrive(const PspRaceRequest& request, const GrandPrixCourse& course,
+                     [[maybe_unused]] GrandPrixSession& cup,
                      [[maybe_unused]] RaceAction& action)
 #else
 static bool RunPreview()
@@ -909,10 +950,10 @@ static bool RunPreview()
 #if MKW_PSP_NATIVE_DRIVE
     const auto loadStarted = sceKernelGetSystemTimeLow();
     const RaceLogSession logSession;
-    const auto& course = MushroomCup[cup.round];
 #if MKW_PSP_KINOKO
     KinokoDrive driving;
     RaceHud hud;
+    RaceLakitu lakitu;
     RacePause pause;
     if (!hud.Load(course.hud) || !pause.Load()) return false;
 #else
@@ -1009,6 +1050,13 @@ static bool RunPreview()
     const bool drivingLoaded = driving.Load(start, yaw, race, rivalSlot ? rivalDriver : -1,
                                             course.id, course.archive, course.rival);
     if (!driving.HasRival()) rivalSlot = 0;
+#if MKW_PSP_FARM_ACTORS
+    FarmActors farmActors;
+    if (drivingLoaded && course.id == 1 && !farmActors.Load("courses/farm/actors.psp")) {
+        RaceLog("farm-actors-load-failed path=courses/farm/actors.psp\n");
+        return false;
+    }
+#endif
 #else
     const bool drivingLoaded = driving.Load(start, yaw, race);
 #endif
@@ -1021,6 +1069,7 @@ static bool RunPreview()
         return false;
     }
 #if MKW_PSP_KINOKO
+    lakitu.Load();
     const unsigned frontWheelCount[] = {
         driving.FrontWheelCount(0), rivalSlot ? driving.FrontWheelCount(1) : 0,
     };
@@ -1333,6 +1382,7 @@ static bool RunPreview()
 #endif
         SceCtrlData input{};
 #if MKW_PSP_NATIVE_DRIVE
+        if (PspHomeExitRequested()) break;
         unsigned pressed = 0;
 #if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
         const bool probing = inputGap && driving.State().stage == 2 && driving.RaceTimeMs() >= 1001;
@@ -1528,6 +1578,9 @@ static bool RunPreview()
             }
 #endif
             driving.Step(input);
+#if MKW_PSP_KINOKO
+            lakitu.Step(driving.State(), driving.LakituState(), driving.RaceTimeMs());
+#endif
             ++textureTick;
 #if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
             if (launchHoldAt >= 0 && stage != 0 && remaining >= -140)
@@ -1621,6 +1674,14 @@ static bool RunPreview()
 #endif
         uint32_t material = UINT32_MAX;
         bool scrollingTexture = false;
+#if MKW_PSP_FARM_ACTORS
+        const FarmActors::View actorView{
+            frustum.eye, frustum.forward, frustum.right, frustum.up,
+            frustum.tanHalfFov * Aspect, frustum.tanHalfFov,
+        };
+        bool farmOpaquePending = course.id == 1;
+        farmActors.BeginFrame();
+#endif
 #if MKW_PSP_NATIVE_DRIVE
         unsigned modelPart = 0;
         unsigned drawingKart = 0;
@@ -1699,6 +1760,21 @@ static bool RunPreview()
 #endif
             const auto& batch = batches[i];
             const auto flags = batch.material >> 16;
+#if MKW_PSP_FARM_ACTORS
+            if ((flags & Blend) && farmOpaquePending) {
+                farmOpaquePending = false;
+                if (scrollingTexture) {
+                    sceGuTexOffset(0, 0);
+                    scrollingTexture = false;
+                }
+                const unsigned farmTriangles = farmActors.Draw(actorView, false);
+                if (farmTriangles) {
+                    material = UINT32_MAX;
+                    drawingKart = modelPart = 0;
+                    triangles += farmTriangles;
+                }
+            }
+#endif
 #if MKW_PSP_NATIVE_DRIVE
             unsigned kartOwner = (flags & Kart) ? 1 : 0;
 #endif
@@ -1893,8 +1969,15 @@ static bool RunPreview()
             triangles += batch.count / 3;
         }
         if (scrollingTexture) sceGuTexOffset(0, 0);
+#if MKW_PSP_FARM_ACTORS
+        if (course.id == 1) {
+            if (farmOpaquePending) triangles += farmActors.Draw(actorView, false);
+            triangles += farmActors.Draw(actorView, true);
+        }
+#endif
 #if MKW_PSP_NATIVE_DRIVE
 #if MKW_PSP_KINOKO
+        if (!results) lakitu.Draw(kart, frustum.right, frustum.up);
         const bool endMenu = results && resultStage == ResultStage::EndMenu;
         if (endMenu) {
             pause.Draw(false, false, true, finalRound, canAdvance);
@@ -2056,47 +2139,51 @@ static bool RunPreview()
 #if MKW_PSP_QA_DIRECT_COURSE
 bool PspDirectCourseQa::Run(const Selection& selection)
 {
-    for (unsigned round = 0; round < std::size(MushroomCup); ++round) {
-        const auto& course = MushroomCup[round];
-        if (course.id != selection.course) continue;
-        for (const char* path : {course.mesh, course.hud, course.archive, course.rival,
+    GrandPrixSession cup;
+    cup.singleRace = true;
+    const auto matchesId = [&](const GrandPrixCourse& candidate) { return candidate.id == selection.course; };
+    const auto* course = std::find_if(std::begin(MushroomCup), std::end(MushroomCup), matchesId);
+    if (course != std::end(MushroomCup)) {
+        cup.round = unsigned(course - std::begin(MushroomCup));
+    } else {
+        course = std::find_if(std::begin(DirectOnlyCourses), std::end(DirectOnlyCourses), matchesId);
+        if (course == std::end(DirectOnlyCourses)) {
+            std::puts("qa-direct-course unknown-course");
+            return false;
+        }
+    }
+    for (const char* path : {course->mesh, course->hud, course->archive, course->rival,
                                  "Race/Common.szs", "pause.ui"
 #if MKW_PSP_KART_BANK
                                  , "karts.psp"
 #endif
-        }) {
-            if (!FileAvailable(path)) {
-                std::printf("qa-direct-course course-pack-missing path=%s\n", path);
-                return false;
-            }
-        }
-        for (const char* path : {"Race/Common.szs", course.archive}) {
-            if (!IsPackedPhysicsArchive(path)) {
-                std::printf("qa-direct-course invalid-physics-archive path=%s\n", path);
-                return false;
-            }
-        }
-        if (!RaceBenchRoute().Load(course.rival)) {
-            std::printf("qa-direct-course invalid-rival-route path=%s\n", course.rival);
+    }) {
+        if (!FileAvailable(path)) {
+            std::printf("qa-direct-course course-pack-missing path=%s\n", path);
             return false;
         }
-        GrandPrixSession cup;
-        cup.round = round;
-        cup.singleRace = true;
-        auto action = RaceAction::ReturnToLicence;
-        return RunDrive(selection.race, cup, action);
     }
-    std::puts("qa-direct-course unknown-course");
-    return false;
+    for (const char* path : {"Race/Common.szs", course->archive}) {
+        if (!IsPackedPhysicsArchive(path)) {
+            std::printf("qa-direct-course invalid-physics-archive path=%s\n", path);
+            return false;
+        }
+    }
+    if (!RaceBenchRoute().Load(course->rival)) {
+        std::printf("qa-direct-course invalid-rival-route path=%s\n", course->rival);
+        return false;
+    }
+    auto action = RaceAction::ReturnToLicence;
+    return RunDrive(selection.race, *course, cup, action);
 }
 #endif
 
 bool PspRunLuigiDrive(const PspRaceRequest& request)
 {
     GrandPrixSession cup;
-    for (; cup.round < std::size(MushroomCup); ++cup.round) {
+    for (; !PspHomeExitRequested() && cup.round < std::size(MushroomCup); ++cup.round) {
         auto action = RaceAction::ReturnToLicence;
-        if (!RunDrive(request, cup, action)) return false;
+        if (!RunDrive(request, MushroomCup[cup.round], cup, action)) return false;
         if (action != RaceAction::NextRace) return true;
     }
     return true;

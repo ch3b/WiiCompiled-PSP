@@ -339,11 +339,28 @@ course, named driver and vehicle. For example, `1 0 7` selects Moo Moo
 Meadows and the Mario/Mach Bike pair. The pair must be present in the
 package and have matching weight classes.
 
-The runner uses the same assets as the installed Mushroom Cup courses.
-Course IDs are `8` (Luigi Circuit), `1` (Moo Moo Meadows), `2` (Mushroom
-Gorge) and `4` (Toad’s Factory). Build the desired successor asset with
-`PSP_GP_SUCCESSORS` using its archive stem (`farm`, `kinoko` or
-`factory`). Each direct launch ends after the selected race. Request
+Mushroom Cup course IDs are `8` (Luigi Circuit), `1` (Moo Moo Meadows),
+`2` (Mushroom Gorge) and `4` (Toad’s Factory). Build the desired successor
+with `PSP_GP_SUCCESSORS` (`farm`, `kinoko` or `factory`).
+Set `PSP_QA_EXTRA_COURSES` to a space-separated list of archive stems
+to include extra courses for direct launches.
+
+| Archive stem | Course | ID |
+| --- | --- | --- |
+| `truck_course` | Wario’s Gold Mine | `7` |
+| `old_peach_gc` | GCN Peach Beach | `16` |
+| `old_falls_ds` | DS Yoshi Falls | `20` |
+| `old_sherbet_64` | N64 Sherbet Land | `27` |
+| `old_koopa_64` | N64 Bowser’s Castle | `28` |
+
+Each direct launch ends after the selected race. Request
 and package errors are written to `luigi-physics.log`. Remove the request
 file to start at the usual menu. The release build omits the request
 reader and selector.
+
+Build with `PSP_FARM_ACTORS=1` and a patched Kinoko checkout to include the
+optional Moo Moo Meadows actor pass. When the Farm course is present,
+the build cooks its original cow, mole and hole meshes and CHR0 clips
+into `courses/farm/actors.psp`. The pass draws from native actor state
+and collision visibility. It can be tested through a direct request or
+through the usual Next Race transition.

@@ -54,7 +54,7 @@ def sections(data, start, count):
         start += size
 
 
-def messages(data):
+def messages(data, *, keep_scales=False):
     if bytes(data[:8]) != b"MESGbmg1" or data[16] != 2:
         raise ValueError("expected UTF-16 BMG")
     chunks = dict(sections(data, 32, struct.unpack_from(">I", data, 12)[0]))
@@ -69,11 +69,16 @@ def messages(data):
                 size = dat[at + 2]
                 if size < 4 or size % 2:
                     raise ValueError("invalid BMG control")
+                if keep_scales and size == 8 and bytes(dat[at + 3:at + 6]) == b"\0\0\0":
+                    text.append(struct.unpack_from(">H", dat, at + 6)[0] / 100)
                 at += size
             else:
                 text.append(chr(code))
                 at += 2
-        yield ident, "".join(text)
+        if keep_scales:
+            yield ident, text
+        else:
+            yield ident, "".join(text)
 
 
 def texel(data, offset, width, x, y, block_width, block_height, bytes_per_pixel):
@@ -83,13 +88,24 @@ def texel(data, offset, width, x, y, block_width, block_height, bytes_per_pixel)
     return offset + pixel * bytes_per_pixel
 
 
+def rgb5a3_to_4444(pixel):
+    if pixel & 0x8000:
+        return 0xf000 | (pixel >> 11 & 15) | (pixel >> 6 & 15) << 4 | (pixel >> 1 & 15) << 8
+    alpha = ((pixel >> 12) * 15 + 3) // 7
+    return (alpha << 12) | (pixel >> 8 & 15) | (pixel & 0xf0) | (pixel & 15) << 8
+
+
 def texture(data):
     header = struct.unpack_from(">I", data, 12)[0]
     h, w, fmt, at = struct.unpack_from(">HHII", data, header)
-    if fmt not in (2, 3, 4, 5):
-        raise ValueError("expected IA4, IA8, RGB565 or RGB5A3 menu texture")
+    if fmt not in (0, 2, 3, 4, 5):
+        raise ValueError("expected I4, IA4, IA8, RGB565 or RGB5A3 menu texture")
 
     def read(x, y):
+        if fmt == 0:
+            pixel = texel(data, 0, w, x, y, 8, 8, 1)
+            value = data[at + pixel // 2] >> (0 if pixel & 1 else 4)
+            return (value & 15) * 0x1111
         if fmt == 2:
             v = data[texel(data, at, w, x, y, 8, 4, 1)]
             return ((v & 0xf0) << 8) | (v & 15) * 0x111
@@ -99,9 +115,7 @@ def texture(data):
             return (v >> 12) << 12 | ((v & 255) * 15 + 127) // 255 * 0x111
         if fmt == 4:
             return 0xf000 | (v >> 12) | ((v >> 7 & 15) << 4) | ((v >> 1 & 15) << 8)
-        if v & 0x8000:
-            return ((v >> 11) & 15) | ((v >> 6 & 15) << 4) | ((v >> 1 & 15) << 8) | 0xf000
-        return (v >> 8 & 15) | ((v >> 4 & 15) << 4) | ((v & 15) << 8) | (((v >> 12) * 15 + 3) // 7 << 12)
+        return rgb5a3_to_4444(v)
 
     return w, h, read
 

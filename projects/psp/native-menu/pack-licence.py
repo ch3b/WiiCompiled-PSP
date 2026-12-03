@@ -26,6 +26,71 @@ def atlas_picture(art, layer, x, y, width, height):
         art[at:at + width] = pixels[row * width:(row + 1) * width]
 
 
+def controller_glyph(font, code):
+    """Return the colored source glyph in trimmed, linear PSP ABGR4444."""
+    resource = dict(chunks(font))
+    cw, ch, _, _, sheet_bytes, sheets, fmt, cols, rows, sheet_w, _, sheet = struct.unpack_from(
+        ">4BI6HI", resource[b"TGLP"])
+    cmap = resource[b"CMAP"]
+    count = struct.unpack_from(">H", cmap, 12)[0]
+    glyph = dict(struct.iter_unpack(">HH", cmap[14:14 + 4 * count]))[code]
+    sheet_index, cell = divmod(glyph, cols * rows)
+    if fmt != 5 or sheet_index >= sheets:
+        raise ValueError("invalid source controller glyph")
+    x = (cw + 1) * (cell % cols) + 1
+    y = (ch + 1) * (cell // cols) + 1
+    pixels = []
+    convert = _cup["rgb5a3_to_4444"]
+    for row in range(ch):
+        for col in range(cw):
+            at = _cup["texel"](font, sheet + sheet_index * sheet_bytes, sheet_w, x + col, y + row, 4, 4, 2)
+            pixels.append(convert(struct.unpack_from(">H", font, at)[0]))
+    used = [(i % cw, i // cw) for i, color in enumerate(pixels) if color >> 12]
+    left, top = (min(axis) for axis in zip(*used))
+    right, bottom = (max(axis) + 1 for axis in zip(*used))
+    width, height = right - left, bottom - top
+    cropped = [pixels[y * cw + x] for y in range(top, bottom) for x in range(left, right)]
+    return width, height, cw, ch, cropped
+
+
+def licence_medals(title, layouts, art):
+    columns = tuple(f"{index:02}".encode() for index in range(8))
+    rows = (b"cc50", b"cc100", b"cc150", b"cc_mirror")
+    top, bottom = layouts
+
+    def grid(layout):
+        transforms = pane_transforms(layout)
+        frame_x, frame_y, frame_sx, frame_sy = transforms[b"waku"]
+        result = []
+        for row in rows:
+            positions = []
+            for column in columns:
+                stamp = row + b"_" + column
+                layer = picture(layout, title, "button/timg/", stamp, transforms[stamp])
+                x, y, w, h = layer[0]
+                positions.append(((x - frame_x) / frame_sx, (y - frame_y) / frame_sy,
+                                  w / frame_sx, h / frame_sy))
+            result.append(positions)
+        return result
+
+    bounds = grid(top)
+    w, h = bounds[0][0][2:]
+    xs = [cell[0] for cell in bounds[0]]
+    ys = [row[0][1] for row in bounds]
+    for layout in (bounds, grid(bottom)):
+        for row, y in zip(layout, ys, strict=True):
+            for cell, x in zip(row, xs, strict=True):
+                if any(not math.isclose(a, b, abs_tol=0.001) for a, b in zip(cell, (x, y, w, h))):
+                    raise ValueError("unexpected Licence medal pane grid")
+    transform = pane_transforms(top)
+    stamp = picture(top, title, "button/timg/", b"cc50_00", transform[b"cc50_00"])
+    for index, name in enumerate((b"gold_color", b"silver_color", b"bronze_color")):
+        palette = picture(top, title, "button/timg/", name, transform[name])[2]
+        layer = (*stamp[:2], palette, *stamp[3:])
+        atlas_picture(art, layer, 144 + 16 * index, 192, 10, 10)
+    return struct.pack("<8s14f", b"WCLMED01", w, h, *xs, *ys)
+
+
 def chrome(title, canvas_width, image_width):
     layers = []
     padding = (image_width - canvas_width) / 2
@@ -71,14 +136,14 @@ def backdrop(english, title):
     return canvas[4], canvas_height, image_width, pixels
 
 
-def authored_scale(data):
+def authored_scale(data, target=b"null_all"):
     clip = dict(chunks(data))[b"pai1"]
     _, _, count, offsets = struct.unpack_from(">H2xHHI", clip)
     for i in range(count):
-        target = struct.unpack_from(">I", clip, offsets - 8 + 4 * i)[0] - 8
-        if bytes(clip[target:target + 20]).split(b"\0", 1)[0] != b"null_all":
+        entry = struct.unpack_from(">I", clip, offsets - 8 + 4 * i)[0] - 8
+        if bytes(clip[entry:entry + 20]).split(b"\0", 1)[0] != target:
             continue
-        info = target + struct.unpack_from(">I", clip, target + 24)[0]
+        info = entry + struct.unpack_from(">I", clip, entry + 24)[0]
         if bytes(clip[info:info + 4]) == b"RLPA":
             track = info + struct.unpack_from(">I", clip, info + 8)[0]
             _, kind, mode, keys, key = struct.unpack_from(">BBBxH2xI", clip, track)
@@ -134,6 +199,34 @@ def bake_label(font, label, font_size, material, art, x, y):
     return width, height
 
 
+def decode_portrait(path, decoder, encoded, decoded):
+    extent = 96
+    raw = path.read_bytes()
+    if raw[:6] != struct.pack("<3H", extent, extent, 5) or len(raw) != 6 + extent * extent * 2:
+        raise ValueError(f"expected a captured 96x96 RGB5A3 portrait: {path}")
+    encoded.write_bytes(raw[6:])
+    subprocess.run([decoder, "5", str(extent), str(extent), encoded, decoded], check=True)
+    rgba = decoded.read_bytes()
+    if len(rgba) != extent * extent * 4:
+        raise ValueError("unexpected RGBA8888 portrait size")
+    return rgba
+
+
+def guest_atlas(directory, decoder):
+    extent, pitch, width, height = 96, 128, 512, 256
+    pixels = bytearray(width * height * 4)
+    with tempfile.TemporaryDirectory() as tmp:
+        encoded = Path(tmp) / "portrait.gx"
+        decoded = Path(tmp) / "portrait.rgba"
+        for index in range(6):
+            rgba = decode_portrait(directory / f"guest-{index}.gx", decoder, encoded, decoded)
+            x, y = (index % 4) * pitch, (index // 4) * pitch
+            for row in range(extent):
+                at = ((y + row) * width + x) * 4
+                pixels[at:at + extent * 4] = rgba[row * extent * 4:(row + 1) * extent * 4]
+    return b"WCMIIG01".ljust(64, b"\0") + pixels
+
+
 def profile_atlas(save, portraits, decoder):
     """Convert captured EGG::CapTexture RGB5A3 portraits using the existing host decoder."""
     data = save.read_bytes()
@@ -156,14 +249,7 @@ def profile_atlas(save, portraits, decoder):
             ident = data[start + 48:start + 56]
             if data[start + 8:start + 12] != b"RKPD" or len(ident) != 8 or not any(ident):
                 raise ValueError(f"missing Mii ID for Licence slot {slot}")
-            raw = Path(path).read_bytes()
-            if raw[:6] != struct.pack("<3H", extent, extent, 5) or len(raw) != 6 + extent * extent * 2:
-                raise ValueError(f"expected a captured 96x96 RGB5A3 portrait for Licence slot {slot}")
-            encoded.write_bytes(raw[6:])
-            subprocess.run([decoder, "5", str(extent), str(extent), encoded, decoded], check=True)
-            rgba = decoded.read_bytes()
-            if len(rgba) != extent * extent * 4:
-                raise ValueError("unexpected RGBA8888 portrait size")
+            rgba = decode_portrait(Path(path), decoder, encoded, decoded)
             header[8 + slot * 8:16 + slot * 8] = ident
             for row in range(extent):
                 at = (slot * pitch + row) * pitch * 4
@@ -272,6 +358,9 @@ def pack(ui, out, profiles=b""):
     atlas_picture(art, portrait, 448, 128, 64, 64)
     geometry.extend(((left - frame_x) / frame_sx, (upper - frame_y) / frame_sy,
                      portrait_w / frame_sx, portrait_h / frame_sy))
+    geometry.extend((0, 0))  # Reserved fields keep existing Licence views readable.
+    geometry.append(pane(top, b"player")[1][4])
+    medals = licence_medals(title, (top, bottom), art)
     header = b"WCLCV002" + struct.pack("<" + "f" * len(geometry), *geometry)
     if len(header) > HEADER:
         raise ValueError("Licence geometry exceeds its view header")
@@ -281,6 +370,7 @@ def pack(ui, out, profiles=b""):
         for pixels in (background, art):
             file.write(struct.pack("<" + "H" * len(pixels), *pixels))
         file.write(profiles)
+        file.write(medals)
 
 
 if __name__ == "__main__":
@@ -290,10 +380,17 @@ if __name__ == "__main__":
     parser.add_argument("--profile-save", type=Path)
     parser.add_argument("--profile-portrait", nargs=2, metavar=("SLOT", "GX_CAPTURE"),
                         action="append", default=[])
+    parser.add_argument("--guest-portraits", type=Path, help="directory of six supplied guest captures")
+    parser.add_argument("--guest-output", type=Path, help="optional native guest portrait atlas")
     parser.add_argument("--decode-texture", type=Path, help="host decoder from the native PSP build")
     args = parser.parse_args()
     if args.profile_portrait and not (args.profile_save and args.decode_texture):
         parser.error("--profile-portrait requires --profile-save and --decode-texture")
+    if any((args.guest_portraits, args.guest_output)) and not all(
+            (args.guest_portraits, args.guest_output, args.decode_texture)):
+        parser.error("guest portraits require --guest-portraits, --guest-output and --decode-texture")
+    if args.guest_portraits:
+        args.guest_output.write_bytes(guest_atlas(args.guest_portraits, args.decode_texture))
     profiles = (profile_atlas(args.profile_save, args.profile_portrait, args.decode_texture)
                 if args.profile_portrait else b"")
     pack(args.ui_directory, args.output, profiles)
