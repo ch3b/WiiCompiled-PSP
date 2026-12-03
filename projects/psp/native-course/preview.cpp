@@ -1158,12 +1158,16 @@ static bool RunPreview()
             break;
         }
     }
+    unsigned pauseVramStart = 0, pauseVramEnd = 0;
     if (reserveOrderedArenasFirst) {
         KinokoDrive::PrepareOrderedPhysicsArena("after-course-before-hud", false);
-        if (!hud.Load(course.hud, &uiVram) || !pause.Load(&uiVram)) {
+        const bool hudLoaded = hud.Load(course.hud, &uiVram);
+        pauseVramStart = (uiVram.next + 63u) & ~63u;
+        if (!hudLoaded || !pause.Load(&uiVram)) {
             RaceLog("ordered-hud-allocation-failed\n");
             return false;
         }
+        pauseVramEnd = uiVram.next;
         RaceLog("ordered-hud-vram bytes=%u world_cache_bytes=%u\n", uiVram.next - firstTexture,
                 uiVram.limit - uiVram.next);
         KinokoDrive::PrepareOrderedPhysicsArena("after-hud", false);
@@ -1264,9 +1268,31 @@ static bool RunPreview()
 #endif
     unsigned textureAt = 2 * FrameBytes + DepthBytes;
 #if MKW_PSP_KINOKO
-    if (reserveOrderedArenasFirst) textureAt = uiVram.next;
+    const bool reusePauseVram = drawOrderedField && reserveOrderedArenasFirst &&
+        pauseVramStart < pauseVramEnd;
+    if (reserveOrderedArenasFirst) textureAt = reusePauseVram ? pauseVramStart : uiVram.next;
+    bool pauseOwnsWorkspace = false;
+    const auto inPauseWorkspace = [&](uintptr_t address) {
+        return reusePauseVram && address >= vram + pauseVramStart && address < vram + pauseVramEnd;
+    };
 #endif
-    const auto vramSize = sceGeEdramGetSize();
+    const unsigned edramBytes = sceGeEdramGetSize();
+    const unsigned thirdFrameOffset = edramBytes - FrameBytes;
+#if MKW_PSP_KINOKO
+    const bool tripleBuffer = reusePauseVram && thirdFrameOffset >= uiVram.next;
+#else
+    constexpr bool tripleBuffer = false;
+#endif
+    const unsigned vramSize = tripleBuffer ? thirdFrameOffset : edramBytes;
+    unsigned pendingFrame = UINT32_MAX;
+    const auto currentFrame = [&]() -> unsigned {
+        void* address = nullptr;
+        int stride = 0, format = 0;
+        if (sceDisplayGetFrameBuf(&address, &stride, &format, PSP_DISPLAY_SETBUF_IMMEDIATE) < 0)
+            return UINT32_MAX;
+        constexpr uintptr_t AddressMask = 0x1fffffffu;
+        return (reinterpret_cast<uintptr_t>(address) & AddressMask) - (vram & AddressMask);
+    };
 #if MKW_PSP_KINOKO
     const unsigned kartGeometryBase = (textureAt + 15u) & ~15u;
     std::array<uint16_t, MaxBatches> residentKartVertices{}, residentKartIndices{};
@@ -1372,6 +1398,10 @@ static bool RunPreview()
     sceGuFinish();
     sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
     sceGuDisplay(GU_TRUE);
+#if MKW_PSP_NATIVE_DRIVE
+    if (tripleBuffer)
+        RaceLog("race-triple-buffer active=1 front=%x third=%x\n", currentFrame(), thirdFrameOffset);
+#endif
 
     unsigned frames = 0, renderTotal = 0, textureTick = 0;
     uint32_t windowStart = sceKernelGetSystemTimeLow();
@@ -1718,6 +1748,38 @@ static bool RunPreview()
         if (pressed & PSP_CTRL_CIRCLE) break;
 #endif
 #if MKW_PSP_NATIVE_DRIVE
+#if MKW_PSP_KINOKO
+        if (reusePauseVram && pauseOwnsWorkspace != (pause.Active() || results)) {
+            pauseOwnsWorkspace = pause.Active() || results;
+            const auto start = sceKernelGetSystemTimeLow();
+            if (pauseOwnsWorkspace) {
+                if (!pause.RestoreBorrowedAtlas()) {
+                    RaceLog("pause-edram-atlas-restore-failed\n");
+                    break;
+                }
+            } else {
+                const auto copy = [&](uintptr_t target, unsigned offset, unsigned bytes) {
+                    if (inPauseWorkspace(target))
+                        std::memcpy(reinterpret_cast<void*>(target | 0x40000000u), payload + offset, bytes);
+                };
+                for (unsigned draw = 0; draw < drawCount; ++draw) {
+                    const auto i = drawBatches[draw];
+                    const auto& batch = batches[i];
+                    if (residentKartVertices[i])
+                        copy(residentAddress(residentKartVertices[i]), batch.vertices,
+                                (batchMaxIndex[i] + 1u) * sizeof(Vertex));
+                    if (residentKartIndices[i])
+                        copy(residentAddress(residentKartIndices[i]), batch.indices,
+                                batch.count * sizeof(uint16_t));
+                }
+                for (unsigned i = 0; i < header.textureCount; ++i)
+                    copy(reinterpret_cast<uintptr_t>(textureData[i]), textures[i].offset,
+                            TextureBytes(textures[i]));
+            }
+            RaceLog("pause-edram-owner pause=%u us=%u\n", unsigned(pauseOwnsWorkspace),
+                    sceKernelGetSystemTimeLow() - start);
+        }
+#endif
         const auto now = sceKernelGetSystemTimeLow();
 #if MKW_PSP_KINOKO
         if (results) {
@@ -1846,6 +1908,21 @@ static bool RunPreview()
                               std::tan(fov * 0.00872664626f)};
         const auto renderStart = sceKernelGetSystemTimeLow();
 #if MKW_PSP_NATIVE_DRIVE
+        unsigned renderFrame = 0;
+        if (tripleBuffer) {
+            const unsigned displayedFrame = currentFrame();
+            if (displayedFrame == UINT32_MAX) {
+                RaceLog("race-triple-buffer-readback-failed\n");
+                break;
+            }
+            for (const unsigned candidate : {0u, FrameBytes, thirdFrameOffset}) {
+                if (candidate == displayedFrame || candidate == pendingFrame) continue;
+                renderFrame = candidate;
+                break;
+            }
+        }
+#endif
+#if MKW_PSP_NATIVE_DRIVE
         updateTotal += renderStart - now;
         Plane planes[5];
         GuardPlanes(frustum, planes);
@@ -1868,6 +1945,10 @@ static bool RunPreview()
         };
 #else
         sceGuStart(GU_DIRECT, list);
+#endif
+#if MKW_PSP_NATIVE_DRIVE
+        if (tripleBuffer)
+            sceGuDrawBufferList(FrameFormat, reinterpret_cast<void*>(renderFrame), Stride);
 #endif
         sceGuEnable(GU_TEXTURE_2D);
         sceGuTexFilter(GU_LINEAR, GU_LINEAR);
@@ -2129,6 +2210,10 @@ static bool RunPreview()
                     const unsigned levels = (tex.flags >> 1) & 3u;
                     sceGuTexMode(tex.flags & 1 ? GU_PSM_4444 : GU_PSM_5650, levels, 0, GU_TRUE);
                     auto* pixels = textureData[material & 0xffff];
+#if MKW_PSP_KINOKO
+                    if (pauseOwnsWorkspace && inPauseWorkspace(reinterpret_cast<uintptr_t>(pixels)))
+                        pixels = payload + tex.offset;
+#endif
                     for (unsigned mip = 0; mip <= levels; ++mip) {
                         const auto w = tex.width >> mip, h = tex.height >> mip;
                         sceGuTexImage(mip, w, h, w, pixels);
@@ -2215,9 +2300,11 @@ static bool RunPreview()
 #endif
             const void* indices = payload + batch.indices;
 #if MKW_PSP_KINOKO
-            if (residentKartVertices[i])
+            if (residentKartVertices[i] && !(pauseOwnsWorkspace &&
+                    inPauseWorkspace(residentAddress(residentKartVertices[i]))))
                 vertices = reinterpret_cast<const Vertex*>(residentAddress(residentKartVertices[i]));
-            if (residentKartIndices[i])
+            if (residentKartIndices[i] && !(pauseOwnsWorkspace &&
+                    inPauseWorkspace(residentAddress(residentKartIndices[i]))))
                 indices = reinterpret_cast<const void*>(residentAddress(residentKartIndices[i]));
 #endif
             sceGumDrawArray(primitive, VertexType | GU_INDEX_16BIT, batch.count, indices, vertices);
@@ -2307,9 +2394,31 @@ static bool RunPreview()
 #endif
 #endif
         renderTotal += sceKernelGetSystemTimeLow() - renderStart;
-        sceDisplayWaitVblankStart();
-        const auto displayed = drawBuffer;
-        drawBuffer = sceGuSwapBuffers();
+        auto displayed = drawBuffer;
+#if MKW_PSP_NATIVE_DRIVE
+        if (tripleBuffer) {
+            if (pendingFrame != UINT32_MAX && currentFrame() != pendingFrame)
+                sceDisplayWaitVblankStart();
+            if (pendingFrame != UINT32_MAX && currentFrame() != pendingFrame) {
+                RaceLog("race-triple-buffer-latch-failed pending=%x front=%x\n",
+                        pendingFrame, currentFrame());
+                break;
+            }
+            const auto address = reinterpret_cast<void*>(vram + renderFrame);
+            const int queued = sceDisplaySetFrameBuf(address, Stride, FrameFormat,
+                    PSP_DISPLAY_SETBUF_NEXTFRAME);
+            if (queued < 0) {
+                RaceLog("race-triple-buffer-queue-failed status=%08x\n", queued);
+                break;
+            }
+            pendingFrame = renderFrame;
+            displayed = reinterpret_cast<void*>(renderFrame);
+        } else
+#endif
+        {
+            sceDisplayWaitVblankStart();
+            drawBuffer = sceGuSwapBuffers();
+        }
 #if MKW_PSP_NATIVE_DRIVE
         lastTriangles = triangles;
         ++frames;

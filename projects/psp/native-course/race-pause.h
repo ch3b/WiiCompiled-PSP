@@ -36,6 +36,10 @@ public:
         borrowed_ = bool(vram);
         pixels_ = AllocateRaceUiTexture(vram, bytes);
         const unsigned regionCount = animatedChecker_ ? 18 : nativeText_ ? 17 : endMenu_ ? 10 : authored_ ? 7 : 9;
+        const auto readPixels = [&] {
+            textureFileOffset_ = ftell(file);
+            return textureFileOffset_ >= 0 && ReadRaceUiTexture(file, pixels_, bytes, borrowed_);
+        };
         const bool ok = pixels_ && headerRead && (authored_ || std::memcmp(magic, "WCPAUSE1", sizeof(magic)) == 0) &&
             fread(&width_, sizeof(width_), 1, file) == 1 && fread(&height_, sizeof(height_), 1, file) == 1 &&
             fread(points_, sizeof(points_), 1, file) == 1 &&
@@ -45,7 +49,7 @@ public:
                             fread(&questionScale_, sizeof(questionScale_), 1, file) == 1 &&
                             fread(&captionColor_, sizeof(captionColor_), 1, file) == 1)) &&
             (!endMenu_ || fread(endPoints_, sizeof(endPoints_), 1, file) == 1) &&
-            fread(regions_, sizeof(Region), regionCount, file) == regionCount && ReadRaceUiTexture(file, pixels_, bytes, borrowed_) &&
+            fread(regions_, sizeof(Region), regionCount, file) == regionCount && readPixels() &&
             (!animatedChecker_ || ReadChecker(file));
         if (ok && authored_) leaderboardOffset_ = ftell(file);
         fclose(file);
@@ -70,6 +74,18 @@ public:
         }
         if (!borrowed_) sceKernelDcacheWritebackRange(pixels_, bytes);
         return true;
+    }
+
+    // Reload only the immutable atlas. Its layout and pause state stay resident.
+    bool RestoreBorrowedAtlas() const
+    {
+        if (!borrowed_ || textureFileOffset_ < 0) return false;
+        auto* file = fopen("pause.ui", "rb");
+        if (!file) return false;
+        const bool ok = fseek(file, textureFileOffset_, SEEK_SET) == 0 &&
+            ReadRaceUiTexture(file, pixels_, textureWidth_ * Height * sizeof(uint16_t), true);
+        fclose(file);
+        return ok;
     }
 
     bool Active() const { return active_; }
@@ -306,6 +322,7 @@ private:
     unsigned checkerFrames_[10]{};
     unsigned drawnButtons_ = 0;
     uint32_t captionColor_ = 0xff202020;
+    long textureFileOffset_ = -1;
     uint16_t* pixels_ = nullptr;
     bool borrowed_ = false;
     long leaderboardOffset_ = 0;
