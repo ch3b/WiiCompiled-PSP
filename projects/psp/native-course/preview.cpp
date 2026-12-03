@@ -1267,7 +1267,47 @@ static bool RunPreview()
     if (reserveOrderedArenasFirst) textureAt = uiVram.next;
 #endif
     const auto vramSize = sceGeEdramGetSize();
-    // Keep the road resident even when authoring a larger texture set.
+#if MKW_PSP_KINOKO
+    const unsigned kartGeometryBase = (textureAt + 15u) & ~15u;
+    std::array<uint16_t, MaxBatches> residentKartVertices{}, residentKartIndices{};
+    if (drawOrderedField && course.id == MushroomCup[0].id) {
+        // Upload the chassis, wheels and straight-driving pose first. Other
+        // poses can draw the same data from main memory.
+        const auto upload = [&](unsigned offset, unsigned size) -> uint16_t {
+            const unsigned start = (textureAt + 15u) & ~15u;
+            if (start > vramSize || size > vramSize - start) return 0;
+            const auto block = (start - kartGeometryBase) / 16u + 1u;
+            if (block > UINT16_MAX) return 0;
+            auto* destination = reinterpret_cast<uint8_t*>((vram + start) | 0x40000000u);
+            std::memcpy(destination, payload + offset, size);
+            textureAt = start + size;
+            return block;
+        };
+        unsigned uploadedVertices = 0, uploadedIndices = 0;
+        for (unsigned draw = 0; draw < drawCount; ++draw) {
+            const auto i = drawBatches[draw];
+            const auto& batch = batches[i];
+            const auto flags = batch.material >> 16;
+            if (!(flags & Kart) || ((flags >> DriverFrameShift) & 7u) > 1) continue;
+            residentKartVertices[i] = upload(batch.vertices, (batchMaxIndex[i] + 1u) * sizeof(Vertex));
+            uploadedVertices += residentKartVertices[i] != 0;
+        }
+        for (unsigned draw = 0; draw < drawCount; ++draw) {
+            const auto i = drawBatches[draw];
+            if (!residentKartVertices[i]) continue;
+            const auto& batch = batches[i];
+            residentKartIndices[i] = upload(batch.indices, batch.count * sizeof(uint16_t));
+            uploadedIndices += residentKartIndices[i] != 0;
+        }
+        RaceLog("ordered-kart-vram bytes=%u vertices=%u indices=%u\n",
+                textureAt > kartGeometryBase ? textureAt - kartGeometryBase : 0,
+                uploadedVertices, uploadedIndices);
+    }
+    const auto residentAddress = [&](uint16_t block) {
+        return vram + kartGeometryBase + (unsigned(block) - 1u) * 16u;
+    };
+#endif
+    // Prioritize road mips in the video RAM available for textures.
     for (bool road : {true, false}) {
         for (unsigned i = 0; i < header.textureCount; ++i) {
             const auto& texture = textures[i];
@@ -2173,8 +2213,14 @@ static bool RunPreview()
             constexpr auto primitive = GU_TRIANGLES;
             triangles += batch.count / 3;
 #endif
-            sceGumDrawArray(primitive, VertexType | GU_INDEX_16BIT,
-                            batch.count, payload + batch.indices, vertices);
+            const void* indices = payload + batch.indices;
+#if MKW_PSP_KINOKO
+            if (residentKartVertices[i])
+                vertices = reinterpret_cast<const Vertex*>(residentAddress(residentKartVertices[i]));
+            if (residentKartIndices[i])
+                indices = reinterpret_cast<const void*>(residentAddress(residentKartIndices[i]));
+#endif
+            sceGumDrawArray(primitive, VertexType | GU_INDEX_16BIT, batch.count, indices, vertices);
             ++submitted;
 #if MKW_PSP_KINOKO
             if (drawOrderedField && kartOwner) submittedField |= 1u << (kartOwner - 1);
