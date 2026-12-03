@@ -80,6 +80,7 @@ public:
     unsigned RacerCount() const { return racerCount_; }
     bool RacerModel(unsigned slot, RacerModelIds& ids) const;
     unsigned RacerPlace(unsigned slot) const { return racerOrder_.Place(slot); }
+    ScePspFVector3 Position(unsigned slot) const;
     unsigned RacerFinishMs(unsigned slot) const;
     void* AllocateResultAtlas(size_t bytes);
     const DriveState& RivalState() const { return rivalState_; }

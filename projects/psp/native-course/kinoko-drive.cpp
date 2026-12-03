@@ -1,4 +1,9 @@
 #include "kinoko-drive.h"
+
+#ifndef MKW_PSP_RACE_BENCH
+#define MKW_PSP_RACE_BENCH 0
+#endif
+
 #include "CpuGrandPrixRankAssignment.hh"
 #include "CpuGrandPrixCourseLength.hh"
 #include "CpuGrandPrixSpeed.hh"
@@ -289,7 +294,7 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
         auto* karts = Kart::KartObjectManager::Instance();
         karts->setKartContactDisplacementEnabled(true);
         karts->setStandardGrandPrixContactForceEnabled(true);
-        karts->setKartContactEffectSink([](Kinoko::u8 owner, Kinoko::u8 other,
+        if (MKW_PSP_RACE_BENCH) karts->setKartContactEffectSink([](Kinoko::u8 owner, Kinoko::u8 other,
                 const Kinoko::EGG::Vector3f&) {
             RaceLog("ordered-contact owner=%u other=%u\n", unsigned(owner), unsigned(other));
         });
@@ -422,6 +427,11 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
     return true;
 }
 
+ScePspFVector3 KinokoDrive::Position(unsigned slot) const
+{
+    return ToPsp(Kart::KartObjectManager::Instance()->object(slot)->pos());
+}
+
 unsigned KinokoDrive::RacerFinishMs(unsigned slot) const
 {
     if (slot >= racerCount_) return 0;
@@ -538,7 +548,7 @@ void StepOrderedCpu(unsigned stage, unsigned raceMs, unsigned count, const RaceO
             const auto threshold = CpuTuningSource::DriftApproachThreshold(*actions, place);
             const auto before = rng.state();
             const bool accepted = approach.update(enabled, threshold, false, rng);
-            if (before != rng.state()) {
+            if (MKW_PSP_RACE_BENCH && before != rng.state()) {
                 RaceLog("ordered-drift-draw slot=%u race_ms=%u place=%u threshold=%u accepted=%u "
                         "before=%016llx after=%016llx\n", slot, raceMs, place, unsigned(threshold),
                         unsigned(accepted), static_cast<unsigned long long>(before),
@@ -568,7 +578,7 @@ void StepOrderedCpu(unsigned stage, unsigned raceMs, unsigned count, const RaceO
             }
         };
         const auto driveStatus = System::ReadCpuDriveStatus(kart->status());
-        if (ticks % 60 == 0) {
+        if (MKW_PSP_RACE_BENCH && ticks % 60 == 0) {
             RaceLog("ordered-body-permission slot=%u ms=%u allowed=%u burnout=%u\n",
                     slot, raceMs, unsigned(driveStatus.steeringStatus61),
                     unsigned(kart->status().onBit(Kart::eStatus::Burnout)));
@@ -581,7 +591,7 @@ void StepOrderedCpu(unsigned stage, unsigned raceMs, unsigned count, const RaceO
             const auto input = System::UpdateCpuManualDriftSteering(state,
                     kart->status().onBit(Kart::eStatus::TouchingGround), driveStatus.hop);
             frame.steering = input.horizontal;
-            if (ticks % 15 == 0) {
+            if (MKW_PSP_RACE_BENCH && ticks % 15 == 0) {
                 RaceLog("ordered-manual-drift slot=%u ms=%u stick=%.6f auxiliary=%.6f\n",
                         slot, raceMs, input.horizontal, input.auxiliary);
             }
@@ -592,7 +602,7 @@ void StepOrderedCpu(unsigned stage, unsigned raceMs, unsigned count, const RaceO
                 move->outsideDriftAngle(), driveStatus.manualDrift);
         if (driftYaw != 0.0f) {
             kart->dynamics()->setMainRot(System::ApplyCpuBodyYaw(kart->mainRot(), roadNormal, driftYaw));
-            if (ticks % 15 == 0) {
+            if (MKW_PSP_RACE_BENCH && ticks % 15 == 0) {
                 RaceLog("ordered-drift-body-yaw slot=%u ms=%u radians=%.9f\n", slot, raceMs, driftYaw);
             }
         }
@@ -607,7 +617,7 @@ void StepOrderedCpu(unsigned stage, unsigned raceMs, unsigned count, const RaceO
                 auto body = correction * kart->mainRot();
                 body.normalise();
                 kart->dynamics()->setMainRot(body);
-                if (driving && ticks % 60 == 0) {
+                if (MKW_PSP_RACE_BENCH && driving && ticks % 60 == 0) {
                     RaceLog("ordered-manual-body slot=%u ms=%u weight=%.9f delta_w=%.9f raw=%u\n",
                             slot, raceMs, weight, correction.w,
                             unsigned(System::CpuRawHorizontalStick(frame.steering)));
@@ -616,16 +626,16 @@ void StepOrderedCpu(unsigned stage, unsigned raceMs, unsigned count, const RaceO
         }
         auto* pad = System::KPadDirector::Instance()->hostController(slot);
         const bool accepted = pad && System::SubmitCpuRaceInput(*pad, frame);
-        if (kart->isBike() && ticks % 60 == 0) {
+        if (MKW_PSP_RACE_BENCH && kart->isBike() && ticks % 60 == 0) {
             RaceLog("ordered-bike-lean slot=%u ms=%u auto=%u phase=%u steer=%.6f lean=%.6f\n",
                     slot, raceMs, unsigned(automatic), unsigned(action.phase),
                     frame.steering, move->bikeLeanInput());
         }
-        if (ticks % 30 == 0)
+        if (MKW_PSP_RACE_BENCH && ticks % 30 == 0)
             RaceLog("ordered-cpu slot=%u ms=%u point=%u speed=%.4f raw=%u buttons=%u accepted=%u\n",
                     slot, raceMs, unsigned(route.target.currentPoint), kart->speed(),
                     unsigned(System::CpuRawHorizontalStick(frame.steering)), unsigned(frame.buttons), unsigned(accepted));
-        if (ticks % 60 == 0) {
+        if (MKW_PSP_RACE_BENCH && ticks % 60 == 0) {
             const auto &progress = System::RaceManager::Instance()->player(slot);
             const auto &status = kart->status();
             const auto &pos = kart->pos();
@@ -709,7 +719,7 @@ void KinokoDrive::StepCpuDrivers() {
                     static_cast<unsigned>(cpuTargetRanks_[slot]), CourseStartRankBlend,
                     progress[i].gapToLeader, i + 1, phase, driftAuto});
             kart->move()->setCpuSpeedCap(cap);
-            if (orderedPhysicsTick_ % 120 == 0) {
+            if (MKW_PSP_RACE_BENCH && orderedPhysicsTick_ % 120 == 0) {
                 RaceLog("ordered-speed-cap tick=%u slot=%u cpu_position=%u rank=%u gap=%.9f "
                         "highest_lap=%u drift=%u cap=%.9f grounded=%u jump=%u offset=%.9f\n",
                         orderedPhysicsTick_, slot, i + 1, unsigned(cpuTargetRanks_[slot]),
@@ -782,11 +792,11 @@ void KinokoDrive::Step(const SceCtrlData& input)
         }
     }
 #endif
-    if (orderedField_ && ++orderedPhysicsTick_ % 120 == 0) {
+    if (orderedField_ && ++orderedPhysicsTick_ % 120 == 0 && MKW_PSP_RACE_BENCH) {
         LogOrderedPhysicsHeadroom(*scene_, "running", orderedPhysicsTick_);
     }
     ReadState();
-#if MKW_PSP_ORDERED_GP
+#if MKW_PSP_RACE_BENCH
     if (orderedField_ && state_.stage == 2 && orderedPhysicsTick_ % 8 == 0) {
         RaceLog("ordered-local tick=%u race_ms=%u lap=%u checkpoint=%u x=%.4f z=%.4f "
                 "heading=%.6f speed=%.4f buttons=%08lx steering=%d\n",
@@ -1014,7 +1024,7 @@ void KinokoDrive::ReadState()
         const auto scores = CurrentRaceScores(*race, racerCount_);
         racerOrder_.Update(scores);
 #if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
-        if (orderedField_ && orderedPhysicsTick_ % 120 == 0) {
+        if (MKW_PSP_RACE_BENCH && orderedField_ && orderedPhysicsTick_ % 120 == 0) {
             if (cpuCourseLength_ > 0.0f) {
                 std::array<System::CpuGrandPrixProgress, RaceOrder::MaxRacers - 1> progress{};
                 std::array<unsigned, RaceOrder::MaxRacers - 1> cpuSlots{};
@@ -1043,7 +1053,7 @@ void KinokoDrive::ReadState()
         }
 #endif
         const unsigned place = RacerPlace(0);
-#if MKW_PSP_RACE_BENCH
+#if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
         if (place != place_) RaceLog("race-place place=%u race_ms=%u\n", place, raceTimeMs_);
 #endif
         place_ = place;

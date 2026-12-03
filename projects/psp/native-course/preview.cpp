@@ -147,10 +147,30 @@ struct RaceHud {
     BannerKey bannerKeys[BannerFrames]{};
     uint16_t* pixels = nullptr;
     uint16_t* bannerPixels = nullptr;
+    uint16_t* rankPixels = nullptr;
+    struct MapRacer { ScePspFVector3 position; unsigned driver; };
+
+    bool LoadRanks()
+    {
+        auto* file = fopen("race-ranks.ui", "rb");
+        if (!file) return false;
+        constexpr unsigned bytes = 128 * 128 * sizeof(uint16_t);
+        rankPixels = static_cast<uint16_t*>(memalign(64, bytes));
+        const bool read = rankPixels && fread(rankPixels, bytes, 1, file) == 1 && fgetc(file) == EOF;
+        fclose(file);
+        if (!read) {
+            free(rankPixels);
+            rankPixels = nullptr;
+            return false;
+        }
+        sceKernelDcacheWritebackRange(rankPixels, bytes);
+        return true;
+    }
     bool borrowed = false;
 
     ~RaceHud()
     {
+        free(rankPixels);
         if (!borrowed) {
             free(bannerPixels);
             free(pixels);
@@ -266,10 +286,10 @@ struct RaceHud {
 
     void Draw(unsigned milliseconds, unsigned lap, unsigned mushrooms,
               const ScePspFVector3& position, bool results, unsigned driver,
-              const ScePspFVector3* rival, unsigned rivalDriver) const
+              std::span<const MapRacer> rivals) const
     {
         struct Vertex2D { float u, v, x, y, z; };
-        auto* vertices = static_cast<Vertex2D*>(sceGuGetMemory(34 * sizeof(Vertex2D)));
+        auto* vertices = static_cast<Vertex2D*>(sceGuGetMemory((32 + 2 * rivals.size()) * sizeof(Vertex2D)));
         unsigned count = 0;
         auto sprite = [&](unsigned id, float x, float y, float height) {
             const auto& r = regions[id];
@@ -303,7 +323,7 @@ struct RaceHud {
                 const float v = std::clamp(mapY + p.z * mapScaleZ, 0.0f, float(regions[15].h));
                 sprite(Portrait(character), originX + u * scale - 7, originY + v * scale - 7, 14);
             };
-            if (rival) marker(*rival, rivalDriver);
+            for (const auto& rival : rivals) marker(rival.position, rival.driver);
             marker(position, driver);
             if (mushrooms) sprite(16 + mushrooms, 19, 19, 31);
         }
@@ -333,10 +353,20 @@ struct RaceHud {
             vertices[count++] = {float(r.x + r.w), float(r.y + r.h), x + w, y + h, 0};
         };
         const unsigned placeIcon = rivalWidgets && place == 2 ? BaseWidgets : 0;
+        if (rankPixels && place >= 1 && place <= 12) {
+            const unsigned slot = place - 1;
+            const Region rank{uint16_t(slot % 4 * 32), uint16_t(slot / 4 * 32), 32, 32};
+            sprite(rank, results ? 204.5f : 15.0f, results ? 56.0f : 210.0f, 71, 51);
+            sceGuTexImage(0, 128, 128, 128, rankPixels);
+            sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
+                           count, nullptr, vertices);
+            vertices += count;
+            count = 0;
+        }
         if (results) {
-            sprite(banners[BannerCount + placeIcon], 204.5f, 56, 71, 51);
+            if (!rankPixels) sprite(banners[BannerCount + placeIcon], 204.5f, 56, 71, 51);
         } else {
-            sprite(banners[BannerCount + placeIcon], 15, 210, 71, 51);
+            if (!rankPixels) sprite(banners[BannerCount + placeIcon], 15, 210, 71, 51);
             sprite(banners[BannerCount + 1], 12, 11, 43, 36);
             if (bannerHeight == Size) {
                 if (item < itemIcons.size()) sprite(itemIcons[item], 19, 14, 29, 29);
@@ -348,6 +378,7 @@ struct RaceHud {
                     sprite(banners[BannerCount + BaseWidgets + 1], 19, 14, 29, 29);
             }
         }
+        if (!count) return;
         sceGuTexImage(0, Size, bannerHeight, Size, bannerPixels);
         sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D,
                        count, nullptr, vertices);
@@ -1159,6 +1190,10 @@ static bool RunPreview()
     frontWheelCount[0] = driving.FrontWheelCount(0);
     if (rivalSlot) frontWheelCount[1] = driving.FrontWheelCount(1);
     if (drawOrderedField) {
+        if (!hud.LoadRanks()) {
+            RaceLog("ordered-rank-atlas-load-failed\n");
+            return false;
+        }
         if (!variants.slots || variants.count != roster.size() || driving.RacerCount() != roster.size())
             return false;
         for (unsigned slot = 0; slot < roster.size(); ++slot) {
@@ -1642,73 +1677,86 @@ static bool RunPreview()
         }
 #endif
         accumulated += decltype(accumulated)(std::min<uint32_t>(now - simulationAt, 500000)) * StepNumerator;
+        // Retain fractional time but do not let a late frame monopolize the next
+        // input poll and render pass with unbounded fixed-step catch-up.
+#if MKW_PSP_KINOKO && !MKW_PSP_RACE_BENCH
+        const bool overlapPhysics = drawOrderedField;
+#else
+        constexpr bool overlapPhysics = false;
+#endif
+        const unsigned maxCatchUpSteps = overlapPhysics ? 2 : 4;
+        if (accumulated / StepDenominator > maxCatchUpSteps)
+            accumulated = maxCatchUpSteps * StepDenominator + accumulated % StepDenominator;
         simulationAt = now;
         if (validInput && !(input.Buttons & PSP_CTRL_CROSS)) acceptThrottle = true;
         if (!acceptThrottle) input.Buttons &= ~PSP_CTRL_CROSS;
-        while (accumulated >= StepDenominator) {
+        const auto stepSimulation = [&]() {
+            while (accumulated >= StepDenominator) {
 #if MKW_PSP_RACE_BENCH
-            if (benchGrandPrixRoute || !benchFullRace) {
-                input.Lx = input.Ly = 128;
-                input.Buttons = 0;
-            }
-            if (benchGrandPrixRoute) {
-                benchRoute.Steer(driving.State(), input);
-            } else if (!benchFullRace) {
-                if (driving.State().stage == 2) ++benchRaceStep;
-                if (benchRaceStep >= 60 && benchRaceStep < 400) input.Buttons = PSP_CTRL_CROSS;
-                if (benchWheelSteering == 2) {
-                    if (benchRaceStep >= 80 && benchRaceStep < 120) input.Lx = 0;
-                    if (benchRaceStep >= 145 && benchRaceStep < 185) input.Lx = 255;
-                } else if (benchWheelSteering) {
-                    if (benchRaceStep >= 70 && benchRaceStep < 85)
-                        input.Lx = 128 - 39 * benchWheelSteering;
-                    if (benchRaceStep >= 85 && benchRaceStep < 120) {
-                        input.Lx = 128 + 58 * benchWheelSteering;
-                        input.Buttons |= PSP_CTRL_RTRIGGER;
+                if (benchGrandPrixRoute || !benchFullRace) {
+                    input.Lx = input.Ly = 128;
+                    input.Buttons = 0;
+                }
+                if (benchGrandPrixRoute) {
+                    benchRoute.Steer(driving.State(), input);
+                } else if (!benchFullRace) {
+                    if (driving.State().stage == 2) ++benchRaceStep;
+                    if (benchRaceStep >= 60 && benchRaceStep < 400) input.Buttons = PSP_CTRL_CROSS;
+                    if (benchWheelSteering == 2) {
+                        if (benchRaceStep >= 80 && benchRaceStep < 120) input.Lx = 0;
+                        if (benchRaceStep >= 145 && benchRaceStep < 185) input.Lx = 255;
+                    } else if (benchWheelSteering) {
+                        if (benchRaceStep >= 70 && benchRaceStep < 85)
+                            input.Lx = 128 - 39 * benchWheelSteering;
+                        if (benchRaceStep >= 85 && benchRaceStep < 120) {
+                            input.Lx = 128 + 58 * benchWheelSteering;
+                            input.Buttons |= PSP_CTRL_RTRIGGER;
+                        }
+                    }
+                    if (benchSteering) {
+                        if (benchRaceStep >= 120 && benchRaceStep < 205) input.Lx = 169;
+                        if (benchRaceStep >= 221 && benchRaceStep < 275) input.Lx = 77;
                     }
                 }
-                if (benchSteering) {
-                    if (benchRaceStep >= 120 && benchRaceStep < 205) input.Lx = 169;
-                    if (benchRaceStep >= 221 && benchRaceStep < 275) input.Lx = 77;
+#endif
+#if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
+                if (benchRoulettePress > 1 && driving.CourseItems().RouletteAge() + 1 == benchRoulettePress) {
+                    rouletteHoldLeft = benchRouletteHold;
+                    benchRoulettePress = 0;
                 }
-            }
+                if (rouletteHoldLeft) {
+                    input.Buttons |= PSP_CTRL_TRIANGLE;
+                    --rouletteHoldLeft;
+                }
+                if (benchUseItems && driving.GrandPrix() && driving.Items() &&
+                    driving.RaceTimeMs() >= nextBenchItemUse) {
+                    input.Buttons |= PSP_CTRL_TRIANGLE;
+                    nextBenchItemUse = driving.RaceTimeMs() + 1502;
+                }
+                const int remaining = launchHoldAt >= 0 ? driving.CountdownRemaining() : 0;
+                const auto stage = driving.State().stage;
+                if (launchHoldAt >= 0 && stage < 3) {
+                    input.Buttons &= ~PSP_CTRL_CROSS;
+                    if (stage != 0 && remaining <= launchHoldAt) input.Buttons |= PSP_CTRL_CROSS;
+                }
 #endif
-#if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
-            if (benchRoulettePress > 1 && driving.CourseItems().RouletteAge() + 1 == benchRoulettePress) {
-                rouletteHoldLeft = benchRouletteHold;
-                benchRoulettePress = 0;
-            }
-            if (rouletteHoldLeft) {
-                input.Buttons |= PSP_CTRL_TRIANGLE;
-                --rouletteHoldLeft;
-            }
-            if (benchUseItems && driving.GrandPrix() && driving.Items() &&
-                driving.RaceTimeMs() >= nextBenchItemUse) {
-                input.Buttons |= PSP_CTRL_TRIANGLE;
-                nextBenchItemUse = driving.RaceTimeMs() + 1502;
-            }
-            const int remaining = launchHoldAt >= 0 ? driving.CountdownRemaining() : 0;
-            const auto stage = driving.State().stage;
-            if (launchHoldAt >= 0 && stage < 3) {
-                input.Buttons &= ~PSP_CTRL_CROSS;
-                if (stage != 0 && remaining <= launchHoldAt) input.Buttons |= PSP_CTRL_CROSS;
-            }
-#endif
-            driving.Step(input);
+                driving.Step(input);
 #if MKW_PSP_KINOKO
-            lakitu.Step(driving.State(), driving.LakituState(), driving.RaceTimeMs());
+                lakitu.Step(driving.State(), driving.LakituState(), driving.RaceTimeMs());
 #endif
-            ++textureTick;
+                ++textureTick;
 #if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
-            if (launchHoldAt >= 0 && stage != 0 && remaining >= -140)
-                driving.LogLaunchFrame(remaining, input.Buttons & PSP_CTRL_CROSS);
+                if (launchHoldAt >= 0 && stage != 0 && remaining >= -140)
+                    driving.LogLaunchFrame(remaining, input.Buttons & PSP_CTRL_CROSS);
 #endif
-            ++steps;
-            accumulated -= StepDenominator;
+                ++steps;
+                accumulated -= StepDenominator;
 #if MKW_PSP_RACE_BENCH && MKW_PSP_KINOKO
-            if (raceCaptureDue()) break;
+                if (raceCaptureDue()) break;
 #endif
-        }
+            }
+        };
+        if (!overlapPhysics) stepSimulation();
         const auto& kart = driving.State();
 #if MKW_PSP_KINOKO
         if (!pause.Active() && !results) rearView = input.Buttons & PSP_CTRL_LTRIGGER;
@@ -2138,9 +2186,17 @@ static bool RunPreview()
             leaderboard.Draw(resultPage == ResultPage::Cup ? cupRows : resultRows,
                              resultCount, resultFrames++, resultPage, resultExit);
         } else if (!endMenu) {
+            std::array<RaceHud::MapRacer, RaceOrder::MaxRacers - 1> mapRacers{};
+            unsigned mapRacerCount = 0;
+            if (!results && drawOrderedField) {
+                for (unsigned slot = 1; slot < roster.size(); ++slot)
+                    mapRacers[mapRacerCount++] = {driving.Position(slot), roster[slot].driver};
+            } else if (rivalSlot) {
+                mapRacers[mapRacerCount++] = {rivalPosition, unsigned(rivalDriver)};
+            }
             hud.Draw(driving.RaceTimeMs(), driving.Lap(), driving.GrandPrix() ? 0 : driving.Items(),
                      kart.position, results,
-                     driving.GrandPrix() ? race.driver : 7u, rivalSlot ? &rivalPosition : nullptr, rivalDriver);
+                     driving.GrandPrix() ? race.driver : 7u, std::span(mapRacers).first(mapRacerCount));
             if (driving.GrandPrix()) hud.DrawGrandPrix(items.HudItem(driving.Items()), driving.Place(), results);
             if (!results) {
                 hud.DrawMapStart();
@@ -2168,9 +2224,17 @@ static bool RunPreview()
         const auto geStart = sceKernelGetSystemTimeLow();
 #endif
         sceGuFinish();
+#if MKW_PSP_NATIVE_DRIVE
+        const auto physicsStart = sceKernelGetSystemTimeLow();
+        // This list already owns the frame's vertices and matrices. Advance
+        // the next simulation state while the GE is consuming that list.
+        if (overlapPhysics) stepSimulation();
+        const auto physicsEnd = sceKernelGetSystemTimeLow();
+        if (overlapPhysics) updateTotal += physicsEnd - physicsStart;
+#endif
         sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
 #if MKW_PSP_NATIVE_DRIVE
-        geTotal += sceKernelGetSystemTimeLow() - geStart;
+        geTotal += sceKernelGetSystemTimeLow() - (overlapPhysics ? physicsEnd : geStart);
         clippedTotal += clipBuffers.vertices - clipPadding;
 #if MKW_PSP_RACE_BENCH
         reusedIndices += clipBuffers.reusedIndices;

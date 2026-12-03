@@ -114,7 +114,8 @@ fi
 "${PYTHON:-python3}" "$source_dir/pack-course.py" "$1" "$dest/decode-texture" "$dest/course.psp" --kart "$2" "${art_options[@]}"
 if [[ ${PSP_ORDERED_GP:-0} == 1 ]]; then
   "${PYTHON:-python3}" "$source_dir/pack-roster-index.py" "$dest/course.psp" "$dest/karts.psp" "$dest/course.psp.field"
-  manifest+=(course.psp.field)
+  "${PYTHON:-python3}" "$source_dir/pack-race-ranks.py" "$race_ui_dir/Race_E.szs" "$dest/race-ranks.ui"
+  manifest+=(course.psp.field race-ranks.ui)
 fi
 if [[ -n ${KINOKO_SOURCE:-} ]]; then
   if [[ ${PSP_KART_BANK:-0} == 1 ]]; then
