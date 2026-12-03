@@ -86,7 +86,8 @@ inline void SortModelBatches(std::span<CourseBatch> models, std::span<uint16_t> 
 {
     std::iota(order.begin(), order.end(), uint16_t{0});
     std::sort(order.begin(), order.end(), [&](auto a, auto b) {
-        return models[a].material < models[b].material;
+        return (models[a].material & ~CourseBatchKartStrip) <
+               (models[b].material & ~CourseBatchKartStrip);
     });
     constexpr uint16_t Visited = 0x8000;
     static_assert(MaxBatches < Visited);
@@ -180,7 +181,7 @@ Loaded Load(Storage& storage, std::span<const RacerPair> field, const char* cour
     const auto modelCount = batchCount - sceneryCount;
     if (parcelBatches.empty()) {
         std::sort(sceneryEnd, batches + batchCount, [](const auto& a, const auto& b) {
-            return a.material < b.material;
+            return (a.material & ~CourseBatchKartStrip) < (b.material & ~CourseBatchKartStrip);
         });
     } else {
         std::fill_n(parcelBatches.begin(), sceneryCount, NoParcelBatch);

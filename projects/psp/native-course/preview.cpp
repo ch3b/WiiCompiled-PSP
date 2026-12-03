@@ -518,6 +518,7 @@ using CourseClip::Plane;
 alignas(64) Vertex clipped[32768];
 alignas(64) uint16_t visibleIndices[65536];
 uint16_t batchMaxIndex[MaxBatches];
+uint16_t batchTriangleCount[MaxBatches];
 struct WorldBounds {
     float x[2], y[2], z[2];
 };
@@ -805,7 +806,9 @@ bool Valid(const uint8_t* payload, size_t size, KartVariants& variants)
         const auto& batch = batches[i];
         if (variants.slots && (variants.slots[i] > variants.count ||
             bool(variants.slots[i]) != bool(batch.material >> 16 & Kart))) return false;
-        if (!batch.count || batch.count % 3 || batch.count > 65535 ||
+        const bool strip = batch.material & CourseBatchKartStrip;
+        if (batch.count < 3 || (!strip && batch.count % 3) || batch.count > 65535 ||
+            (strip && (!(batch.material >> 16 & Kart) || (batch.material >> 16 & Blend))) ||
             ((batch.vertices | batch.indices) & 15) ||
             (batch.material & 0xffff) >= header.textureCount ||
             !Fits(size, batch.indices, batch.count * 2))
@@ -829,6 +832,17 @@ bool Valid(const uint8_t* payload, size_t size, KartVariants& variants)
         }
 #if MKW_PSP_NATIVE_DRIVE
         batchMaxIndex[i] = maxIndex;
+        batchTriangleCount[i] = batch.count / 3;
+        if (strip) {
+            const auto* indices = reinterpret_cast<const uint16_t*>(payload + batch.indices);
+            unsigned triangles = 0;
+            for (unsigned j = 2; j < batch.count; ++j) {
+                triangles += indices[j - 2] != indices[j - 1] &&
+                             indices[j - 1] != indices[j] && indices[j] != indices[j - 2];
+            }
+            if (!triangles) return false;
+            batchTriangleCount[i] = triangles;
+        }
         if (!(batch.material >> 16 & (Sky | Kart | ItemBox))) {
             const auto* vertices = reinterpret_cast<const Vertex*>(payload + batch.vertices);
             const auto& first = vertices[0].point;
@@ -2152,10 +2166,16 @@ static bool RunPreview()
                 continue;
             }
 #endif
-            sceGumDrawArray(GU_TRIANGLES, VertexType | GU_INDEX_16BIT,
+#if MKW_PSP_NATIVE_DRIVE
+            const auto primitive = (batch.material & CourseBatchKartStrip) ? GU_TRIANGLE_STRIP : GU_TRIANGLES;
+            triangles += batchTriangleCount[i];
+#else
+            constexpr auto primitive = GU_TRIANGLES;
+            triangles += batch.count / 3;
+#endif
+            sceGumDrawArray(primitive, VertexType | GU_INDEX_16BIT,
                             batch.count, payload + batch.indices, vertices);
             ++submitted;
-            triangles += batch.count / 3;
 #if MKW_PSP_KINOKO
             if (drawOrderedField && kartOwner) submittedField |= 1u << (kartOwner - 1);
 #endif

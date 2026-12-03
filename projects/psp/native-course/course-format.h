@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+inline constexpr uint32_t CourseBatchKartStrip = 1u << 30;
+
 struct CourseHeader {
     char version[8];
     uint32_t bytes, textureCount, batchCount, triangles, reserved;

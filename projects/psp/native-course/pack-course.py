@@ -1,7 +1,7 @@
 """Cook static WiiCompiled course assets for the PSP Graphics Engine."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 import runpy
 import struct
@@ -29,6 +29,7 @@ CELL_SIZE = 128
 DRIVE_CELL_SIZE = 48
 SKY, CUTOUT, BLEND, DOUBLE_RGB = 1, 2, 4, 8
 KART = 16
+KART_STRIP = 1 << 14
 ROAD_TEXTURE = 1 << 8
 TEXTURE_SCROLL = 1 << 9
 TEXTURE_SPECULAR = 1 << 10
@@ -682,7 +683,62 @@ def pack(course, decoder, output, kart=None, stock_pose=False, full_road=False, 
             pack_kart_bank(bank, roster, decoder, directory, bike_display)
 
 
-def encode_course(kmp, textures, batches, driving, roster=()):
+def triangle_strip(indices):
+    triangles = list(zip(indices[::3], indices[1::3], indices[2::3]))
+    if any(len(set(triangle)) != 3 for triangle in triangles):
+        return indices
+
+    def rotations(triangle):
+        return (triangle, triangle[1:] + triangle[:1], triangle[2:] + triangle[:2])
+
+    edges = defaultdict(list)
+    for face, triangle in enumerate(triangles):
+        for first, second, third in rotations(triangle):
+            edges[first, second].append((face, third))
+    remaining = set(range(len(triangles)))
+
+    def extend(face, start):
+        strip = list(start)
+        used = {face}
+        while True:
+            edge = tuple(strip[-2:])
+            if len(strip) & 1:
+                edge = edge[::-1]
+            step = next(((neighbor, vertex) for neighbor, vertex in edges.get(edge, ())
+                         if neighbor in remaining and neighbor not in used), None)
+            if step is None:
+                return strip, used
+            neighbor, vertex = step
+            strip.append(vertex)
+            used.add(neighbor)
+
+    result = []
+    for face, triangle in enumerate(triangles):
+        if face not in remaining:
+            continue
+        run, used = max((extend(face, start) for start in rotations(triangle)),
+                        key=lambda candidate: len(candidate[0]))
+        remaining.difference_update(used)
+        if result:
+            result.extend((result[-1], run[0]))
+            if len(result) & 1:
+                result.append(run[0])
+        result.extend(run)
+    if len(result) >= len(indices):
+        return indices
+
+    decoded = Counter()
+    for index, (first, second, third) in enumerate(zip(result, result[1:], result[2:])):
+        if len({first, second, third}) != 3:
+            continue
+        triangle = (second, first, third) if index & 1 else (first, second, third)
+        decoded[min(rotations(triangle))] += 1
+    if decoded != Counter(min(rotations(triangle)) for triangle in triangles):
+        raise ValueError("kart triangle strip changed the source faces or their winding")
+    return result
+
+
+def encode_course(kmp, textures, batches, driving, roster=(), kart_strips=False):
     origin, heading = (0.0, 0.0, 0.0), 0.0
     if kmp:
         _, start = kmp_section(kmp, b"KTPT")
@@ -735,6 +791,11 @@ def encode_course(kmp, textures, batches, driving, roster=()):
             if projected_vertices > MAX_PROJECTED_VERTICES:
                 raise ValueError(f"course exceeds {MAX_PROJECTED_VERTICES} projected vertices")
             verts += b"".join(struct.pack("<3f", *vertex[6:]) for vertex in vertices)
+        if kart_strips and flags & KART and not flags & BLEND:
+            strip = triangle_strip(indices)
+            if len(strip) < len(indices):
+                indices = strip
+                flags |= KART_STRIP
         ib = struct.pack(f"<{len(indices)}H", *indices)
         pos = np.array([v[3:6] for v in vertices])
         low, high = pos.min(axis=0), pos.max(axis=0)
@@ -771,7 +832,7 @@ def pack_kart_bank(output, roster, decoder, directory, bike_display):
                 textures, batches = {}, defaultdict(list)
                 add_vehicle(archive, decoder, directory, textures, batches, 0, True, vehicle,
                             bike_display if vehicle >= 18 else None)
-                payload = encode_course(None, textures, batches, True)
+                payload = encode_course(None, textures, batches, True, kart_strips=True)
                 index.extend(struct.pack("<BB2xII", driver, vehicle, file.tell(), len(payload)))
                 file.write(payload)
                 maximum = max(maximum, len(payload))

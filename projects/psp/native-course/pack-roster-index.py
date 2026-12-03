@@ -15,6 +15,9 @@ BANK_ENTRY = struct.Struct("<BBHII")
 INDEX = struct.Struct("<8s4I")
 PART = struct.Struct("<BBHIII")
 RANGE = struct.Struct("<III")
+KART = 1 << 20
+BLEND = 1 << 18
+KART_STRIP = 1 << 30
 ROAD_TEXTURE = 1 << 8
 TEXTURE_SCROLL = 1 << 9
 TEXTURE_SPECULAR = 1 << 10
@@ -93,7 +96,10 @@ def index_roster(course, bank):
         for i in range(batches):
             at = batches_at + i * BATCH.size
             vertices, indices, count, material, *_ = BATCH.unpack_from(blob, at)
-            if not 0 < count <= 65535 or count % 3 or (material & 0xffff) >= textures:
+            strip = bool(material & KART_STRIP)
+            if (not 3 <= count <= 65535 or (count % 3 and not strip) or
+                    (strip and (not material & KART or material & BLEND)) or
+                    (material & 0xffff) >= textures):
                 raise ValueError("invalid batch")
             elements = blob[indices:indices + 2 * count]
             if len(elements) != 2 * count:
