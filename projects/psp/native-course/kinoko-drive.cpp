@@ -1065,10 +1065,16 @@ void KinokoDrive::ReadState()
         place_ = place;
         if (racerCount_ > 1 && raceTimeMs_) {
             auto times = std::span(resultTimes_).first(racerCount_);
-            for (unsigned slot = 0; slot < racerCount_; ++slot)
-                times[slot] = milliseconds(race->player(slot).raceTimer());
+            std::array<float, RaceOrder::MaxRacers> completion{};
+            for (unsigned slot = 0; slot < racerCount_; ++slot) {
+                const auto& player = race->player(slot);
+                times[slot] = milliseconds(player.raceTimer());
+                completion[slot] = player.raceCompletion();
+            }
             const unsigned clock = timer.frameCounter() ? milliseconds(timer.currentTimer()) : raceTimeMs_;
-            if (RaceOrder::CompleteGrandPrix(times, clock, race->random())) {
+            constexpr unsigned GrandPrixLaps = 3; // Matches the native lap-finish rule.
+            if (RaceOrder::CompleteGrandPrix(times, std::span(completion).first(racerCount_),
+                    GrandPrixLaps, clock, race->random())) {
                 state_.finishMs = times.front();
                 raceTimeMs_ = state_.finishMs;
                 if (banner_.id != 5) banner_ = {5, 0};

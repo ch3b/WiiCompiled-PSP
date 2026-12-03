@@ -46,17 +46,36 @@ public:
         }
     }
 
-    // 80535DE8 visits unfinished slots in slot order. The forced-finish
-    // branch of 805342E8 uses the race clock plus a bounded 0–15 ms draw.
-    template<class Random>
-    static bool CompleteGrandPrix(std::span<unsigned> times, unsigned clockMs, Random& random)
+    static unsigned ProjectFinishMs(unsigned clockMs, float completion, unsigned laps)
     {
-        if (times.size() < 2 || !clockMs) return false;
-        const auto missing = std::count(times.begin(), times.end(), 0u);
-        if (!times.front() && missing > 1) return false;
+        // Wii 805342E8's projection starts counting progress at 1 on lap one.
+        constexpr float MinuteMs = 60000.0f;
         constexpr unsigned MaxTime = 59999999u;
-        for (auto& time : times) {
-            if (!time) time = std::min(MaxTime, clockMs + unsigned(random.getU32(16)));
+        const float finish = static_cast<float>(laps) + 1.0f;
+        const float clock = static_cast<float>(clockMs);
+        const float projected = completion > 1.0f
+            ? clock * std::max(1.0f, finish / completion)
+            : clock + std::clamp(2.0f - completion, 1.0f, 100.0f) * (100.0f * MinuteMs);
+        return projected >= static_cast<float>(MaxTime - 17)
+            ? MaxTime : static_cast<unsigned>(projected) + 17;
+    }
+
+    template<class Random>
+    static bool CompleteGrandPrix(std::span<unsigned> times, std::span<const float> completion,
+            unsigned laps, unsigned clockMs, Random& random)
+    {
+        if (times.size() < 2 || completion.size() != times.size() || !laps || !clockMs)
+            return false;
+        const auto missing = std::count(times.begin(), times.end(), 0u);
+        const bool localFinished = times.front() != 0;
+        if (!localFinished && missing > 1) return false;
+        constexpr unsigned MaxTime = 59999999u;
+        for (unsigned slot = 0; slot < times.size(); ++slot) {
+            if (times[slot]) continue;
+            // Reserve the original forced-clock branch for the lone racer.
+            times[slot] = localFinished
+                ? ProjectFinishMs(clockMs, completion[slot], laps)
+                : std::min(MaxTime, clockMs + unsigned(random.getU32(16)));
         }
         return true;
     }
