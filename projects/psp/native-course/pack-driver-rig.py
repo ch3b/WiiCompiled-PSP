@@ -50,7 +50,7 @@ def read_clip(raw, animation, bone_ids):
     return final_frame, loop, nodes, raw[start:start + size]
 
 
-def cook(raw, model, animations, clip_names=CLIPS):
+def cook(raw, model, animations, clip_names=CLIPS, maya_segments=False):
     bone_ids = {bone.name: index for index, bone in enumerate(model.bones)}
     count = len(model.bones)
     if not 0 < count <= MAX_BONES or count != len(bone_ids):
@@ -60,7 +60,9 @@ def cook(raw, model, animations, clip_names=CLIPS):
     if len(clips) != len(clip_names):
         raise ValueError(f"{model.name}: required CHR0 clips are missing")
 
-    output = bytearray(HEADER.pack(b"DCHR", 1, count))
+    if maya_segments and model.scaling_rule != 2:
+        raise ValueError(f"{model.name}: expected the original Maya bone scaling rule")
+    output = bytearray(HEADER.pack(b"DCHR", 2 if maya_segments else 1, count))
     for index, bone in enumerate(model.bones):
         bind = np.asarray(bone.get_transform_matrix(), dtype=np.float64)
         inverse = np.asarray(bone.get_inv_transform_matrix(), dtype=np.float64)
@@ -70,6 +72,15 @@ def cook(raw, model, animations, clip_names=CLIPS):
             if parent >= index:
                 raise ValueError(f"{bone.name}: parent did not precede child")
             bind = np.asarray(bone.b_parent.get_inv_transform_matrix()) @ bind
+            if maya_segments and bone.seg_scale_comp_apply:
+                # An authored compensated bind has already cancelled the
+                # parent's scale in its basis. Encode a plain R,T for sampling.
+                bind[:3, :3] *= np.asarray(bone.b_parent.scale)[:, None]
+                parent |= 1 << 30
+        if maya_segments:
+            if any(scale == 0 or not np.isfinite(scale) for scale in bone.scale):
+                raise ValueError(f"{bone.name}: degenerate authored bind scale")
+            bind[:3, :3] /= np.asarray(bone.scale)[None, :]
         output.extend(BONE.pack(parent, *bind[:3].flat, *inverse[:3].flat, *bone.scale))
 
     table = len(output)

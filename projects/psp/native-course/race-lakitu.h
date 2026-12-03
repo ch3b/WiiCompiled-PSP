@@ -21,6 +21,7 @@ class RaceLakitu {
     enum class Part : unsigned { Body, Rod, Hair, Reverse };
     enum class Cue : unsigned { None, WrongWay, Rescue };
     static constexpr unsigned PaletteColors = 64;
+    static constexpr unsigned EnvironmentSide = 64;
     static constexpr float WiiToPsp = .01f;
 
     struct SourceVertex {
@@ -115,7 +116,7 @@ public:
         }
     }
 
-    void Draw(const DriveState& kart)
+    void Draw(const DriveState& kart, const ScePspFVector3& viewRight, const ScePspFVector3& viewUp)
     {
         if (cue_ == Cue::None || kart.stage != 2) return;
         const bool reverse = cue_ == Cue::WrongWay;
@@ -184,19 +185,31 @@ public:
                 sceGuDisable(GU_BLEND);
                 sceGuDepthMask(GU_FALSE);
             }
+            sceGuTexWrap(batch.wrap & 1 ? GU_REPEAT : GU_CLAMP, batch.wrap & 2 ? GU_REPEAT : GU_CLAMP);
+            constexpr unsigned VertexType = GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D;
             if (batch.frames > 1) {
                 const size_t frame = (cueFrame_ - 1) % batch.frames;
                 const auto* palette = batch.pixels + size_t(batch.width) * batch.height;
                 sceGuTexMode(GU_PSM_T8, 0, 0, GU_FALSE);
                 sceGuClutMode(GU_PSM_8888, 0, 0xff, 0);
+                sceGuTexImage(0, batch.width, batch.height, batch.width, batch.pixels);
+                if (arrowEnvironment_) {
+                    // Each side is a plane with the authored +Z or -Z normal.
+                    const auto* environment = palette + batch.frames * PaletteColors * sizeof(uint32_t);
+                    const auto* current = palette + frame * PaletteColors * sizeof(uint32_t);
+                    BuildArrowPalettes(board, viewRight, viewUp, current, environment);
+                    for (unsigned side = 0; side < 2; ++side) {
+                        sceGuClutLoad(PaletteColors / 8, arrowPalettes_[side]);
+                        sceGumDrawArray(GU_TRIANGLES, VertexType, 6, nullptr, vertices + side * 6);
+                    }
+                    continue;
+                }
                 sceGuClutLoad(PaletteColors / 8, palette + frame * PaletteColors * sizeof(uint32_t));
             } else {
                 sceGuTexMode(GU_PSM_4444, 0, 0, GU_FALSE);
+                sceGuTexImage(0, batch.width, batch.height, batch.width, batch.pixels);
             }
-            sceGuTexWrap(batch.wrap & 1 ? GU_REPEAT : GU_CLAMP, batch.wrap & 2 ? GU_REPEAT : GU_CLAMP);
-            sceGuTexImage(0, batch.width, batch.height, batch.width, batch.pixels);
-            sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF |
-                           GU_TRANSFORM_3D, batch.count, nullptr, vertices);
+            sceGumDrawArray(GU_TRIANGLES, VertexType, batch.count, nullptr, vertices);
         }
         sceGuDepthMask(GU_FALSE);
     }
@@ -206,7 +219,9 @@ private:
     {
         char magic[8];
         uint32_t header[6];
-        if (std::fread(magic, sizeof(magic), 1, file) != 1 || std::memcmp(magic, "WCLAKTU2", 8) != 0 ||
+        if (std::fread(magic, sizeof(magic), 1, file) != 1) return false;
+        arrowEnvironment_ = std::memcmp(magic, "WCLAKTU3", 8) == 0;
+        if ((!arrowEnvironment_ && std::memcmp(magic, "WCLAKTU2", 8) != 0) ||
             std::fread(header, sizeof(header), 1, file) != 1 || header[0] != std::size(batches_) ||
             !LoadRig(file, header[1], bodyData_, body_) || !LoadRig(file, header[2], rodData_, rod_))
             return false;
@@ -249,9 +264,11 @@ private:
                     return false;
             }
             const auto texels = size_t(batch.width) * batch.height;
-            if (batch.frames > 1 && (texels % 64 || batch.part != unsigned(Part::Reverse))) return false;
+            if (batch.frames > 1 && (texels % 64 || batch.count != 12 || batch.part != unsigned(Part::Reverse)))
+                return false;
             const auto bytes = batch.frames == 1 ? texels * sizeof(uint16_t)
-                : texels + batch.frames * PaletteColors * sizeof(uint32_t);
+                : texels + (batch.frames * PaletteColors + (arrowEnvironment_ ? EnvironmentSide * EnvironmentSide : 0)) *
+                    sizeof(uint32_t);
             batch.pixels = static_cast<uint8_t*>(memalign(64, bytes));
             if (!batch.pixels || std::fread(batch.pixels, bytes, 1, file) != 1) return false;
             if (batch.frames > 1 && std::any_of(batch.pixels, batch.pixels + texels,
@@ -301,6 +318,48 @@ private:
         return {input.x * inverse, 0.f, input.z * inverse};
     }
 
+    void BuildArrowPalettes(const Matrix& anchor, const ScePspFVector3& right, const ScePspFVector3& up,
+                            const uint8_t* palette, const uint8_t* environment)
+    {
+        auto normal = Vector{anchor[0, 0], anchor[1, 0], anchor[2, 0]}
+            .cross(Vector{anchor[0, 1], anchor[1, 1], anchor[2, 1]});
+        const float length = normal.length();
+        normal = length > 0.f ? normal / length : Vector::ez;
+        const Vector world{normal.x * facing_.z + normal.z * facing_.x, normal.y,
+                           normal.z * facing_.z - normal.x * facing_.x};
+        const float s = world.dot({right.x, right.y, right.z});
+        const float t = world.dot({up.x, up.y, up.z});
+        // GetEnvironmentTexMtx (8006A970) and Camera::Init (8006A120).
+        // Use the texel centers and original clamped linear sample.
+        for (unsigned side = 0; side < 2; ++side) {
+            const float sign = side ? -0.5f : 0.5f;
+            const auto coord = [](float v) {
+                return std::clamp(v * EnvironmentSide - 0.5f, 0.0f, float(EnvironmentSide - 1));
+            };
+            const float px = coord(0.5f + s * sign), py = coord(0.5f - t * sign);
+            const auto x = unsigned(px), y = unsigned(py);
+            const unsigned nx = std::min(x + 1, EnvironmentSide - 1), ny = std::min(y + 1, EnvironmentSide - 1);
+            std::array<float, 3> light{};
+            for (unsigned c = 0; c < light.size(); ++c) {
+                const auto texel = [&](unsigned u, unsigned v) { return float(environment[(v * EnvironmentSide + u) * 4 + c]); };
+                const float a = std::lerp(texel(x, y), texel(nx, y), px - x);
+                const float b = std::lerp(texel(x, ny), texel(nx, ny), px - x);
+                light[c] = std::lerp(a, b, py - y) / 255.0f;
+            }
+            for (unsigned i = 0; i < PaletteColors; ++i) {
+                const auto* original = palette + i * 4;
+                uint32_t color = 0;
+                // Final yajirushi TEV: CPREV + ENV_RGB * APREV, output alpha zero.
+                for (unsigned c = 0; c < light.size(); ++c) {
+                    const unsigned value = std::min(255u, unsigned(original[c] + original[3] * light[c] + 0.5f));
+                    color |= value << (c * 8);
+                }
+                arrowPalettes_[side][i] = color;
+            }
+        }
+        sceKernelDcacheWritebackRange(arrowPalettes_, sizeof(arrowPalettes_));
+    }
+
     Vector Origin(const DriveState& kart, bool reverse) const
     {
         if (!reverse) {
@@ -334,8 +393,9 @@ private:
     std::vector<uint8_t> bodyData_, rodData_;
     Rig body_, rod_;
     std::array<Matrix, Rig::MaxBones> bodySkin_, bodyJoints_, rodSkin_, rodJoints_;
+    alignas(64) uint32_t arrowPalettes_[2][PaletteColors]{};
     float wrongProgress_ = 0;
-    bool wrongEnabled_ = false, wasInRespawn_ = false;
+    bool wrongEnabled_ = false, wasInRespawn_ = false, arrowEnvironment_ = false;
     Cue cue_ = Cue::None;
     unsigned cueFrame_ = 0, releaseFrame_ = 0, leaveFrame_ = 0;
     Vector rescueAnchor_{}, facing_ = Vector::ez, trackForward_ = Vector::ez;

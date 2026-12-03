@@ -39,7 +39,7 @@ extra_libs=
 extra_sources=()
 art_options=()
 manifest=(EBOOT.PBP course.psp {cup,driver,kart,licence,mii,start}.ui)
-for optional in licence.view drift.movie guest.view {main-menu,single-player}.{view,movie}; do
+for optional in licence.view drift.movie guest.view ui-name.font {main-menu,single-player}.{view,movie} class-{3,4}.view class-selection.movie; do
   if [[ -f "$4/$optional" ]]; then
     cp "$4/$optional" "$dest/$optional"
     manifest+=("$optional")
@@ -159,5 +159,5 @@ for unit in "$source_dir/"{drive-main,preview}.cpp "$physics" "${extra_sources[@
 done
 make -C "$dest" -f "$root/projects/psp/Makefile" TARGET=luigi-drive "OBJS=${objects[*]}" \
   "PSP_EBOOT_TITLE=${PSP_EBOOT_TITLE:-WiiCompiled PSP - Luigi Driving}" \
-  "LIBS=$extra_libs -lpspgum -lpspgu -lpspvfpu -lpspdisplay -lpspge -lpspctrl -lpsppower -lstdc++ -lm"
+  "LIBS=$extra_libs -lpspdebug -lpspgum -lpspgu -lpspvfpu -lpspdisplay -lpspge -lpspctrl -lpsppower -lstdc++ -lm"
 (cd "$dest" && shasum -a 256 "${manifest[@]}" > package.sha256)

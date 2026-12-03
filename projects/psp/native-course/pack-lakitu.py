@@ -76,16 +76,31 @@ def rgba4444(rgba):
 
 def animated_texture(frames):
     # The same texel keeps its palette index for the complete CLR0 cycle.
-    # Group by the full color sequence so each PSP frame reproduces RGBA4444.
-    pixels = np.array([np.frombuffer(frame, dtype="<u2") for frame in frames]).T
+    # Keep RGBA8 here so the projected TEV stage can use the original alpha.
+    pixels = np.array([np.asarray(frame, dtype=np.uint8).view("<u4").reshape(-1) for frame in frames]).T
     sequences, indices = np.unique(pixels, axis=0, return_inverse=True)
     if len(sequences) > 64:
         raise ValueError("Lakitu arrow requires more than 64 palette entries")
     palette = np.zeros((len(frames), 64), dtype="<u4")
-    for shift in range(0, 16, 4):
-        channel = ((sequences.T >> shift) & 15).astype(np.uint32) * 17
-        palette[:, :len(sequences)] |= channel << (shift * 2)
+    palette[:, :len(sequences)] = sequences.T
     return indices.astype(np.uint8).tobytes() + palette.tobytes()
+
+
+def arrow_environment(polygon, resource, decode, decoder, directory):
+    layer = polygon.material.layers[1]
+    if (layer.name != "bom_hei_light" or layer.map_mode != 1 or layer.coordinates != 1 or
+            layer.scn0_camera_ref != -1 or layer.projection != 1 or not layer.normalize or
+            layer.uwrap or layer.vwrap or layer.minfilter != 1 or layer.magfilter != 1 or
+            tuple(layer.scale) != (1, 1) or layer.rotation or tuple(layer.translation) != (0, 0)):
+        raise ValueError("unexpected reverse arrow environment projection")
+    geometry = polygon.get_decoded()
+    normals = geometry.normals.points[geometry.normals.face_indices].reshape(-1, 3)
+    if not np.array_equal(normals, np.repeat(((0, 0, 1), (0, 0, -1)), 6, axis=0)):
+        raise ValueError("unexpected reverse arrow front/back normals")
+    texture = next(t for t in resource.textures if t.name == layer.name)
+    if (texture.width, texture.height) != (64, 64):
+        raise ValueError("unexpected reverse arrow environment size")
+    return decode(texture, decoder, directory).tobytes()
 
 
 def cook(common, decoder, directory):
@@ -108,7 +123,7 @@ def cook(common, decoder, directory):
         bone_ids = {bone.name: i for i, bone in enumerate(model.bones)}
         bones.append(bone_ids)
         if part < 2:
-            rigs.append(rig_cook(raw, model, resource.chr0, (BODY_CLIPS, ROD_CLIPS)[part]))
+            rigs.append(rig_cook(raw, model, resource.chr0, (BODY_CLIPS, ROD_CLIPS)[part], maya_segments=True))
         for polygon in model.objects:
             material = polygon.material
             layer = material.layers[0]
@@ -130,9 +145,10 @@ def cook(common, decoder, directory):
                     rgba = np.concatenate((rgba, rgba[:, ::-1]), axis=1)
                 if layer.vwrap == 2:
                     rgba = np.concatenate((rgba, rgba[::-1]), axis=0)
-                frames.append(rgba4444(rgba))
+                frames.append(rgba if arrow else rgba4444(rgba))
             vertices = triangles(polygon, bone_ids, course)
-            image = animated_texture(frames) if arrow else frames[0]
+            image = (animated_texture(frames) + arrow_environment(polygon, resource, course["decode"], decoder, directory)
+                     if arrow else frames[0])
             meshes.append((material.blend_enabled,
                            struct.pack("<4I", part, len(vertices) // VERTEX.size,
                                        material.blend_enabled, len(frames)) +
@@ -140,7 +156,7 @@ def cook(common, decoder, directory):
 
     # NW4R submits opaque shapes before translucent shapes.
     meshes.sort(key=lambda mesh: mesh[0])
-    return (HEADER.pack(b"WCLAKTU2", len(meshes), *map(len, rigs), bones[0]["CON_ROD"],
+    return (HEADER.pack(b"WCLAKTU3", len(meshes), *map(len, rigs), bones[0]["CON_ROD"],
                         bones[0]["ef_head"], bones[1]["ef_hook"]) + b"".join(rigs) +
             b"".join(mesh for _, mesh in meshes))
 

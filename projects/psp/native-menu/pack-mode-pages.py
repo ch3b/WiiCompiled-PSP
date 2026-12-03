@@ -19,6 +19,7 @@ WIDTH, HEIGHT = 512, 256
 HEADER = 192
 STATE_HEADER = 640
 IDENTITY = (0, 0, 1, 1)
+DISABLED_OPACITY = .42
 MAIN_BUTTONS = (
     ("Single", "w072_title_large_1parts", (b"ButtonSingle",), ((0, 0, .5, .5),), (2301,)),
     ("Multi", "w067_title_large_3parts", (b"ButtonMulti2P", b"ButtonMulti3P", b"ButtonMulti4P"),
@@ -27,6 +28,9 @@ MAIN_BUTTONS = (
      ((0, .5, .25, 1), (.25, .5, .5, 1)), (2301, 2302)),
     ("Channel", "w072_title_large_1parts", (b"ButtonChannel",), ((.5, .5, 1, 1),), (2300,)),
 )
+CLASS_CONTROLS = (b"Button50cc", b"Button100cc", b"Button150cc", b"ButtonMirror")
+CLASS_ICONS = (b"kinoko_1", b"kinoko_2", b"kinoko_3", b"kinoko_m")
+CLASS_VARIANTS = (0, 0, 1, 2, 3)
 
 
 def compose(parent, local):
@@ -84,6 +88,17 @@ class Page:
         self.labels = []
         self.centers = []
 
+    def mark(self):
+        return len(self.underlay), len(self.layers), len(self.labels), len(self.films)
+
+    def dim_since(self, mark):
+        for layers, start in zip((self.underlay, self.layers), mark[:2], strict=True):
+            layers[start:] = [(*layer[:-1], layer[-1] * DISABLED_OPACITY) for layer in layers[start:]]
+        self.labels[mark[2]:] = [(*label[:-1], label[-1] * DISABLED_OPACITY)
+                                 for label in self.labels[mark[2]:]]
+        self.films[mark[3]:] = [(*film[:8], *(round(alpha * DISABLED_OPACITY) for alpha in film[8:]))
+                                for film in self.films[mark[3]:]]
+
     def on_canvas(self, transform):
         x, y, sx, sy = transform
         return x * self.control_scale[0], y, sx, sy
@@ -115,9 +130,9 @@ class Page:
         if label:
             layout = archive[path]
             location = compose(transform, pane_transforms(layout)[name])
-            self.labels.append((layout, name, location, label, style))
+            self.labels.append((layout, name, location, label, style, 1))
 
-    def draw_text(self, output, layout, name, location, label, style):
+    def draw_text(self, output, layout, name, location, label, style, opacity):
         record, (_, _, _, _, pane_w, pane_h) = pane(layout, name)
         x, y, sx, sy = location
         x, y, _, _ = self.pixels((x, y, 0, 0))
@@ -168,7 +183,7 @@ class Page:
             for row in range(max(0, -top), min(line_h, HEIGHT - top)):
                 for col in range(max(0, -left), min(line_w, WIDTH - left)):
                     src = target[row * WIDTH + col]
-                    src = (src & 0xfff) | round((src >> 12) * record[2] / 255) << 12
+                    src = (src & 0xfff) | round((src >> 12) * record[2] * opacity / 255) << 12
                     dst = (top + row) * WIDTH + left + col
                     output[dst] = over(output[dst], src)
             y += size[1] + spacing_px
@@ -246,6 +261,7 @@ def main_page(resources, focus):
     waku = "button/blyt/common_w069_title_large_waku.brlyt"
     focus_id = 0
     for index, (key, style, variants, crops, text_ids) in enumerate(MAIN_BUTTONS):
+        mark = page.mark()
         parent = first_control(title, f"button/ctrl/TopMenu{key}Waku.brctr",
                                f"TopMenu{key}Waku".encode("ascii"), page)
         page.underlay.extend(page.layout(title, waku, parent, (b"waku_sha", b"waku_co", b"Picture_00")))
@@ -266,12 +282,16 @@ def main_page(resources, focus):
             page.text(title, child, position, b"text_shadow", menu[text_id])
             page.text(title, child, position, b"text", menu[text_id], material)
             focus_id += 1
+        if index:
+            page.dim_since(mark)
+    mark = page.mark()
     settings = first_control(title, "button/ctrl/FileAdmin.brctr", b"ButtonFileAdmin", page)
     path = "button/blyt/open_icon_lisence.brlyt"
     page.control(title, path, settings)
     page.layers.extend(page.layout(title, path, settings, (b"icon_shadow_00", b"icon", b"mii", b"capsule")))
     for label in (b"text_shadow", b"text"):
         page.text(title, path, settings, label, menu[2015])
+    page.dim_since(mark)
     obi_text(page, title, menu, 2018, 2020 + focus)
     return page
 
@@ -289,6 +309,7 @@ def single_page(resources, focus):
     u, v = (focus % 2) * .5, (focus // 2) * .5
     film_panes = (b"black_base", b"black_base_00", b"black_base_01", b"black_base_02")
     for row, position in enumerate(positions[:4]):
+        mark = page.mark()
         page.control(single, path, position)
         visual, material = button_visual(single, path, style, position, focus == row)
         inner = []
@@ -304,42 +325,109 @@ def single_page(resources, focus):
             page.layers.extend(page.layout(single, path, visual, (b"color_down",)))
         page.text(single, path, visual, b"text_shadow", menu[3000 + row])
         page.text(single, path, visual, b"text", menu[3000 + row], material)
+        if row:
+            page.dim_since(mark)
     obi_text(page, title, menu, 2011, (3050, 3051, 3052, 3054)[focus])
     return page
 
 
-def pack(ui, output, single_player):
+def class_switch(page, single, menu):
+    position = first_control(single, "control/ctrl/ClassChange.brctr", b"ClassChange", page)
+    path = "control/blyt/common_w105_close_text.brlyt"
+    layout = single[path]
+    record, _ = pane(layout, b"close")
+    fw, fh = struct.unpack_from(">2f", record, 92)
+    font = page.fonts["kart_kanji_font.brfnt"]
+    caption = "".join(menu[3012])
+    _, _, fw_px, fh_px = page.pixels((0, 0, fw * position[2], fh * position[3]))
+    material = text_material(layout, record)
+    text_width, _ = bake_label(font, caption, (fw_px, fh_px), material,
+                               [0] * (WIDTH * math.ceil(fh_px)), 0, 0, WIDTH, math.ceil(fh_px))
+    # BMG 3012 begins with the Start-control icon for the supplied desktop controller.
+    w, h, cw, ch, pixels = _licence["controller_glyph"](page.fonts["tt_kart_extension_font.brfnt"], 0xf05e)
+    x, y, sx, sy = position
+    _, row_y, _, _ = pane_transforms(layout)[b"close"]
+    width, height = fw * sx * w / cw, fh * sy * h / ch
+    caption_world = text_width * page.bounds[2] / WIDTH
+    place = (x - (caption_world + width) / 2, y + row_y * sy + height / 2, width, height)
+    page.layers.append((place, (0, 0, 1, 0, 0, 1, 1, 1), (0, 0, 0, 0, 255, 255, 255, 255),
+                        (255,) * 16, (w, h, lambda col, row: pixels[row * w + col]), (0, 0), 1))
+    position = (x + width / 2, y, sx, sy)
+    for name in (b"close_sha", b"close"):
+        page.text(single, path, position, name, caption)
+
+
+def class_page(resources, focus, count, variant):
+    title, single, fonts, menu, geometry = resources
+    canvas_w, canvas_h, image_w, _ = geometry
+    page = Page(canvas_w, canvas_h, image_w, fonts)
+    style = "common_w012_class"
+    path = f"button/blyt/{style}.brlyt"
+    control = "ClassSelect2" if count == 4 else "ClassSelect"
+    positions = list(controls(single[f"button/ctrl/{control}.brctr"], CLASS_CONTROLS))
+    mixed = CLASS_VARIANTS[variant]
+    for row, position in enumerate(positions[:count]):
+        page.control(single, path, position)
+        visual, material = button_visual(single, path, style, position, focus == row)
+        track = row + (4 if row < 2 and mixed & (1 << row) else 0)
+        inside = page.movie(single, path, visual, b"black_base", (0, track / 6, 1, (track + 1) / 6))
+        page.frame(single, path, visual, inside)
+        icon_pane, = page.layout(single, path, visual, (b"kinoko_set_p",))
+        icon_source, = page.layout(single, "button/blyt/class_select_menu_ikinoko4_common.brlyt",
+                                   IDENTITY, (CLASS_ICONS[row],))
+        if row != focus:
+            page.layers.extend(page.layout(single, path, visual, (b"color_down",)))
+        page.layers.append((*icon_pane[:4], icon_source[4], *icon_pane[5:]))
+        page.text(single, path, visual, b"text_shadow", menu[3006 + track])
+        page.text(single, path, visual, b"text", menu[3006 + track], material)
+    if variant:
+        class_switch(page, single, menu)
+    instruction = focus + (4 if focus < 2 and mixed & (1 << focus) else 0)
+    obi_text(page, title, menu, 3401, 3060 + instruction)
+    return page
+
+
+def pack(ui, output, single_player, class_rows):
     title, english_title, fonts = (extract(ui / f"{name}.szs") for name in ("Title", "Title_E", "Font"))
     geometry = _licence["backdrop"](english_title, title)
     canvas_w, canvas_h, image_w, background = geometry
-    single = extract(ui / "MenuSingle.szs") if single_player else None
-    english = extract(ui / "MenuSingle_E.szs") if single_player else english_title
+    single_mode = single_player or class_rows
+    single = extract(ui / "MenuSingle.szs") if single_mode else None
+    english = extract(ui / "MenuSingle_E.szs") if single_mode else english_title
     menu = dict(messages(english["message/Menu.bmg"], keep_scales=True))
     resources = (title, single, fonts, menu, geometry)
     make_page = single_page if single_player else main_page
-    count = 4 if single_player else 8
-    first = make_page(resources, 0)
-    if single_player:
+    count = class_rows or (4 if single_player else 8)
+    variants = len(CLASS_VARIANTS) if class_rows else 1
+    if class_rows:
+        pages = (class_page(resources, focus, count, variant)
+                 for variant in range(variants) for focus in range(count))
+    else:
+        pages = (make_page(resources, focus) for focus in range(count))
+    first = next(pages)
+    if single_mode:
         layers = first.layout(single, "bg/blyt/bg.brlyt", IDENTITY, (b"black_parts", b"line0"))
         layers.extend(_licence["chrome"](title, canvas_w, image_w))
         background = raster(layers, first.bounds, WIDTH, HEIGHT, opaque=True)
     assert len(first.centers) == count
     header = bytearray(HEADER)
-    struct.pack_into("<8sI", header, 0, b"WCMODE02", count)
+    struct.pack_into("<8sI", header, 0, b"WCCLAS01" if class_rows else b"WCMODE02", count)
     for index, center in enumerate(first.centers):
         struct.pack_into("<4f", header, 16 + 16 * index, *center)
     with output.open("wb") as stream:
         stream.write(header)
         stream.write(first.background(background))
         stream.write(first.state())
-        for focus in range(1, count):
-            stream.write(make_page(resources, focus).state())
+        for page in pages:
+            stream.write(page.state())
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ui", type=Path, help="supplied Assets/DATA/files/Scene/UI directory")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--single-player", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--single-player", action="store_true")
+    mode.add_argument("--class-rows", type=int, choices=(3, 4))
     args = parser.parse_args()
-    pack(args.ui, args.output, args.single_player)
+    pack(args.ui, args.output, args.single_player, args.class_rows)
