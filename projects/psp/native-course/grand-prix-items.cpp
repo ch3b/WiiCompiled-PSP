@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <limits>
 
 namespace {
 namespace Field = Kinoko::Field;
@@ -144,10 +145,10 @@ bool GrandPrixItems::Load()
     size_t bytes = 0;
     const auto* data = static_cast<const uint8_t*>(
         System::ResourceManager::Instance()->getFile("ItemSlot.bin", &bytes, System::ArchiveId::Core));
-    // The native race currently configures either one player or one player and one rival.
-    hasRival_ = System::RaceConfig::Instance()->raceScenario().playerCount == 2;
+    racerCount_ = System::RaceConfig::Instance()->raceScenario().playerCount;
+    if (!racerCount_ || racerCount_ > slots_.size()) return false;
     constexpr unsigned TableBytes = 2 + PositionCount * ItemCount;
-    const unsigned tableCount = hasRival_ ? 2 : 1;
+    const unsigned tableCount = racerCount_ > 1 ? 2 : 1;
     if (!data || bytes < 1 + tableCount * TableBytes || data[0] < tableCount) return false;
     // Normal GP uses the human matrix first and the CPU matrix second.
     for (unsigned i = 0; i < tableCount; ++i) {
@@ -212,23 +213,29 @@ void GrandPrixItems::AdvanceBoxes()
     }
 }
 
-void GrandPrixItems::Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsigned position)
+void GrandPrixItems::Step(unsigned raceMs, const RaceOrder& order)
 {
     ++frame_;
     AdvanceBoxes();
-    auto* rival = hasRival_ && !System::RaceManager::Instance()->player(1).raceTimer().valid
-        ? Kinoko::Kart::KartObjectManager::Instance()->object(1) : nullptr;
+    const auto* race = System::RaceManager::Instance();
+    const auto* karts = Kinoko::Kart::KartObjectManager::Instance();
+    for (unsigned rank = 0; rank < order.Slots().size(); ++rank)
+        places_[order.Slots()[rank]] = rank + 1;
+
+    // Wii item-box contacts are resolved before the per-player roulette update.
+    for (unsigned index = 0; index < racerCount_; ++index) {
+        if (race->player(index).raceTimer().valid) continue;
+        unsigned position = places_[index];
 #if MKW_PSP_RACE_BENCH
-    const unsigned playerPosition = qaPosition_ ? qaPosition_ : position;
-#else
-    const unsigned playerPosition = position;
+        if (!index && qaPosition_) position = qaPosition_;
 #endif
-    // The Wii race processes box collisions for the field before updating roulettes.
-    CollectBoxes(kart, player_, raceMs, playerPosition, 0);
-    if (rival) CollectBoxes(*rival, rival_, raceMs, position == 1 ? 2 : 1, 1);
-    UpdatePow(kart, rival, raceMs);
-    UpdateSlot(kart, player_, raceMs, 0, position);
-    if (rival) UpdateSlot(*rival, rival_, raceMs, 1, position == 1 ? 2 : 1);
+        CollectBoxes(*karts->object(index), slots_[index], raceMs, position, index);
+    }
+    UpdatePow(raceMs);
+    for (unsigned index = 0; index < racerCount_; ++index) {
+        if (!race->player(index).raceTimer().valid)
+            UpdateSlot(*karts->object(index), slots_[index], raceMs, index);
+    }
 }
 
 void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
@@ -248,11 +255,31 @@ void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
     if (status.onBit(Kinoko::Kart::eStatus::BeforeRespawn)) return;
 
     auto& collision = *kart.collisionGroup();
+    if (!collision.hitboxCount()) return;
+    // Reject boxes outside the union of the racer's swept hitboxes before
+    // calling the narrow phase. The check uses the same scaled box radius.
+    constexpr float infinity = std::numeric_limits<float>::infinity();
+    float minX = infinity, maxX = -infinity, minZ = infinity, maxZ = -infinity;
+    float maxRadius = 0;
+    for (unsigned i = 0; i < collision.hitboxCount(); ++i) {
+        const auto& hitbox = collision.hitbox(i);
+        const auto& start = hitbox.lastPos();
+        const auto& end = hitbox.worldPos();
+        minX = std::min({minX, start.x, end.x});
+        maxX = std::max({maxX, start.x, end.x});
+        minZ = std::min({minZ, start.z, end.z});
+        maxZ = std::max({maxZ, start.z, end.z});
+        maxRadius = std::max(maxRadius, hitbox.radius());
+    }
     for (unsigned i = 0; i < boxCount_; ++i) {
         auto& box = boxes_[i];
         auto& bounds = boxCollisions_[i];
-        if (box.respawn || bounds.growthTick < BoxCollisionGrowthTick ||
-            !HitsBox(collision, bounds.center, bounds.radius)) continue;
+        if (box.respawn || bounds.growthTick < BoxCollisionGrowthTick) continue;
+        const float reach = maxRadius + bounds.radius;
+        const auto& center = bounds.center;
+        if (center.x < minX - reach || center.x > maxX + reach ||
+            center.z < minZ - reach || center.z > maxZ + reach ||
+            !HitsBox(collision, center, bounds.radius)) continue;
 
         // PAL ObjItembox hides and restarts its timer even when the slot rejects an award.
         box.respawn = BoxRespawnFrames;
@@ -265,7 +292,11 @@ void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
             continue;
         }
         slot.award = RollAward(std::clamp(position, 1u, PositionCount), index);
-        Log(index ? "item-rival-box-pickup" : "item-box-pickup", i, raceMs);
+        if (racerCount_ > 2)
+            RaceLog("gp-item-pickup slot=%u position=%u box=%u race_ms=%u\n",
+                    index, position, i, raceMs);
+        else
+            Log(index ? "item-rival-box-pickup" : "item-box-pickup", i, raceMs);
         slot.phase = 0;
         slot.speed = RouletteStartSpeed;
         slot.rolling = true;
@@ -278,21 +309,20 @@ void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
     }
 }
 
-void GrandPrixItems::UpdatePow(Kinoko::Kart::KartObject& kart, Kinoko::Kart::KartObject* rival,
-                               unsigned raceMs)
+void GrandPrixItems::UpdatePow(unsigned raceMs)
 {
-    const std::array<Kinoko::Kart::KartObject*, 2> racers{&kart, rival};
     const auto cues = pow_.Advance();
-    for (unsigned index = 0; index < racers.size(); ++index) {
-        auto* racer = racers[index];
-        if (!racer) continue;
+    const auto* race = System::RaceManager::Instance();
+    const auto* karts = Kinoko::Kart::KartObjectManager::Instance();
+    for (unsigned index = 0; index < racerCount_; ++index) {
+        if (race->player(index).raceTimer().valid) continue;
+        auto* racer = karts->object(index);
         if (racer->action()->takePowHit()) {
-            (index == 0 ? player_ : rival_) = {};
+            slots_[index] = {};
             Log("item-pow-hit", index, raceMs);
         }
-        if (cues.shockwave == 3 && pow_.Targets(index)) {
+        if (cues.shockwave == 3 && pow_.Targets(index))
             racer->action()->armPowDamage();
-        }
     }
 #if MKW_PSP_RACE_BENCH
     if (cues.modelPulse) Log("item-pow-pulse", cues.modelPulse, raceMs);
@@ -300,22 +330,21 @@ void GrandPrixItems::UpdatePow(Kinoko::Kart::KartObject& kart, Kinoko::Kart::Kar
 #endif
 }
 
-void GrandPrixItems::UseLightning(unsigned racer, unsigned place, unsigned raceMs)
+void GrandPrixItems::UseLightning(unsigned racer, unsigned raceMs)
 {
-    // ObjThunder::ApplyToPlayers addresses every opponent by stable racer
-    // index. This runner currently has at most one opponent.
-    if (hasRival_) {
-        const auto opponent = 1 - racer;
-        auto* kart = Kinoko::Kart::KartObjectManager::Instance()->object(opponent);
+    const auto* race = System::RaceManager::Instance();
+    const auto* karts = Kinoko::Kart::KartObjectManager::Instance();
+    for (unsigned opponent = 0; opponent < racerCount_; ++opponent) {
+        if (opponent == racer || race->player(opponent).raceTimer().valid) continue;
+        auto* kart = karts->object(opponent);
         using Kinoko::Kart::eStatus;
-        // The named native equivalents of the interaction and movement gates
-        // in 80798728 and 80580778. Other Wii item states are not modeled here.
         if (kart->status().offBit(eStatus::TriggerRespawn, eStatus::InCannon, eStatus::CannonStart,
                                   eStatus::InRespawn, eStatus::AfterRespawn)) {
-            const unsigned targetPlace = place == 1 ? 2 : 1;
-            const unsigned duration = 72 + LightningShrinkTicks[LightningShrinkTicks.size() - 3 + targetPlace];
+            const unsigned targetPlace = places_[opponent];
+            const unsigned duration = 72 +
+                LightningShrinkTicks[LightningShrinkTicks.size() - racerCount_ + targetPlace - 1];
             kart->move()->applyShrink(duration);
-            (opponent == 0 ? player_ : rival_) = {};
+            slots_[opponent] = {};
             Log("item-lightning-hit", opponent, raceMs);
         }
     }
@@ -324,7 +353,7 @@ void GrandPrixItems::UseLightning(unsigned racer, unsigned place, unsigned raceM
 }
 
 void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
-                                unsigned raceMs, unsigned index, unsigned place)
+                                unsigned raceMs, unsigned index)
 {
     auto& kartItem = Kinoko::Item::ItemDirector::Instance()->kartItem(index);
     auto& inventory = kartItem.inventory();
@@ -333,15 +362,12 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
     const bool accepted = kartItem.itemPressAccepted() && !respawning;
     const bool lightningUsed = accepted && slot.held == Lightning;
     if (lightningUsed) {
-        UseLightning(index, place, raceMs);
+        UseLightning(index, raceMs);
         slot = {};
     }
     const bool powUsed = accepted && slot.held == PowBlock;
     if (powUsed) {
-        const unsigned otherPlace = place == 1 ? 2 : 1;
-        const std::array<unsigned, 2> places{index == 0 ? place : otherPlace,
-                                             index == 1 ? place : otherPlace};
-        pow_.Use(index, std::span(places).first(hasRival_ ? 2 : 1), frame_);
+        pow_.Use(index, std::span(places_).first(racerCount_), frame_);
         Log("item-pow-use", index, raceMs);
         slot = {};
     }
@@ -419,7 +445,11 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
                 if (!index) qaCharges_ = unsigned(inventory.currentCount());
 #endif
             }
-            Log(index ? "item-rival-award" : "item-award", slot.held, raceMs);
+            if (racerCount_ > 2)
+                RaceLog("gp-item-award slot=%u position=%u item=%u race_ms=%u\n",
+                        index, places_[index], slot.held, raceMs);
+            else
+                Log(index ? "item-rival-award" : "item-award", slot.held, raceMs);
         } else {
             slot.phase -= 1.f;
             slot.preview = slot.award;
@@ -430,9 +460,9 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
     }
 }
 
-unsigned GrandPrixItems::RollAward(unsigned position, unsigned tableIndex) const
+unsigned GrandPrixItems::RollAward(unsigned position, unsigned racer) const
 {
-    const auto& table = tables_[tableIndex];
+    const auto& table = tables_[racer != 0];
     auto weights = table.weights[position - 1];
     auto total = table.totals[position - 1];
     for (const auto& timer : OpeningItemTimers) {
@@ -455,8 +485,7 @@ unsigned GrandPrixItems::RollAward(unsigned position, unsigned tableIndex) const
             : award.count;
         heldUnits[award.object] += count;
     };
-    countSlot(player_, 0);
-    if (hasRival_) countSlot(rival_, 1);
+    for (unsigned index = 0; index < racerCount_; ++index) countSlot(slots_[index], index);
     for (unsigned item = 0; item < weights.size(); ++item) {
         const unsigned object = AwardObjects[item].object;
         // One remaining unit admits the award, even when it grants three units.
@@ -468,7 +497,7 @@ unsigned GrandPrixItems::RollAward(unsigned position, unsigned tableIndex) const
     auto value = rng.getU32(total);
 #if MKW_PSP_RACE_BENCH
     RaceLog("item-rng award position=%u value=%u state=%016llx total=%u racer=%u\n",
-            position, unsigned(value), static_cast<unsigned long long>(rng.state()), total, tableIndex);
+            position, unsigned(value), static_cast<unsigned long long>(rng.state()), total, racer);
 #endif
     for (unsigned id = 0; id < weights.size(); ++id) {
         if (value < weights[id]) return id;
@@ -492,12 +521,13 @@ unsigned GrandPrixItems::RollPreview(unsigned previous, [[maybe_unused]] unsigne
 
 unsigned GrandPrixItems::HudItem(unsigned mushrooms) const
 {
-    if (player_.rolling) return player_.preview;
-    if (player_.held == TripleMushroom) {
+    const auto& player = slots_[0];
+    if (player.rolling) return player.preview;
+    if (player.held == TripleMushroom) {
         if (mushrooms == 2) return DoubleMushroomIcon;
         if (mushrooms == 1) return Mushroom;
     }
-    return player_.held;
+    return player.held;
 }
 
 float GrandPrixItems::Spin() const

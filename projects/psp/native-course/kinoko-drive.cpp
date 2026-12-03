@@ -820,7 +820,7 @@ void KinokoDrive::Step(const SceCtrlData& input)
     UpdateKartMotion(*karts->object(0), 0);
     if (hasRival_ || orderedField_) UpdateKartMotion(*karts->object(1), 1);
     if (grandPrix_ && state_.stage == 2)
-        courseItems_.Step(*karts->object(0), raceTimeMs_, place_);
+        courseItems_.Step(raceTimeMs_, racerOrder_);
 }
 
 #if MKW_PSP_RACE_BENCH
