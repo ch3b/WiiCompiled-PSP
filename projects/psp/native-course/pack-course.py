@@ -279,16 +279,22 @@ def posed_vertices(geometry, pose):
     return result
 
 
-def rigid_bone_ids(geometry, bones):
+def vertex_skin(geometry, bones, weighted):
     influences = geometry.influences.influences
     rigid = next(iter(influences.values())) if len(influences) == 1 else None
     result = []
     for index in range(len(geometry.vertices.points)):
         weights = tuple((rigid or influences[index]).bone_weights.values())
-        if len(weights) != 1 or weights[0].weight != 1:
-            raise ValueError(f"{geometry.name} has a non-rigid vertex at {index}")
-        result.append(bones[weights[0].bone.name])
-    return np.array(result, dtype=np.uint8)[geometry.vertices.face_indices]
+        if len(weights) == 1 and weights[0].weight == 1:
+            bone = bones[weights[0].bone.name]
+            result.append((bone, 1.0, 0.0) if weighted else (bone,))
+        elif weighted and len(weights) == 2:
+            first, second = weights
+            packed = bones[first.bone.name] | bones[second.bone.name] << 8
+            result.append((packed, first.weight, second.weight))
+        else:
+            raise ValueError(f"{geometry.name} has an unsupported skin binding at {index}")
+    return [[result[index] for index in face] for face in geometry.vertices.face_indices]
 
 
 def road_textures(image, key, textures):
@@ -371,14 +377,14 @@ def vertex_color_surface(material, geometry, textures):
 def model_batches(brres, sky, images, textures, batches, placement=None,
                   kart_part=None, driving=False, pose=None, wheel=0, driver_frame=0,
                   full_road=False, item_box=False, kart_slot=0, part_transform=None,
-                  rigid_bones=None, source_mips=None):
+                  skin_bones=None, weighted_skin=False, source_mips=None):
     for model in brres.models:
         if kart_part and model.name != kart_part:
             continue
         for polygon in model.objects:
             material = polygon.material
             geom = polygon.get_decoded()
-            bone_ids = rigid_bone_ids(geom, rigid_bones) if rigid_bones is not None else None
+            skin = vertex_skin(geom, skin_bones, weighted_skin) if skin_bones is not None else None
             # The PSP pass uses the authored arrow gradient from the boost material.
             is_boost = tuple(layer.name for layer in material.layers) == (
                 "ef_rainbowRed2", "ef_arrowBumpS", "ef_arrowGradS",
@@ -473,7 +479,7 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
 
             cell_size = DRIVE_CELL_SIZE if driving else CELL_SIZE
             for i, (pos, tex, col) in enumerate(zip(positions, uv, colors.astype(np.uint8))):
-                cell = (0, 0) if sky or kart_part or item_box or bone_ids is not None else tuple(
+                cell = (0, 0) if sky or kart_part or item_box or skin is not None else tuple(
                     np.floor(pos.mean(axis=0)[[0, 2]] / cell_size)
                 )
                 if road_keys:
@@ -485,8 +491,8 @@ def model_batches(brres, sky, images, textures, batches, placement=None,
                     ]
                     if specular:
                         triangle = [(*vertex, *normal) for vertex, normal in zip(triangle, normals[i])]
-                    if bone_ids is not None:
-                        triangle = [(*vertex, bone) for vertex, bone in zip(triangle, bone_ids[i])]
+                    if skin is not None:
+                        triangle = [(*vertex, *binding) for vertex, binding in zip(triangle, skin[i])]
                     batches[texture_key, flags, *cell, kart_slot].append(triangle)
 
 

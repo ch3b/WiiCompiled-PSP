@@ -30,7 +30,7 @@ if ! git -C "$kinoko" apply --reverse --check "$ordered_patch" >/dev/null 2>&1; 
   git -C "$kinoko" apply --check "$ordered_patch"
   git -C "$kinoko" apply "$ordered_patch"
 fi
-for patch in kinoko-psp-rsqrt.patch kinoko-psp-fused-math.patch; do
+for patch in kinoko-gorge-poses.patch kinoko-psp-rsqrt.patch kinoko-psp-fused-math.patch; do
   if ! git -C "$kinoko" apply --reverse --check "$source_dir/$patch" >/dev/null 2>&1; then
     git -C "$kinoko" apply "$source_dir/$patch"
   fi
