@@ -328,6 +328,7 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
     }
 #endif
 #if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
+    const auto cpuTuning = CpuTuningSelection::GrandPrix(request.engine);
     if (orderedField_ && System::CpuGpSelectByRacePosition(courseInCup)) {
         std::array<System::CpuTargetRankCandidate, ScenarioCapacity - 1> candidates{};
         for (unsigned slot = 1; slot < racerCount_; ++slot) {
@@ -347,18 +348,21 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
             size_t size = 0;
             const auto *data = System::ResourceManager::Instance()->getFile(
                     "kartAISpdParam.bin", &size, System::ArchiveId::Core);
-            const unsigned engine = cpuSpeedEngine_ = std::min(request.engine, 2u);
+            cpuSpeedEngine_ = cpuTuning.engineGroup;
             // The cooked Common archive retains the supplied Wii member byte-for-byte.
             cpuSpeedDiagnostic_ = data && CpuTuningSource::ReadSpeed(
-                    {static_cast<const std::uint8_t *>(data), size}, 0, courseId, engine,
+                    {static_cast<const std::uint8_t *>(data), size}, cpuTuning.speedSeries, courseId,
+                    cpuTuning.speedColumn,
                     cpuSpeedPreset_);
             if (cpuSpeedDiagnostic_) {
                 for (unsigned slot = 1; slot < racerCount_; ++slot) {
                     cpuTargetRanks_[slot] = ranks[slot - 1];
-                    cpuSpeed_[slot] = System::InitialOrdinaryGpSpeedController(engine);
+                    cpuSpeed_[slot] = System::InitialCpuGrandPrixSpeedController(
+                            cpuTuning.engineGroup, cpuTuning.ActionSet());
                 }
-                RaceLog("ordered-speed-preset course=%u engine=%u base=%.9f scale=%.9f cap=%.9f\n",
-                        courseId, engine, cpuSpeedPreset_[0], cpuSpeedPreset_[1], cpuSpeedPreset_[2]);
+                RaceLog("ordered-speed-preset course=%u engine=%u base=%.9f scale=%.9f cap=%.9f series=%u column=%u\n",
+                        courseId, cpuTuning.engineGroup, cpuSpeedPreset_[0], cpuSpeedPreset_[1],
+                        cpuSpeedPreset_[2], cpuTuning.speedSeries, cpuTuning.speedColumn);
             }
         }
         RaceLog("ordered-opening-rng live=%016llx probe=%016llx\n",
@@ -369,14 +373,14 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
     (void)courseInCup;
 #endif
 #if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
-    // Probe the 50cc default action table independently of other classes.
-    if (orderedField_ && request.engine == 0 && (MKW_PSP_ORDERED_GP || Exists("qa-ordered-drift-approach"))) {
+    if (orderedField_ && (MKW_PSP_ORDERED_GP || Exists("qa-ordered-drift-approach"))) {
         size_t size = 0;
         const auto *data = System::ResourceManager::Instance()->getFile(
                 "kartAIActionParam.bin", &size, System::ArchiveId::Core);
         cpuActionsDiagnostic_ = data && CpuTuningSource::ReadActions(
-                {static_cast<const std::uint8_t *>(data), size}, 0, cpuActions_);
-        RaceLog("ordered-drift-approach table=0 available=%u\n", unsigned(cpuActionsDiagnostic_));
+                {static_cast<const std::uint8_t *>(data), size}, cpuTuning.ActionSet(), cpuActions_);
+        RaceLog("ordered-drift-approach table=%u available=%u\n",
+                cpuTuning.ActionSet(), unsigned(cpuActionsDiagnostic_));
     }
 #endif
     ReadState();

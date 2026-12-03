@@ -4,7 +4,7 @@ if [[ $# != 5 ]]; then
   printf 'Usage: %s beginner_course.szs mdf_kart-lg.szs Common.szs menu-pack-directory output-directory\n' "$0" >&2
   printf 'Optional: PSP_KART_ROSTER=/path/to/roster.txt for extra driver/vehicle archives with Kinoko.\n' >&2
   printf 'Use PSP_KART_BANK=1 to build the full stock roster, or use both options for a subset.\n' >&2
-  printf 'Use PSP_ORDERED_GP=1 with Kinoko and PSP_KART_BANK=1 for 12 racers in the opening 50cc GP race.\n' >&2
+  printf 'Use PSP_ORDERED_GP=1 with Kinoko and PSP_KART_BANK=1 for 12 racers in the opening GP race.\n' >&2
   printf 'Use PSP_QA_DIRECT_COURSE=1 with Kinoko for private direct course QA.\n' >&2
   printf 'PSP_QA_EXTRA_COURSES accepts truck_course, old_peach_gc, old_falls_ds, old_sherbet_64 and old_koopa_64.\n' >&2
   exit 2

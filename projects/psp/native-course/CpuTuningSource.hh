@@ -5,6 +5,46 @@
 #include <cstdint>
 #include <span>
 
+enum class CpuDifficulty : unsigned {
+    Easy,
+    Normal,
+    Hard,
+};
+
+struct CpuTuningSelection {
+    unsigned engineGroup;
+    CpuDifficulty difficulty;
+    unsigned speedSeries;
+    unsigned speedColumn;
+
+    [[nodiscard]] constexpr unsigned ActionSet() const
+    {
+        return static_cast<unsigned>(difficulty);
+    }
+
+    // 8073999C selects the GP difficulty from CC. 8073ACA8 reads the
+    // fourth GP speed column when the scenario has the Mirror flag.
+    [[nodiscard]] static constexpr CpuTuningSelection GrandPrix(unsigned engine)
+    {
+        const unsigned group = EngineGroup(engine);
+        return {group, static_cast<CpuDifficulty>(group), 0, engine};
+    }
+
+    // 8073AE1C–8073AE7C selects a VS series by CC and a column by the
+    // requested CPU difficulty. Mirror shares the 150cc VS series.
+    [[nodiscard]] static constexpr CpuTuningSelection Versus(unsigned engine, CpuDifficulty difficulty)
+    {
+        const unsigned group = EngineGroup(engine);
+        return {group, difficulty, group + 1, static_cast<unsigned>(difficulty)};
+    }
+
+private:
+    [[nodiscard]] static constexpr unsigned EngineGroup(unsigned engine)
+    {
+        return engine < 2 ? engine : 2;
+    }
+};
+
 struct CpuTuningSource {
     static constexpr unsigned SpeedRows = 416;
     static constexpr unsigned SpeedComponents = 3;
@@ -26,19 +66,19 @@ struct CpuTuningSource {
     }
 
     // Source 8073AEA8/8073AEBC. Series 0 has four engine classes per course.
-    // Series 1..3 each have three class entries per course after series 0.
-    static unsigned SpeedIndex(unsigned series, unsigned course, unsigned engine)
+    // Series 1..3 each have three difficulty columns per course after series 0.
+    static unsigned SpeedIndex(unsigned series, unsigned course, unsigned column)
     {
-        if (series == 0) return course * 4 + engine;
-        return CourseCount * 4 + (course + (series - 1) * CourseCount) * 3 + engine;
+        if (series == 0) return course * 4 + column;
+        return CourseCount * 4 + (course + (series - 1) * CourseCount) * 3 + column;
     }
 
     static bool ReadSpeed(std::span<const std::uint8_t> bytes, unsigned series, unsigned course,
-                          unsigned engine, Speed& result)
+                          unsigned column, Speed& result)
     {
         if (bytes.size() != SpeedBytes || series > 3 || course >= CourseCount ||
-            engine >= (series == 0 ? 4u : 3u)) return false;
-        const unsigned first = SpeedIndex(series, course, engine) * SpeedComponents;
+            column >= (series == 0 ? 4u : 3u)) return false;
+        const unsigned first = SpeedIndex(series, course, column) * SpeedComponents;
         for (unsigned i = 0; i < result.size(); ++i) result[i] = ReadFloat(bytes, first + i);
         return true;
     }

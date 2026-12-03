@@ -966,7 +966,7 @@ static bool RunPreview()
     RaceLakitu lakitu;
     RacePause pause;
 #if MKW_PSP_ORDERED_GP
-    const bool reserveOrderedArenasFirst = request.engine == 0 && course.id == MushroomCup[0].id;
+    const bool reserveOrderedArenasFirst = course.id == MushroomCup[0].id;
 #else
     const bool reserveOrderedArenasFirst = FileAvailable("qa-ordered-field") &&
                                           FileAvailable("qa-ordered-arenas-first");
