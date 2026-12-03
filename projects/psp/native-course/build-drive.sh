@@ -56,7 +56,7 @@ for optional in licence.view drift.movie guest.view ui-name.font {main-menu,sing
 done
 if [[ -n ${KINOKO_SOURCE:-} ]]; then
   : "${KINOKO_PSP_LIB:?Set KINOKO_PSP_LIB to the PSP physics library}"
-  cxx+=(-std=c++23 -fshort-wchar -DREVOLUTION -DMKW_PSP_KINOKO=1
+  cxx+=(-std=c++23 -O3 -flto=4 -ffp-contract=off -fshort-wchar -DREVOLUTION -DMKW_PSP_KINOKO=1
         -isystem "$KINOKO_SOURCE/include" -isystem "$KINOKO_SOURCE/source")
   roster=${PSP_KART_ROSTER:-}
   if [[ ${PSP_KART_BANK:-0} == 1 ]]; then
@@ -74,7 +74,7 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
     cxx+=(-DMKW_PSP_FARM_ACTORS=1)
     extra_sources+=("$source_dir/farm-actors.cpp")
   fi
-  extra_libs="$KINOKO_PSP_LIB"
+  extra_libs="-flto=4 $KINOKO_PSP_LIB"
   art_options+=(--stock-pose)
   hud_options=()
   if [[ -n $roster ]]; then

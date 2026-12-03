@@ -39,11 +39,11 @@ cat > "$output/psp-toolchain.cmake" <<CMAKE
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR mips)
 set(CMAKE_CXX_COMPILER "$PSPDEV/bin/psp-g++")
-set(CMAKE_AR "$PSPDEV/bin/psp-ar")
-set(CMAKE_RANLIB "$PSPDEV/bin/psp-ranlib")
+set(CMAKE_AR "$PSPDEV/bin/psp-gcc-ar")
+set(CMAKE_RANLIB "$PSPDEV/bin/psp-gcc-ranlib")
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 CMAKE
 cmake -S "$kinoko" -B "$output" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   "-DCMAKE_TOOLCHAIN_FILE=$output/psp-toolchain.cmake" \
-  '-DCMAKE_CXX_FLAGS=-ffp-contract=off -ffunction-sections -fdata-sections -Wno-error'
+  '-DCMAKE_CXX_FLAGS=-ffp-contract=off -ffunction-sections -fdata-sections -flto=4 -Wno-error'
 cmake --build "$output" --target libkinoko
