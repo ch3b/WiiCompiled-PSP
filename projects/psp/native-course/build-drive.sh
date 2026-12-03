@@ -61,9 +61,10 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
   fi
   physics="$source_dir/kinoko-drive.cpp"
   extra_sources+=("$source_dir/grand-prix-items.cpp")
-  if [[ ${PSP_FARM_ACTORS:-0} == 1 ]]; then
-    cxx+=(-DMKW_PSP_FARM_ACTORS=1)
-    extra_sources+=("$source_dir/farm-actors.cpp")
+  if [[ ${PSP_FARM_ACTORS:-0} == 1 || ${PSP_GORGE_ACTORS:-0} == 1 ]]; then
+    cxx+=(-DMKW_PSP_COURSE_ACTORS=1 "-DMKW_PSP_FARM_ACTORS=${PSP_FARM_ACTORS:-0}"
+          "-DMKW_PSP_GORGE_ACTORS=${PSP_GORGE_ACTORS:-0}")
+    extra_sources+=("$source_dir/course-actors.cpp")
   fi
   extra_libs="$KINOKO_PSP_LIB"
   art_options+=(--stock-pose)
@@ -121,8 +122,9 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
     "${PYTHON:-python3}" "$source_dir/pack-course.py" "$original" "$dest/decode-texture" \
       "$track_dest/course.psp" "${successor_options[@]}"
     manifest+=("Race/Course/$stem.szs" "courses/$track/"{course.psp,race.ui,rival.route})
-    if [[ $track == farm && ${PSP_FARM_ACTORS:-0} == 1 ]]; then
-      "${PYTHON:-python3}" "$source_dir/pack-farm-actors.py" "$original" "$dest/decode-texture" \
+    if [[ $track == farm && ${PSP_FARM_ACTORS:-0} == 1 ]] ||
+       [[ $track == kinoko && ${PSP_GORGE_ACTORS:-0} == 1 ]]; then
+      "${PYTHON:-python3}" "$source_dir/pack-course-actors.py" "$original" "$dest/decode-texture" \
         "$track_dest/actors.psp"
       manifest+=("courses/$track/actors.psp")
     fi

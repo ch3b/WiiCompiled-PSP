@@ -364,3 +364,9 @@ the build cooks its original cow, mole and hole meshes and CHR0 clips
 into `courses/farm/actors.psp`. The pass draws from native actor state
 and collision visibility. It can be tested through a direct request or
 through the usual Next Race transition.
+
+`PSP_GORGE_ACTORS=1` adds the supplied Mushroom Gorge mushrooms and
+Goombas when the Gorge course is present. The PSP draws the caps and
+stems from the native drivable transforms and samples the authored
+Goomba and tall-mushroom animations. The course's existing KCL files
+continue to provide the drivable mushroom collision.
