@@ -1311,19 +1311,39 @@ static bool RunPreview()
             return block;
         };
         unsigned uploadedVertices = 0, uploadedIndices = 0;
+        // The cooked bank can repeat a mesh across vehicles, wheel parts or
+        // driver poses. The GE can address one immutable copy in video memory.
+        const auto residentCopy = [&](unsigned draw, unsigned offset, unsigned size, bool vertices) {
+            for (unsigned previous = 0; previous < draw; ++previous) {
+                const auto index = drawBatches[previous];
+                const auto& earlier = batches[index];
+                const auto block = vertices ? residentKartVertices[index] : residentKartIndices[index];
+                if (!block) continue;
+                const unsigned earlierOffset = vertices ? earlier.vertices : earlier.indices;
+                const unsigned earlierBytes = vertices ? (batchMaxIndex[index] + 1u) * sizeof(Vertex)
+                                                       : earlier.count * sizeof(uint16_t);
+                if (size == earlierBytes && (offset == earlierOffset ||
+                        std::memcmp(payload + offset, payload + earlierOffset, size) == 0)) {
+                    return block;
+                }
+            }
+            return upload(offset, size);
+        };
         for (unsigned draw = 0; draw < drawCount; ++draw) {
             const auto i = drawBatches[draw];
             const auto& batch = batches[i];
             const auto flags = batch.material >> 16;
             if (!(flags & Kart) || ((flags >> DriverFrameShift) & 7u) > 1) continue;
-            residentKartVertices[i] = upload(batch.vertices, (batchMaxIndex[i] + 1u) * sizeof(Vertex));
+            residentKartVertices[i] = residentCopy(draw, batch.vertices,
+                    (batchMaxIndex[i] + 1u) * sizeof(Vertex), true);
             uploadedVertices += residentKartVertices[i] != 0;
         }
         for (unsigned draw = 0; draw < drawCount; ++draw) {
             const auto i = drawBatches[draw];
             if (!residentKartVertices[i]) continue;
             const auto& batch = batches[i];
-            residentKartIndices[i] = upload(batch.indices, batch.count * sizeof(uint16_t));
+            residentKartIndices[i] = residentCopy(draw, batch.indices,
+                    batch.count * sizeof(uint16_t), false);
             uploadedIndices += residentKartIndices[i] != 0;
         }
         RaceLog("ordered-kart-vram bytes=%u vertices=%u indices=%u\n",
