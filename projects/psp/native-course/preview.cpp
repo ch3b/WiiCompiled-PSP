@@ -1173,7 +1173,8 @@ static bool RunPreview()
         KinokoDrive::PrepareOrderedPhysicsArena("after-hud", false);
     }
     const bool drivingLoaded = driving.Load(start, yaw, race, rivalSlot ? rivalDriver : -1,
-                                            course.id, course.archive, course.rival, roster, lineupSeed, cup.round);
+                                            course.id, course.archive, course.rival, roster, lineupSeed,
+                                            cup.round, cup.totals);
     if (!driving.HasRival()) rivalSlot = 0;
 #if MKW_PSP_FARM_ACTORS
     FarmActors farmActors;

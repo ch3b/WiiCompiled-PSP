@@ -58,7 +58,7 @@ public:
     bool Load(const float* origin, float heading, const PspRaceRequest& request, int rivalDriver,
               unsigned courseId, const char* archive, const char* rivalRoute,
               std::span<const PspCourseBank::RacerPair> orderedField = {}, uint32_t lineupSeed = 0,
-              unsigned courseInCup = 0);
+              unsigned courseInCup = 0, std::span<const unsigned> cupPoints = {});
     void Step(const SceCtrlData& input);
     const DriveState& State() const { return state_; }
     KinokoView View(bool rear = false) const;

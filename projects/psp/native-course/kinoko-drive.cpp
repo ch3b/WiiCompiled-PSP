@@ -113,7 +113,7 @@ bool KinokoDrive::PrepareOrderedPhysicsArena(const char* phase, bool allocate)
 bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int rivalDriver,
                        unsigned courseId, const char* archive, const char* rivalRoute,
                        std::span<const PspCourseBank::RacerPair> orderedField, uint32_t lineupSeed,
-                       unsigned courseInCup)
+                       unsigned courseInCup, std::span<const unsigned> cupPoints)
 {
     constexpr size_t ScenarioCapacity = std::tuple_size_v<decltype(System::RaceConfig::Scenario::players)>;
     static_assert(RaceOrder::MaxRacers == ScenarioCapacity);
@@ -334,20 +334,23 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
 #endif
 #if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
     const auto cpuTuning = CpuTuningSelection::GrandPrix(request.engine);
-    if (orderedField_ && System::CpuGpSelectByRacePosition(courseInCup)) {
+    if (orderedField_) {
+        const bool opening = System::CpuGpSelectByRacePosition(courseInCup);
         std::array<System::CpuTargetRankCandidate, ScenarioCapacity - 1> candidates{};
         for (unsigned slot = 1; slot < racerCount_; ++slot) {
             candidates[slot - 1] = {slot, 0, false,
-                unsigned(System::RaceConfig::Instance()->raceScenario().startGridIndex(slot)) + 1, 0};
+                unsigned(System::RaceConfig::Instance()->raceScenario().startGridIndex(slot)) + 1,
+                slot < cupPoints.size() ? cupPoints[slot] : 0};
         }
         auto& raceRandom = System::RaceManager::Instance()->random();
-        System::Random rankProbeRandom(raceRandom);
+        const auto beforeRankDraws = raceRandom.state();
         const auto ranks = System::AssignOrdinaryCpuTargetRanks(
                 std::span(candidates).first(racerCount_ - 1), racerCount_, 1,
-                true, false, rankProbeRandom);
+                opening, false, raceRandom);
         for (unsigned slot = 1; slot < racerCount_; ++slot) {
-            RaceLog("ordered-opening-rank slot=%u grid=%u target=%d\n", slot,
-                    candidates[slot - 1].racePlayerValue, ranks[slot - 1]);
+            RaceLog("ordered-target-rank round=%u slot=%u grid=%u points=%u target=%d\n",
+                    courseInCup + 1, slot, candidates[slot - 1].racePlayerValue,
+                    candidates[slot - 1].scenarioScore, ranks[slot - 1]);
         }
         if ((MKW_PSP_ORDERED_GP || Exists("qa-ordered-speed-cap")) && cpuCourseLength_ > 0.0f) {
             size_t size = 0;
@@ -370,12 +373,13 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
                         cpuSpeedPreset_[2], cpuTuning.speedSeries, cpuTuning.speedColumn);
             }
         }
-        RaceLog("ordered-opening-rng live=%016llx probe=%016llx\n",
-                static_cast<unsigned long long>(raceRandom.state()),
-                static_cast<unsigned long long>(rankProbeRandom.state()));
+        RaceLog("ordered-rank-rng before=%016llx after=%016llx\n",
+                static_cast<unsigned long long>(beforeRankDraws),
+                static_cast<unsigned long long>(raceRandom.state()));
     }
 #else
     (void)courseInCup;
+    (void)cupPoints;
 #endif
 #if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
     if (orderedField_ && (MKW_PSP_ORDERED_GP || Exists("qa-ordered-drift-approach"))) {
