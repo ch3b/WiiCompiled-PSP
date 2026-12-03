@@ -30,6 +30,10 @@ if ! git -C "$kinoko" apply --reverse --check "$ordered_patch" >/dev/null 2>&1; 
   git -C "$kinoko" apply --check "$ordered_patch"
   git -C "$kinoko" apply "$ordered_patch"
 fi
+rsqrt_patch="$source_dir/kinoko-psp-rsqrt.patch"
+if ! git -C "$kinoko" apply --reverse --check "$rsqrt_patch" >/dev/null 2>&1; then
+  git -C "$kinoko" apply "$rsqrt_patch"
+fi
 cat > "$output/psp-toolchain.cmake" <<CMAKE
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR mips)
