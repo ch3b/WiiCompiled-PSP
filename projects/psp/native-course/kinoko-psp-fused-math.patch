@@ -1,0 +1,78 @@
+diff --git a/source/egg/math/Math.hh b/source/egg/math/Math.hh
+--- a/source/egg/math/Math.hh
++++ b/source/egg/math/Math.hh
+@@ -2,6 +2,7 @@
+ 
+ #include <Common.hh>
+ 
++#include <algorithm>
+ #include <cmath>
+ 
+ namespace Kinoko {
+@@ -28,10 +29,66 @@
+     return std::bit_cast<f64>(bits);
+ }
+ 
++#ifdef __PSP__
++[[nodiscard]] static inline constexpr u64 RoundFusedEven(u64 sig, unsigned shift) {
++    const u64 half = u64{1} << (shift - 1);
++    return (sig + half - 1 + ((sig >> shift) & 1)) >> shift;
++}
++
++[[nodiscard]] static inline constexpr f32 PspWiiFusedMultiplyAdd(f32 x, f32 y, f32 z) {
++    const u32 a = std::bit_cast<u32>(x), b = std::bit_cast<u32>(y), c = std::bit_cast<u32>(z);
++    const unsigned ea = (a >> 23) & 255, eb = (b >> 23) & 255, ec = (c >> 23) & 255;
++    if ((a & 0x7fffffff) == 0 && eb < 255 && ec && ec < 255) return z;
++    if ((b & 0x7fffffff) == 0 && ea < 255 && ec && ec < 255) return z;
++    if ((c & 0x7fffffff) == 0 && ea && ea < 255 && eb && eb < 255 &&
++            ea + eb >= 130 && ea + eb <= 379) return x * y;
++    if (ea && ea < 255 && eb && eb < 255 && ec && ec < 255) {
++        const int productScale = static_cast<int>(ea + eb) - 300;
++        const int addendScale = static_cast<int>(ec) - 150;
++        const int offset = addendScale - productScale;
++        if (offset >= -13 && offset <= 37) {
++            // Each significand has at most 24 bits. These shifts keep the
++            // signed sum within 62 bits, including cancellation cases.
++            u64 product = static_cast<u64>((a & 0x7fffff) | 0x800000) * ((b & 0x7fffff) | 0x800000);
++            u64 addend = (c & 0x7fffff) | 0x800000;
++            if (offset < 0) product <<= -offset;
++            else addend <<= offset;
++            const bool productNegative = ((a ^ b) >> 31) != 0;
++            const bool addendNegative = (c >> 31) != 0;
++            const s64 sum = (productNegative ? -static_cast<s64>(product) : static_cast<s64>(product)) +
++                    (addendNegative ? -static_cast<s64>(addend) : static_cast<s64>(addend));
++            if (!sum) return 0.0f;
++            u64 magnitude = sum < 0 ? static_cast<u64>(-sum) : static_cast<u64>(sum);
++            const unsigned highest = 63u - std::countl_zero(magnitude);
++            const int exponent = std::min(productScale, addendScale) + highest;
++            if (exponent >= -126 && exponent <= 126) {
++                // The Wii helper rounds through a binary64 result before
++                // conversion to binary32. Preserve that intermediate tie.
++                if (highest > 52) {
++                    const unsigned shift = highest - 52;
++                    magnitude = RoundFusedEven(magnitude, shift) << shift;
++                }
++                const u32 sig = highest > 23
++                        ? static_cast<u32>(RoundFusedEven(magnitude, highest - 23))
++                        : static_cast<u32>(magnitude << (23 - highest));
++                const u32 sign = sum < 0 ? 0x80000000 : 0;
++                return std::bit_cast<f32>(sign | ((static_cast<u32>(exponent + 126) << 23) + sig));
++            }
++        }
++    }
++    return static_cast<f32>(static_cast<f64>(x) * static_cast<f64>(y) + static_cast<f64>(z));
++}
++
++#endif
++
+ /// @brief Fused multiply-add operation.
+ /// @details We cannot use std::fma due to the Wii computing at 64-bit precision.
+ [[nodiscard]] static inline constexpr f32 fma(f32 x, f32 y, f32 z) {
++#ifdef __PSP__
++    return PspWiiFusedMultiplyAdd(x, y, z);
++#else
+     return static_cast<f32>(static_cast<f64>(x) * static_cast<f64>(y) + static_cast<f64>(z));
++#endif
+ }
+ 
+ /// @brief Fused multiply-subtract operation.
