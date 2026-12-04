@@ -74,6 +74,10 @@ def cook(courses, decoder, distant=False):
             )
         if len(low.objects) != len(LOW_LAYOUT) or low_materials != LOW_LAYOUT:
             raise ValueError("Unexpected distant item-box materials")
+        if (tuple(shape.material.xlu for shape in high.objects) != (0, 1, 0) or
+                {shape.material.name: shape.priority for shape in low.objects} !=
+                {"mat_boxin": 1, "mat_question": 128, "mat_boxout": 255}):
+            raise ValueError("Unexpected item-box material draw order")
         # The SRT0 file includes mat_question texture slot 1. Both authored
         # question materials use just texcoord 0 and have indirect texturing off.
         # Validate this before cooking the single question-mark texture pass.

@@ -82,21 +82,26 @@ public:
         sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
         Emit(0, shell);
 
+        // Opaque question (priority 128) precedes the additive outer
+        // shell (255); both write depth in the distant Wii material.
+        sceGuDisable(GU_CULL_FACE);
+        sceGuEnable(GU_ALPHA_TEST);
+        sceGuAlphaFunc(GU_GEQUAL, 165, 255);
+        BindTexture(2, GU_CLAMP);
+        sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+        Emit(2, question);
+
+        sceGuDisable(GU_ALPHA_TEST);
+        sceGuEnable(GU_CULL_FACE);
         sceGuFrontFace(GU_CCW);
         sceGuEnable(GU_BLEND);
         sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0xffffffffu, 0xffffffffu);
-        sceGuEnable(GU_ALPHA_TEST);
-        sceGuAlphaFunc(GU_GREATER, 0, 255);
         BindTexture(1, GU_REPEAT, GU_PSM_5551);
         sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
         Emit(1, shell);
 
         sceGuDisable(GU_BLEND);
         sceGuDisable(GU_CULL_FACE);
-        sceGuAlphaFunc(GU_GEQUAL, 165, 255);
-        BindTexture(2, GU_CLAMP);
-        Emit(2, question);
-        sceGuDisable(GU_ALPHA_TEST);
         sceGumLoadIdentity();
         return 378;
     }
@@ -124,7 +129,24 @@ public:
         SetProjection(shell, right, up, inner.scale, 1.f, 0.f, inner.offsetS, inner.offsetT);
         Emit(0, shell);
 
+        // BRRES routes mat_question through the opaque pass and
+        // mat_boxout through the translucent pass. Draw the question
+        // before the shell reads its depth and adds the reflection.
+        sceGuDisable(GU_CULL_FACE);
+        sceGuEnable(GU_ALPHA_TEST);
+        sceGuAlphaFunc(GU_GEQUAL, 165, 255);
+        sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 0);
+        BindTexture(5, GU_CLAMP);
+        sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+        const auto mark = QuestionTexture(animationTick);
+        sceGuTexScale(mark.scale, mark.scale);
+        sceGuTexOffset(mark.offsetS, mark.offsetT);
+        Emit(2, question);
+        sceGuTexScale(1.f, 1.f);
+        sceGuTexOffset(0.f, 0.f);
+        sceGuDisable(GU_ALPHA_TEST);
         sceGuDepthMask(GU_TRUE);
+        sceGuEnable(GU_CULL_FACE);
         sceGuFrontFace(GU_CCW);
         sceGuEnable(GU_BLEND);
         sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0xffffffffu, 0xffffffffu);
@@ -133,22 +155,13 @@ public:
         SetProjection(shell, right, up, 1.f, 1.f, 0.f, .5f, .5f);
         Emit(1, shell);
         DrawShellNoise(shell, right, up, rect, target);
-
         sceGuDepthMask(GU_FALSE);
         sceGuDisable(GU_BLEND);
         sceGuDisable(GU_CULL_FACE);
-        sceGuEnable(GU_ALPHA_TEST);
-        sceGuAlphaFunc(GU_GEQUAL, 165, 255);
         sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 0);
         sceGumMatrixMode(GU_TEXTURE);
         sceGumLoadIdentity();
         sceGumMatrixMode(GU_MODEL);
-        BindTexture(5, GU_CLAMP);
-        sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
-        const auto mark = QuestionTexture(animationTick);
-        sceGuTexScale(mark.scale, mark.scale);
-        sceGuTexOffset(mark.offsetS, mark.offsetT);
-        Emit(2, question);
         sceGuTexScale(1.f, 1.f);
         sceGuTexOffset(0.f, 0.f);
         sceGuDisable(GU_ALPHA_TEST);
