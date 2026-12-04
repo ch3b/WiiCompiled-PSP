@@ -339,8 +339,12 @@ void DrawVehicle(const VehicleDraw& draw, const GuMatrix& normalToUv, const Vehi
         const auto mask = masks.first(part.count);
         masks = masks.subspan(part.count);
         if (part.cull == 3) continue;
+        // Opaque materials use the model stencil for coverage, so the
+        // authored base alpha can remain a reflection mask without affecting
+        // silhouette compositing. Blended materials need their final TEV alpha.
         const bool hasReflection = reflection.pixels &&
-                                   reflection.material.finalAlphaSource == VehicleFinalAlpha::Constant;
+                                   (!part.blend ||
+                                    reflection.material.finalAlphaSource == VehicleFinalAlpha::Constant);
         const unsigned alpha = part.blend && hasReflection ? reflection.material.finalAlpha : 255u;
         CullVehiclePart(part.cull);
         if (part.blend) {
