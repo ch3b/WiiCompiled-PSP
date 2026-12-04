@@ -340,8 +340,9 @@ DRIVERS = (
 )
 
 
-def pack(source, icons, output, driver_output, kart_output, licence_output, mii_output, start_output):
-    menu, english, font = (extract(source / f"{name}.szs") for name in ("MenuSingle", "MenuSingle_E", "Font"))
+def pack(source, icons, output, driver_output, kart_output, licence_output, mii_output, start_output,
+         *, read_archive=extract):
+    menu, english, font = (read_archive(source / f"{name}.szs") for name in ("MenuSingle", "MenuSingle_E", "Font"))
     labels = dict(messages(english["message/Common.bmg"]))
     labels.update(messages(english["message/Menu.bmg"]))
     strings = [labels[3404], labels[2001].removeprefix("←")]
@@ -452,7 +453,7 @@ def pack(source, icons, output, driver_output, kart_output, licence_output, mii_
     kart_data = (b"WCSTAT01" + graph).ljust(len(stills), b"\0")
     kart_output.write_bytes(b"WCKRTU10" + bytes(8) + metrics +
                             kart_text.ljust(len(text), b"\0") + encode() + kart_data)
-    title = extract(source / "Title.szs")
+    title = read_archive(source / "Title.szs")
     art(pixels, title["button/timg/tt_license_icon_004.tpl"], 266, 80, 184, 48)
     art(pixels, title["button/timg/tt_open_icon_option_000.tpl"], 452, 48, 44, 40)
     cup_names = ("kinoko", "flower", "star", "oukan", "koura", "banana", "hatena", "thunder")

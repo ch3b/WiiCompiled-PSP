@@ -213,6 +213,31 @@ public:
                     [rows](auto view) { return ValidateClassView(view, rows); });
     }
 
+    bool LoadDriver()
+    {
+        return Load("driver.view", kDriverViewBytes, ValidateDriverView);
+    }
+
+    bool LoadMiiPicker()
+    {
+        return Load("mii.view", kMiiPickerBytes, ValidateMiiPicker);
+    }
+
+    bool LoadDrift()
+    {
+        return Load("drift.view", kDriftViewBytes, ValidateDriftView);
+    }
+
+    bool LoadCourse()
+    {
+        return Load("cup.view", kCourseViewBytes, ValidateCourseView);
+    }
+
+    bool LoadKartFrames()
+    {
+        return Load("kart-frames.view", kKartFrameBytes, ValidateKartFrames);
+    }
+
     std::span<const uint8_t> Data() const { return view_; }
 
 private:
@@ -236,6 +261,9 @@ private:
     static_assert(ModeViewBytes(MenuScreen::Main) % sizeof(Block) == 0);
     static_assert(ModeViewBytes(MenuScreen::SinglePlayer) % sizeof(Block) == 0);
     static_assert(ClassViewBytes(3) % sizeof(Block) == 0 && ClassViewBytes(4) % sizeof(Block) == 0);
+    static_assert(kMiiPickerBytes % sizeof(Block) == 0);
+    static_assert(kCourseViewBytes % sizeof(Block) == 0 && kDriftViewBytes % sizeof(Block) == 0);
+    static_assert(kDriverViewBytes % sizeof(Block) == 0 && kKartFrameBytes % sizeof(Block) == 0);
     std::unique_ptr<Block[]> data_;
     std::span<const uint8_t> view_;
 };
@@ -415,7 +443,28 @@ public:
         extras_.cupResults = Profile().cups[request_.engine];
         page_.Reset(initial, available);
         extras_.modeView = {};
+        extras_.driverView = screen == MenuScreen::Driver ? driverView_.Data() : std::span<const uint8_t>{};
+        extras_.kartFrames = screen == MenuScreen::Kart ? kartFrames_.Data() : std::span<const uint8_t>{};
+        if (screen == MenuScreen::Mii && !extras_.guestView.empty()) {
+            if (!miiPickerChecked_) {
+                miiPickerChecked_ = true;
+                Log("mii-view", miiPicker_.LoadMiiPicker());
+            }
+            extras_.modeView = miiPicker_.Data();
+        }
+        if (screen == MenuScreen::Cup) {
+            if (!courseViewChecked_) {
+                courseViewChecked_ = true;
+                Log("course-view", courseView_.LoadCourse());
+            }
+            extras_.modeView = courseView_.Data();
+        }
         if (screen == MenuScreen::Drift) {
+            if (!driftViewChecked_) {
+                driftViewChecked_ = true;
+                Log("drift-view", driftView_.LoadDrift());
+            }
+            extras_.modeView = driftView_.Data();
             Log("drift-movie", movie_.Open("drift.movie"));
         } else if (IsModePage(screen)) {
             extras_.modeView = (screen == MenuScreen::Main ? mainView_ : singleView_).Data();
@@ -612,7 +661,12 @@ private:
 
     bool EnterDriver()
     {
+        if (!driverViewChecked_ && !extras_.licenceView.empty() && extras_.licenceView[7] == '2') {
+            driverViewChecked_ = true;
+            Log("driver-view", driverView_.LoadDriver());
+        }
         auto buttons = MakeDriverView(LicenceDrivers(), extras_.driver);
+        if (!driverView_.Data().empty()) Log("driver-columns", extras_.driver.columns);
         if (roster_.restricted) {
             const auto drivers = RaceDrivers(request_.engine);
             for (unsigned i = 0; i < extras_.driver.ids.size(); ++i) {
@@ -652,6 +706,10 @@ private:
 
     bool EnterKart()
     {
+        if (!kartFramesChecked_) {
+            kartFramesChecked_ = true;
+            Log("kart-frames", kartFrames_.LoadKartFrames());
+        }
         // KartSelect uses weight, followed by separate rows for karts and bikes.
         const unsigned weight = PspRaceDriverWeights[request_.driver];
         const bool mixed = MixedClass(request_.engine);
@@ -785,14 +843,11 @@ private:
             break;
         case MenuScreen::Driver: {
             const unsigned columns = extras_.driver.columns;
-            if (roster_.restricted) {
-                MoveGrid(columns, extras_.driver.ids.size() / columns,
-                         int(right) - int(left), int(down) - int(up), now);
+            if (roster_.restricted || columns != 2) {
+                MoveGrid(columns, 6, int(right) - int(left), int(down) - int(up), now);
                 break;
             }
-            if (columns == 2 && (left || right)) page_.MoveTo(current ^ 1, now);
-            if (columns == 4 && left && current % columns) page_.MoveTo(current - 1, now);
-            if (columns == 4 && right && current % columns + 1 < columns) page_.MoveTo(current + 1, now);
+            if (left || right) page_.MoveTo(current ^ 1, now);
             if (up && current >= columns) page_.MoveTo(current - columns, now);
             if (down) page_.MoveTo(current + columns, now);
             break;
@@ -886,9 +941,9 @@ private:
     CourseRoster roster_;
     MenuExtras extras_;
     MenuMovie movie_;
-    ModeView mainView_, singleView_, classView_;
+    ModeView mainView_, singleView_, classView_, driverView_, kartFrames_, courseView_, driftView_, miiPicker_;
     unsigned classRows_ = 0;
-    bool modeChecked_ = false;
+    bool modeChecked_ = false, driverViewChecked_ = false, kartFramesChecked_ = false, courseViewChecked_ = false, driftViewChecked_ = false, miiPickerChecked_ = false;
     CupPage page_;
     PspRaceRequest request_;
     MenuScreen screen_{}, pack_{};

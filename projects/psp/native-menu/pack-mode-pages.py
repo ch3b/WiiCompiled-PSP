@@ -1,9 +1,12 @@
 """Cook the supplied Main Menu and Single Player 2D panes for the PSP GU."""
 import argparse
+from functools import cache
 import math
 from pathlib import Path
 import runpy
 import struct
+import subprocess
+from tempfile import TemporaryDirectory
 
 _here = Path(__file__).parent
 _cup = runpy.run_path(str(_here / "pack-cup-page.py"))
@@ -387,13 +390,13 @@ def class_page(resources, focus, count, variant):
     return page
 
 
-def pack(ui, output, single_player, class_rows):
-    title, english_title, fonts = (extract(ui / f"{name}.szs") for name in ("Title", "Title_E", "Font"))
+def pack(ui, output, single_player, class_rows, *, read_archive=extract):
+    title, english_title, fonts = (read_archive(ui / f"{name}.szs") for name in ("Title", "Title_E", "Font"))
     geometry = _licence["backdrop"](english_title, title)
     canvas_w, canvas_h, image_w, background = geometry
     single_mode = single_player or class_rows
-    single = extract(ui / "MenuSingle.szs") if single_mode else None
-    english = extract(ui / "MenuSingle_E.szs") if single_mode else english_title
+    single = read_archive(ui / "MenuSingle.szs") if single_mode else None
+    english = read_archive(ui / "MenuSingle_E.szs") if single_mode else english_title
     menu = dict(messages(english["message/Menu.bmg"], keep_scales=True))
     resources = (title, single, fonts, menu, geometry)
     make_page = single_page if single_player else main_page
@@ -422,6 +425,77 @@ def pack(ui, output, single_player, class_rows):
             stream.write(page.state())
 
 
+def pack_drift(ui, output, *, read_archive):
+    title, title_en, single, single_en, fonts = (
+        read_archive(ui / f"{name}.szs")
+        for name in ("Title", "Title_E", "MenuSingle", "MenuSingle_E", "Font"))
+    labels = dict(messages(single_en["message/Common.bmg"], keep_scales=True))
+    labels.update(messages(single_en["message/Menu.bmg"], keep_scales=True))
+    width, height, image, _ = _licence["backdrop"](title_en, title)
+    positions = list(controls(single["button/ctrl/PadEasy.brctr"],
+                              (b"ButtonEasy", b"ButtonNormal", b"ButtonPadMR")))
+    style = "common_w110_drift_menu"
+    path = f"button/blyt/{style}.brlyt"
+    with output.open("wb") as stream:
+        stream.write(struct.pack("<8sI", b"WCDRFT01", 2).ljust(HEADER, b"\0"))
+        for focus in range(2):
+            page = Page(width, height, image, fonts)
+            if focus == 0:
+                back = page.layout(single, "bg/blyt/bg.brlyt", IDENTITY, (b"black_parts", b"line0"))
+                back.extend(_licence["chrome"](title, width, image))
+                stream.write(page.background(raster(back, page.bounds, WIDTH, HEIGHT, opaque=True)))
+            obi_text(page, title, labels, 3305, 3350 + focus)
+            for option, position in enumerate(positions[:2]):
+                scale = page.control_scale[0]
+                x, y, sx, sy = position
+                anchor = x * scale, y, sx * scale, sy
+                visual, material = button_visual(single, path, style, anchor, option == focus)
+                v = (1 - option) / 2
+                inside = page.movie(single, path, visual, b"black_base", (0, v, 1, v + .5))
+                page.frame(single, path, visual, inside)
+                page.layers.extend(page.layout(single, path, visual, (b"color_down",)) if option != focus else ())
+                page.text(single, path, visual, b"text_shadow", labels[3306 + option])
+                page.text(single, path, visual, b"text", labels[3306 + option], material)
+            stream.write(page.state())
+
+
+def pack_grand_prix_views(ui, output, guest_portraits=None, decoder=None):
+    read_archive = cache(extract)
+    pack_driver = runpy.run_path(str(_here / "pack-driver-page.py"))["pack"]
+    pages = (
+        ("main-menu.view", False, None),
+        ("single-player.view", True, None),
+        ("class-3.view", False, 3),
+        ("class-4.view", False, 4),
+    )
+    output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output) as scratch:
+        stage = Path(scratch)
+        for filename, single_player, class_rows in pages:
+            pack(ui, stage / filename, single_player, class_rows, read_archive=read_archive)
+        pack_driver(ui, stage / "driver.view", read_archive=read_archive)
+        pack_kart = runpy.run_path(str(_here / "kart-ui-source.py"))["pack_frames"]
+        pack_kart(ui, stage / "kart-frames.view", read_archive=read_archive)
+        pack_course = runpy.run_path(str(_here / "pack-course-page.py"))["pack"]
+        pack_course(ui, stage / "cup.view", read_archive=read_archive)
+        with TemporaryDirectory() as intermediate:
+            icons = Path(intermediate) / "cup.atlas"
+            subprocess.run(["sh", _here / "build-cup-atlas.sh", ui / "MenuSingle.szs", icons],
+                           check=True)
+            names = ("cup", "driver", "kart", "licence", "mii", "start")
+            _cup["pack"](ui, icons, *(stage / f"{name}.ui" for name in names),
+                         read_archive=read_archive)
+        pack_mii = runpy.run_path(str(_here / "pack-mii-page.py"))["pack"]
+        pack_mii(ui, stage / "mii.view", read_archive=read_archive)
+        pack_drift(ui, stage / "drift.view", read_archive=read_archive)
+        pack_movie = runpy.run_path(str(_here / "pack-menu-movie.py"))["pack"]
+        pack_movie(ui.parent.parent / "thp/button/drift_select.thp", stage / "drift.movie")
+        if guest_portraits is not None:
+            (stage / "guest.view").write_bytes(_licence["guest_atlas"](guest_portraits, decoder))
+        for view in stage.iterdir():
+            view.replace(output / view.name)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ui", type=Path, help="supplied Assets/DATA/files/Scene/UI directory")
@@ -429,5 +503,14 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--single-player", action="store_true")
     mode.add_argument("--class-rows", type=int, choices=(3, 4))
+    mode.add_argument("--batch", action="store_true", help="cook Grand Prix views into an output directory")
+    parser.add_argument("--guest-portraits", type=Path, help="WiiCompiled guest capture directory")
+    parser.add_argument("--decode-texture", type=Path, help="native host texture decoder")
     args = parser.parse_args()
-    pack(args.ui, args.output, args.single_player, args.class_rows)
+    if (args.guest_portraits or args.decode_texture) and not (
+            args.batch and args.guest_portraits and args.decode_texture):
+        parser.error("guest portraits require --batch, --guest-portraits and --decode-texture")
+    if args.batch:
+        pack_grand_prix_views(args.ui, args.output, args.guest_portraits, args.decode_texture)
+    else:
+        pack(args.ui, args.output, args.single_player, args.class_rows)

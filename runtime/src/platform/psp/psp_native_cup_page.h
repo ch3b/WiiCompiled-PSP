@@ -64,6 +64,7 @@ struct MenuExtras {
     std::span<const uint8_t> guestView{};
     std::span<const uint8_t> movieFrame{};
     std::span<const uint8_t> modeView{};
+    std::span<const uint8_t> driverView{}, kartFrames{};
     const LicenceNameView* licenceNames = nullptr;
     unsigned miiCount = 0, miiTab = 0;
     unsigned miiPortraits = 0;
@@ -104,6 +105,8 @@ public:
     void MoveTo(unsigned next, uint32_t now);
     unsigned Focus() const { return focus_; }
     unsigned Unlocked() const { return unlocked_; }
+    unsigned PreviousFocus() const { return previous_; }
+    uint32_t FocusAge(uint32_t now) const { return now - changed_; }
     float Highlight(unsigned cup, uint32_t now) const;
 
 private:
@@ -119,6 +122,12 @@ inline constexpr unsigned kDriftStillOffset = kCupUiTextureOffset + kCupUiWidth 
 inline constexpr unsigned kDriftStillWidth = 128, kDriftStillHeight = 32;
 inline constexpr unsigned kModeViewHeader = 192, kModeStateHeader = 640;
 inline constexpr unsigned kModeStateBytes = kModeStateHeader + kLicenceTextureBytes;
+inline constexpr unsigned kCourseViewBytes = kModeViewHeader + kLicenceTextureBytes + 8 * kModeStateBytes;
+bool ValidateCourseView(std::span<const uint8_t> view);
+inline constexpr unsigned kMiiPickerBytes = kModeViewHeader + kLicenceTextureBytes + 6 * kModeStateBytes;
+bool ValidateMiiPicker(std::span<const uint8_t> view);
+inline constexpr unsigned kDriftViewBytes = kModeViewHeader + kLicenceTextureBytes + 2 * kModeStateBytes;
+bool ValidateDriftView(std::span<const uint8_t> view);
 inline constexpr unsigned kModeMaxControls = 8;
 inline constexpr unsigned kClassViewVariants = 5;
 constexpr unsigned ModeControlCount(MenuScreen screen) { return screen == MenuScreen::Main ? 8 : 4; }
@@ -132,6 +141,12 @@ constexpr unsigned ClassViewBytes(unsigned rows)
     return kModeViewHeader + kLicenceTextureBytes + kClassViewVariants * rows * kModeStateBytes;
 }
 bool ValidateClassView(std::span<const uint8_t> view, unsigned rows);
+inline constexpr unsigned kKartFrameHeader = 1024, kKartFrameSize = 512;
+inline constexpr unsigned kKartFrameBytes = kKartFrameHeader + 2 * kKartFrameSize * kKartFrameSize;
+bool ValidateKartFrames(std::span<const uint8_t> view);
+inline constexpr unsigned kDriverViewHeader = 1024, kDriverViewArtBytes = 512 * 512 * 2;
+inline constexpr unsigned kDriverViewBytes = kDriverViewHeader + kLicenceTextureBytes + kDriverViewArtBytes;
+bool ValidateDriverView(std::span<const uint8_t> view);
 unsigned MoveModeFocus(std::span<const uint8_t> view, unsigned focus, int horizontal, int vertical);
 
 inline constexpr unsigned kMenuMovieWidth = 256, kMenuMovieHeight = 128, kMenuMovieHeader = 64;
