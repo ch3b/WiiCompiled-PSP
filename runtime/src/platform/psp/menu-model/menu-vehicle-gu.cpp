@@ -1,6 +1,7 @@
 #include "menu-vehicle-gu.h"
 
 #include <bit>
+#include <bitset>
 #include <pspgu.h>
 #include <pspkernel.h>
 
@@ -11,6 +12,13 @@ const VehicleLayer& BaseLayer(const VehiclePart& part)
     for (const auto& layer : std::span(part.layers).first(part.layerCount))
         if (layer.sampler[1] == 0) return layer;
     return part.layers[0];
+}
+
+constexpr unsigned TextureVariants = 64 * 4;
+
+unsigned TextureKey(const VehicleLayer& layer)
+{
+    return layer.sampler[0] * 4 + (layer.sampler[2] == 2) * 2 + (layer.sampler[3] == 2);
 }
 
 unsigned Dimension(unsigned source, unsigned wrap)
@@ -35,9 +43,13 @@ size_t VehicleVertexCount(const VehicleAssets& asset)
 size_t VehicleTextureBytes(const VehicleAssets& asset)
 {
     size_t count = 0;
+    std::bitset<TextureVariants> texturesSeen;
     for (const auto& part : std::span(asset.parts).first(asset.partCount)) {
         const auto& layer = BaseLayer(part);
         if (layer.sampler.empty()) return 0;
+        const unsigned key = TextureKey(layer);
+        if (texturesSeen[key]) continue;
+        texturesSeen.set(key);
         const auto& texture = asset.textures[layer.sampler[0]];
         count += AlignedTextureBytes(Dimension(texture.width, layer.sampler[2]),
                                      Dimension(texture.height, layer.sampler[3]), asset.texturePixelBytes);
@@ -52,6 +64,7 @@ bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint8_t> textureSt
         textureStorage.size() != VehicleTextureBytes(asset)) return false;
 
     auto vertexStorage = draw.vertices;
+    std::array<const uint8_t*, TextureVariants> prepared{};
     draw.count = asset.partCount;
     for (unsigned i = 0; i < asset.partCount; ++i) {
         const auto& part = asset.parts[i];
@@ -63,19 +76,26 @@ bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint8_t> textureSt
         if (width > 512 || height > 512) return false;
 
         const unsigned pixelBytes = asset.texturePixelBytes;
-        const unsigned sourceRowBytes = texture.width * pixelBytes;
-        for (unsigned y = 0; y < height; ++y) {
-            const unsigned row = y < texture.height ? y : height - 1 - y;
-            auto* output = textureStorage.data() + y * width * pixelBytes;
-            std::memcpy(output, texture.pixels.data() + row * sourceRowBytes, sourceRowBytes);
-            for (unsigned x = texture.width; x < width; ++x)
-                std::memcpy(output + x * pixelBytes, output + (width - 1 - x) * pixelBytes, pixelBytes);
+        auto& pixels = prepared[TextureKey(layer)];
+        if (!pixels) {
+            pixels = textureStorage.data();
+            const unsigned sourceRowBytes = texture.width * pixelBytes;
+            for (unsigned y = 0; y < height; ++y) {
+                const unsigned row = y < texture.height ? y : height - 1 - y;
+                auto* output = textureStorage.data() + y * width * pixelBytes;
+                std::memcpy(output, texture.pixels.data() + row * sourceRowBytes, sourceRowBytes);
+                for (unsigned x = texture.width; x < width; ++x)
+                    std::memcpy(output + x * pixelBytes, output + (width - 1 - x) * pixelBytes, pixelBytes);
+            }
+            const size_t bytes = AlignedTextureBytes(width, height, pixelBytes);
+            sceKernelDcacheWritebackRange(textureStorage.data(), bytes);
+            textureStorage = textureStorage.subspan(bytes);
         }
 
         const unsigned count = part.triangles * 3u;
         const unsigned format = pixelBytes == 4 ? GU_PSM_8888 : (texture.alpha ? GU_PSM_4444 : GU_PSM_5650);
         const bool normalCoordinates = layer.sampler[1] == 1;
-        draw.parts[i] = {textureStorage.data(), width, height, format, count, wrapU, wrapV,
+        draw.parts[i] = {pixels, width, height, format, count, wrapU, wrapV,
                          part.cull, normalCoordinates, bool(part.blend)};
 
         const float uScale = wrapU == 2 ? .5f : 1.0f, vScale = wrapV == 2 ? .5f : 1.0f;
@@ -90,9 +110,6 @@ bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint8_t> textureSt
                       std::bit_cast<float>(xyz.U32()), std::bit_cast<float>(xyz.U32())};
         }
         vertexStorage = vertexStorage.subspan(count);
-        const size_t bytes = AlignedTextureBytes(width, height, pixelBytes);
-        sceKernelDcacheWritebackRange(textureStorage.data(), bytes);
-        textureStorage = textureStorage.subspan(bytes);
     }
     sceKernelDcacheWritebackRange(draw.vertices.data(), draw.vertices.size_bytes());
     return true;
