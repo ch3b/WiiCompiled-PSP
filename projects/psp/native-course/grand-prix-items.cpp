@@ -1465,13 +1465,11 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
                 cloudOwner_ = index;
                 cloudClock_ = {};
                 const auto& point = kart.pos();
-                cloudFollow_.Spawn({point.x, point.y, point.z});
+                cloudPosition_ = cloudFollow_.Spawn({point.x, point.y, point.z});
                 cloudVisualTick_ = 0;
                 kart.status().setBit(CloudStatus);
-                if (sound_) {
-                    const Banana::Vector source{point.x, point.y, point.z};
-                    sound_(soundContext_, 288, index, &source);
-                } // 807AF234
+                // ObjKumo::Start sets the object position before playing cue 288.
+                if (sound_) sound_(soundContext_, 288, index, &cloudPosition_);
                 RaceLog("item-cloud-start racer=%u race_ms=%u\n", index, raceMs);
             }
 #endif

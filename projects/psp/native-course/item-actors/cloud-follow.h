@@ -32,13 +32,14 @@ private:
 
 class CloudFollow {
 public:
-    void Spawn(Banana::Vector point)
+    Banana::Vector Spawn(Banana::Vector point)
     {
         // ObjKumo::Start sets +68/+72/+76 and seeds +480/+484/+488
         // from that position. StaticR 808A5E88 supplies the initial height.
         point.y += 600.f;
         tracked_ = point;
         verticalRamp_ = horizontalRamp_ = bob_ = bobVelocity_ = 0.f;
+        return tracked_;
     }
 
     void Transfer()
