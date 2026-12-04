@@ -1,6 +1,7 @@
 #pragma once
 
 #include "item-pickup-resource.h"
+#include "item-tev.h"
 
 #include <algorithm>
 
@@ -8,7 +9,7 @@ namespace ItemPickup {
 
 class ParticleMaterial {
 public:
-    struct Operation { uint8_t op, bias, scale, clamp, destination; };
+    using Operation = ItemTev::Operation;
     struct Stage {
         std::array<uint8_t, 4> colorInputs, alphaInputs;
         Operation color, alpha;
@@ -105,18 +106,7 @@ private:
     template <class Input>
     static int Apply(Operation op, const std::array<uint8_t, 4>& args, const Input& input)
     {
-        const int a = input(args[0]), b = input(args[1]), c = input(args[2]);
-        int d = input(args[3]);
-        if (op.bias) d += op.bias == 1 ? 128 : -128;
-        int extended = a * 256 + (b - a) * (c + (c >> 7));
-        if (op.scale < 3) {
-            d *= 1 << op.scale;
-            extended = extended * (1 << op.scale) + (op.op ? 127 : 128);
-        }
-        const int mix = extended >> 8;
-        int value = d + (op.op ? -mix : mix);
-        if (op.scale == 3) value >>= 1;
-        return op.clamp ? std::clamp(value, 0, 255) : std::clamp(value, -1024, 1023);
+        return ItemTev::Apply(op, input(args[0]), input(args[1]), input(args[2]), input(args[3]));
     }
 
     std::array<uint8_t, 3> alphaSources_{};
