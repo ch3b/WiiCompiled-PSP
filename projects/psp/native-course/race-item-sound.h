@@ -63,6 +63,16 @@ public:
 
     void ReportRendered()
     {
+        const unsigned held = device_.DeferredHolds();
+        if (held != reportedDeferredHolds_) {
+            RaceLog("item-audio hold-deferred=%u\n", held);
+            reportedDeferredHolds_ = held;
+        }
+        const unsigned dropped = device_.DroppedEvents();
+        if (dropped != reportedDropped_) {
+            RaceLog("item-audio queue-dropped=%u\n", dropped);
+            reportedDropped_ = dropped;
+        }
         const unsigned peak = device_.OutputPeak();
         if (peak > reportedPeak_) {
             reportedPeak_ = peak;
@@ -122,7 +132,7 @@ private:
     EnvelopeTable table_;
     std::array<Device::Bank, 2> banks_{};
     std::array<unsigned, 296> reported_{};
-    unsigned reportedPeak_ = 0;
+    unsigned reportedPeak_ = 0, reportedDropped_ = 0, reportedDeferredHolds_ = 0;
     bool reportedOutputError_ = false;
     StreamedWaves streamedWaves_;
     Device device_;

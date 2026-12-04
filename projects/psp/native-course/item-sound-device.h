@@ -34,6 +34,8 @@ public:
         write_.store(0, std::memory_order_relaxed);
         age_ = 0;
         peak_.store(0, std::memory_order_relaxed);
+        dropped_.store(0, std::memory_order_relaxed);
+        deferredHolds_.store(0, std::memory_order_relaxed);
         outputError_.store(0, std::memory_order_relaxed);
         for (auto& player : players_) player = {};
         for (auto& cue : rendered_) cue.store(0, std::memory_order_relaxed);
@@ -84,6 +86,8 @@ public:
     }
 
     unsigned OutputPeak() const { return peak_.load(std::memory_order_relaxed); }
+    unsigned DroppedEvents() const { return dropped_.load(std::memory_order_relaxed); }
+    unsigned DeferredHolds() const { return deferredHolds_.load(std::memory_order_relaxed); }
     int OutputError() const { return outputError_.load(std::memory_order_relaxed); }
 
     void Stop()
@@ -106,7 +110,20 @@ private:
         if (!running_.load(std::memory_order_acquire) || thread_ < 0) return false;
         const auto write = write_.load(std::memory_order_relaxed);
         const auto read = read_.load(std::memory_order_acquire);
-        if (write - read >= pending_.size()) return false;
+        // A held cue retries its gain/pan update next tick. Leave room for
+        // one-shots and release events, which have no automatic retry.
+        constexpr unsigned ReservedEvents = 32;
+        if (event.operation == Operation::Hold && write - read >= pending_.size() - ReservedEvents) {
+            deferredHolds_.store(deferredHolds_.load(std::memory_order_relaxed) + 1,
+                                 std::memory_order_relaxed);
+            return false;
+        }
+        if (write - read >= pending_.size()) {
+            // Queue has one writer. Publish the total for race diagnostics.
+            dropped_.store(dropped_.load(std::memory_order_relaxed) + 1,
+                           std::memory_order_relaxed);
+            return false;
+        }
         pending_[write % pending_.size()] = event;
         write_.store(write + 1, std::memory_order_release);
         return true;
@@ -261,8 +278,9 @@ private:
     };
     std::array<Slot, PlayerCount> players_{};
     std::array<std::atomic<unsigned>, 296> rendered_{};
-    std::array<Event, 32> pending_{};
-    std::atomic<unsigned> read_{0}, write_{0}, peak_{0};
+    // A single rendered frame may run multiple 12-racer simulation ticks.
+    std::array<Event, 128> pending_{};
+    std::atomic<unsigned> read_{0}, write_{0}, peak_{0}, dropped_{0}, deferredHolds_{0};
     std::atomic<int> outputError_{0};
     std::atomic<bool> running_{false};
     unsigned age_ = 0;
