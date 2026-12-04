@@ -807,9 +807,10 @@ void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
         box.respawn = BoxRespawnFrames;
         bounds.growthTick = 0;
         effectBox = i;
-        if (sound_) {
+        if (boxSound_) {
+            // Both Wii Itembox::OnCollision paths start cue 244 on the box actor.
             const Banana::Vector source{bounds.center.x, bounds.center.y, bounds.center.z};
-            sound_(soundContext_, 244, index, &source); // Itembox::OnCollision, 80828CB8.
+            boxSound_(soundContext_, i, index, source);
         }
         if (slot.held != Empty || slot.rolling) {
 #if MKW_PSP_RACE_BENCH

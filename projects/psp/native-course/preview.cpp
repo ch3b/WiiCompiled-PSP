@@ -1255,7 +1255,8 @@ static bool RunPreview()
     ItemSound::RaceAudio itemAudio;
     if (driving.GrandPrix() && itemAudio.Load()) {
         const_cast<GrandPrixItems&>(driving.CourseItems()).BindSound(
-            &itemAudio, ItemSound::RaceAudio::Play, ItemSound::RaceAudio::Hold);
+            &itemAudio, ItemSound::RaceAudio::Play, ItemSound::RaceAudio::Hold,
+            ItemSound::RaceAudio::PlayBox);
         RaceLog("item-audio ready=1\n");
     }
 #endif

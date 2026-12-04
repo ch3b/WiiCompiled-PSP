@@ -61,12 +61,16 @@ public:
     static constexpr unsigned Empty = 0x14;
     static constexpr unsigned DoubleMushroomIcon = 19;
 
+    using BoxSoundCallback = void (*)(void*, unsigned box, unsigned racer, const Banana::Vector&);
+
     void BindSound(void* context, Banana::RaceActors::SoundCallback callback,
-                   Banana::RaceActors::SoundCallback loopCallback = nullptr)
+                   Banana::RaceActors::SoundCallback loopCallback = nullptr,
+                   BoxSoundCallback boxCallback = nullptr)
     {
         soundContext_ = context;
         sound_ = callback;
         loopSound_ = loopCallback;
+        boxSound_ = boxCallback;
         bananas_.BindSound(context, callback);
     }
 
@@ -210,6 +214,7 @@ private:
     void* soundContext_ = nullptr;
     Banana::RaceActors::SoundCallback sound_ = nullptr;
     Banana::RaceActors::SoundCallback loopSound_ = nullptr;
+    BoxSoundCallback boxSound_ = nullptr;
     bool rouletteSoundActive_ = false;
     std::array<GrandPrixItemBox, MaxBoxes> boxes_{};
     std::array<GrandPrixItemBoxBreak, MaxBoxes> boxBreaks_{};

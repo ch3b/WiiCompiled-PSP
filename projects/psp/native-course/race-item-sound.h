@@ -50,6 +50,16 @@ public:
         if (queued) RaceLog("item-audio-queued id=%u racer=%u\n", cue, racer);
     }
 
+    static void PlayBox(void* context, unsigned box, unsigned racer, const Banana::Vector& source)
+    {
+        auto& audio = *static_cast<RaceAudio*>(context);
+        constexpr unsigned Cue = 244;
+        const auto [gain, pan] = audio.MixSettings(Cue, &source);
+        // Object::StartSoundLimited limits repeated cues on the same actor.
+        if (audio.device_.PlayNew(Cue, box, gain, pan))
+            RaceLog("item-audio-queued id=%u racer=%u box=%u\n", Cue, racer, box);
+    }
+
     static void Hold(void* context, unsigned cue, unsigned racer, const Banana::Vector* position)
     {
         auto& audio = *static_cast<RaceAudio*>(context);
