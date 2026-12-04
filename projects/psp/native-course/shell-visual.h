@@ -162,6 +162,9 @@ public:
         sceGuDisable(GU_BLEND);
         sceGuDisable(GU_TEXTURE_2D);
         sceGuPixelMask(0x00ffffffu);
+        sceGuStencilFunc(GU_ALWAYS, 255, 255);
+        sceGuStencilOp(GU_KEEP, GU_KEEP, GU_REPLACE);
+        sceGuEnable(GU_STENCIL_TEST);
         sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 0);
         sceGumMatrixMode(GU_TEXTURE);
         sceGumLoadIdentity();
@@ -171,6 +174,7 @@ public:
             Emit(coverage_.data(), Count + Wings);
         }
         sceGuPixelMask(0);
+        sceGuDisable(GU_STENCIL_TEST);
         sceGuDrawBufferList(GU_PSM_5650, const_cast<void*>(target), Stride);
         sceGuTexFlush();
         sceGuDepthFunc(GU_GEQUAL);
