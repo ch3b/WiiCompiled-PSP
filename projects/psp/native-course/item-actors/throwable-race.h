@@ -217,13 +217,14 @@ public:
                 entry.phase = Phase::Blast;
                 continue;
             }
-            const bool thrown = (launch.flags & 0x02000000u) != 0;
-            if (launch.releaseMode < (thrown ? 2.f : 3.f)) {
-                constexpr float proximityDistance = 36.f * PspItemSource::ObjectShapes[BombObject].releasedOuterRadius;
-                entry.fuse.ApplyProximity(squaredDistance(entry.owner, launch.flight.position),
-                                          proximityDistance * proximityDistance, 180);
+            if (BombFuse::UsesFuseEffects(launch.flags, launch.releaseMode)) {
+                if (entry.fuse.TracksProximity(launch.flags)) {
+                    constexpr float proximityDistance = 36.f * PspItemSource::ObjectShapes[BombObject].releasedOuterRadius;
+                    entry.fuse.ApplyProximity(squaredDistance(entry.owner, launch.flight.position),
+                                              proximityDistance * proximityDistance, 180);
+                }
+                entry.fuse.AdvanceFlash();
             }
-            entry.fuse.AdvanceFlash();
         }
     }
 

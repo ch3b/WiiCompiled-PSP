@@ -45,6 +45,18 @@ struct BombFuse {
         }
     }
 
+    // ObjBomb::Update 807A4DF4 through 807A4E28. A bomb above
+    // its movement-mode threshold bypasses both proximity and fuse flash.
+    static constexpr bool UsesFuseEffects(uint32_t flags, float releaseMode)
+    {
+        return releaseMode < (flags & 0x02000000u ? 2.f : 3.f);
+    }
+
+    bool TracksProximity(uint32_t flags) const
+    {
+        return !(flags & 0x8000u) && !deferredTicks;
+    }
+
     // The closest eligible racer's squared distance is recorded by
     // 807A5D88 before the thresholds at 807A4E98 are applied.
     void ApplyProximity(float squaredDistance, float triggerRadiusSquared, int triggerFuse)
