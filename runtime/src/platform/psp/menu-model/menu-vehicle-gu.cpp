@@ -18,9 +18,9 @@ unsigned Dimension(unsigned source, unsigned wrap)
     return source * (wrap == 2 ? 2 : 1);
 }
 
-size_t TextureWords(unsigned width, unsigned height)
+size_t AlignedTextureBytes(unsigned width, unsigned height, unsigned pixelBytes)
 {
-    return (width * height + 31u) & ~size_t(31);
+    return (width * height * pixelBytes + 63u) & ~size_t(63);
 }
 } // namespace
 
@@ -32,24 +32,24 @@ size_t VehicleVertexCount(const VehicleAssets& asset)
     return count;
 }
 
-size_t VehicleTextureWords(const VehicleAssets& asset)
+size_t VehicleTextureBytes(const VehicleAssets& asset)
 {
     size_t count = 0;
     for (const auto& part : std::span(asset.parts).first(asset.partCount)) {
         const auto& layer = BaseLayer(part);
         if (layer.sampler.empty()) return 0;
         const auto& texture = asset.textures[layer.sampler[0]];
-        count += TextureWords(Dimension(texture.width, layer.sampler[2]),
-                              Dimension(texture.height, layer.sampler[3]));
+        count += AlignedTextureBytes(Dimension(texture.width, layer.sampler[2]),
+                                     Dimension(texture.height, layer.sampler[3]), asset.texturePixelBytes);
     }
     return count;
 }
 
-bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint16_t> textureStorage, VehicleDraw& draw)
+bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint8_t> textureStorage, VehicleDraw& draw)
 {
     if ((reinterpret_cast<uintptr_t>(textureStorage.data()) & 63u) ||
         draw.vertices.size() != VehicleVertexCount(asset) ||
-        textureStorage.size() != VehicleTextureWords(asset)) return false;
+        textureStorage.size() != VehicleTextureBytes(asset)) return false;
 
     auto vertexStorage = draw.vertices;
     draw.count = asset.partCount;
@@ -62,16 +62,18 @@ bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint16_t> textureS
         const unsigned width = Dimension(texture.width, wrapU), height = Dimension(texture.height, wrapV);
         if (width > 512 || height > 512) return false;
 
+        const unsigned pixelBytes = asset.texturePixelBytes;
+        const unsigned sourceRowBytes = texture.width * pixelBytes;
         for (unsigned y = 0; y < height; ++y) {
             const unsigned row = y < texture.height ? y : height - 1 - y;
-            TrophyReader texels(texture.pixels.subspan(row * texture.width * 2, texture.width * 2));
-            for (unsigned x = 0; x < texture.width; ++x)
-                textureStorage[y * width + x] = texels.U16();
+            auto* output = textureStorage.data() + y * width * pixelBytes;
+            std::memcpy(output, texture.pixels.data() + row * sourceRowBytes, sourceRowBytes);
             for (unsigned x = texture.width; x < width; ++x)
-                textureStorage[y * width + x] = textureStorage[y * width + width - 1 - x];
+                std::memcpy(output + x * pixelBytes, output + (width - 1 - x) * pixelBytes, pixelBytes);
         }
 
-        const unsigned count = part.triangles * 3u, format = texture.alpha ? GU_PSM_4444 : GU_PSM_5650;
+        const unsigned count = part.triangles * 3u;
+        const unsigned format = pixelBytes == 4 ? GU_PSM_8888 : (texture.alpha ? GU_PSM_4444 : GU_PSM_5650);
         const bool normalCoordinates = layer.sampler[1] == 1;
         draw.parts[i] = {textureStorage.data(), width, height, format, count, wrapU, wrapV,
                          part.cull, normalCoordinates, bool(part.blend)};
@@ -88,9 +90,9 @@ bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint16_t> textureS
                       std::bit_cast<float>(xyz.U32()), std::bit_cast<float>(xyz.U32())};
         }
         vertexStorage = vertexStorage.subspan(count);
-        const size_t words = TextureWords(width, height);
-        sceKernelDcacheWritebackRange(textureStorage.data(), words * 2);
-        textureStorage = textureStorage.subspan(words);
+        const size_t bytes = AlignedTextureBytes(width, height, pixelBytes);
+        sceKernelDcacheWritebackRange(textureStorage.data(), bytes);
+        textureStorage = textureStorage.subspan(bytes);
     }
     sceKernelDcacheWritebackRange(draw.vertices.data(), draw.vertices.size_bytes());
     return true;

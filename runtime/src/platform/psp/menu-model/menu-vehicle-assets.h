@@ -8,6 +8,7 @@
 namespace PspMenuPreview {
 struct VehicleLayer {
     TrophyBytes sampler, uv;
+    unsigned matrixMode{};
 };
 
 struct VehiclePart {
@@ -28,18 +29,22 @@ struct VehicleAssets {
     } placement;
     unsigned textureCount{}, partCount{};
     bool hasPlacement{};
+    unsigned texturePixelBytes{};
 
     bool Read(TrophyBytes bytes)
     {
         TrophyReader mesh(bytes);
-        const bool v2 = bytes.size() >= 8 && !std::memcmp(bytes.data(), "WCMKART2", 8);
-        if (!mesh.Magic(v2 ? "WCMKART2" : "WCMKART1")) return false;
-        hasPlacement = v2;
+        const bool hasMatrixMode = bytes.size() >= 8 && !std::memcmp(bytes.data(), "WCMKART3", 8);
+        hasPlacement = hasMatrixMode ||
+                       (bytes.size() >= 8 && !std::memcmp(bytes.data(), "WCMKART2", 8));
+        if (!mesh.Magic(hasMatrixMode ? "WCMKART3" : hasPlacement ? "WCMKART2" : "WCMKART1"))
+            return false;
+        texturePixelBytes = hasMatrixMode ? 4 : 2;
         textureCount = mesh.U16();
         partCount = mesh.U16();
         if (mesh.U32() != 0 || !textureCount || textureCount > textures.size() ||
             !partCount || partCount > parts.size()) return false;
-        if (v2) {
+        if (hasPlacement) {
             placement = {std::bit_cast<float>(mesh.U32()), std::bit_cast<float>(mesh.U32()),
                          std::bit_cast<float>(mesh.U32())};
             if (!std::isfinite(placement.seatY) || !std::isfinite(placement.seatZ) ||
@@ -53,7 +58,7 @@ struct VehicleAssets {
             const auto padding = mesh.Take(3);
             if (padding.size() != 3 || !texture.width || texture.width > 512 ||
                 !texture.height || texture.height > 512 || texture.alpha > 1) return false;
-            texture.pixels = mesh.Take(texture.width * texture.height * 2u);
+            texture.pixels = mesh.Take(texture.width * texture.height * texturePixelBytes);
         }
         for (auto& part : std::span(parts).first(partCount)) {
             part.vertices = mesh.U16();
@@ -79,6 +84,8 @@ struct VehicleAssets {
                 layer.sampler = mesh.Take(28);
                 if (layer.sampler.empty() || layer.sampler[0] >= textureCount || layer.sampler[1] > 1 ||
                     layer.sampler[2] > 2 || layer.sampler[3] > 2) return false;
+                layer.matrixMode = hasMatrixMode ? layer.sampler[7] : 0;
+                if (layer.matrixMode > 2) return false;
                 layer.uv = layer.sampler[1] == 0 ? mesh.Take(corners * 8u) : TrophyBytes{};
             }
             part.tev = mesh.Take(25 * part.stageCount);

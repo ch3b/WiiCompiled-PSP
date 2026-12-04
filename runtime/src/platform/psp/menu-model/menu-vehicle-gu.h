@@ -9,7 +9,7 @@ struct VehicleGuVertex {
 
 struct VehicleDraw {
     struct Part {
-        const uint16_t* pixels{};
+        const uint8_t* pixels{};
         unsigned width{}, height{}, format{}, count{}, uWrap{}, vWrap{}, cull{};
         bool normalCoordinates{}, blend{};
     };
@@ -19,7 +19,7 @@ struct VehicleDraw {
 };
 
 size_t VehicleVertexCount(const VehicleAssets& asset);
-size_t VehicleTextureWords(const VehicleAssets& asset);
-bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint16_t> textureStorage, VehicleDraw& draw);
+size_t VehicleTextureBytes(const VehicleAssets& asset);
+bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint8_t> textureStorage, VehicleDraw& draw);
 void DrawVehicleBase(const VehicleDraw& draw, const GuMatrix& normalToUv);
 } // namespace PspMenuPreview

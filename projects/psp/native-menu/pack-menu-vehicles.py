@@ -63,12 +63,15 @@ with TemporaryDirectory() as scratch:
             assert 0 < len(vertices) < 65536 and (0 <= indices).all() and indices.max() < len(vertices)
             assert np.isfinite(vertices).all() and np.isfinite(normals).all()
             assert normals.shape == (*indices.shape, 3)
+            matrix_mode = material.textureMatrixMode
+            if matrix_mode not in (0, 1, 2):
+                raise ValueError(f"unexpected texture matrix convention {matrix_mode} in {model.name}")
             layers = []
             for layer in material.layers:
                 assert layer.map_mode in (0, 1), (model.name, polygon.name, layer.map_mode)
                 layer_data = struct.pack("<8B5f", textures[layer.name], layer.map_mode,
                                          layer.uwrap, layer.vwrap, layer.coordinates,
-                                         bool(layer.normalize), layer.projection, 0,
+                                         bool(layer.normalize), layer.projection, matrix_mode,
                                          *layer.scale, *layer.translation, layer.rotation)
                 if layer.map_mode == 0:
                     uv = course["uv_for"](geometry, layer)
@@ -91,14 +94,14 @@ with TemporaryDirectory() as scratch:
                     "texture_swap_sel", "raster_swap_sel")))
             parts.append(part)
         with filename.open("wb") as out:
-            out.write(struct.pack("<8sHHI3f", b"WCMKART2", len(textures), len(parts), 0, *placement))
+            out.write(struct.pack("<8sHHI3f", b"WCMKART3", len(textures), len(parts), 0, *placement))
             for texture in resource.textures:
                 image = course["decode"](texture, decoder, scratch)
                 w, h = image.size
                 assert w <= 512 and h <= 512
                 alpha = int(np.asarray(image)[..., 3].min() < 255)
                 out.write(struct.pack("<HHB3x", w, h, alpha))
-                out.write(course["texture_pixels"](image, bool(alpha)).astype("<u2").tobytes())
+                out.write(image.tobytes())
             for part in parts:
                 out.write(part)
         return sum(struct.unpack_from("<H", part, 2)[0] for part in parts)

@@ -25,7 +25,7 @@ private:
         void operator()(void* data) const { std::free(data); }
     };
     std::unique_ptr<uint8_t, Free> pose_;
-    std::unique_ptr<uint16_t, Free> textures_;
+    std::unique_ptr<uint8_t, Free> textures_;
     std::unique_ptr<VehicleGuVertex, Free> vertices_;
     VehicleClips clips_;
     VehicleDraw draw_;
