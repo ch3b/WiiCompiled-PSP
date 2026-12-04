@@ -556,6 +556,12 @@ void GrandPrixItems::UpdateThrowables(std::span<Kinoko::Kart::KartObject* const>
         float closest = std::numeric_limits<float>::infinity();
         for (unsigned index = 0; index < racers.size(); ++index) {
             if (index == owner || !racers[index]) continue;
+            using Kinoko::Kart::eStatus;
+            // ObjBomb's 807A5D88 proximity check calls Kart::Link::IsRespawning
+            // (80591314), including the original bit 19 of status word 2.
+            constexpr auto respawnTransition = static_cast<eStatus>(83);
+            if (racers[index]->status().onBit(eStatus::TriggerRespawn, eStatus::InRespawn,
+                                             eStatus::AfterRespawn, respawnTransition)) continue;
             const auto& position = racers[index]->pos();
             const float x = center.x - position.x, y = center.y - position.y, z = center.z - position.z;
             closest = std::min(closest, x * x + y * y + z * z);
