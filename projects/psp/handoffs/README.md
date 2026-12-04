@@ -1,5 +1,8 @@
 # WiiCompiled PSP handoffs
 
+The [4 December consolidated checkpoint](consolidated-dec04.md) is the
+current shared PSP base. The lane notes retain their original test context.
+
 Start with the lane note below. Each recovery branch preserves a published
 checkpoint plus selected local native source and reproduction scripts. These
 are snapshots for inspection and recovery. Resume from the verified lane
