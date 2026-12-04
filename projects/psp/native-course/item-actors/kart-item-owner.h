@@ -1,5 +1,7 @@
 #pragma once
 
+#include "item-fused-math.h"
+
 #include "trail-motion.h"
 
 namespace Banana {
@@ -55,7 +57,7 @@ inline void UpdateItemOwner(ItemOwner& state, const ItemOwnerFrame& owner,
     const auto forward = state.axes.forward;
     const auto velocity = owner.velocity;
     state.movingForward = owner.followBodyUp ||
-        std::fma(forward.x,velocity.x,forward.y * velocity.y) + forward.z * velocity.z > 0.f;
+        KartItem::FusedMultiplyAdd(forward.x,velocity.x,forward.y * velocity.y) + forward.z * velocity.z > 0.f;
     state.scale = owner.scale;
 }
 }

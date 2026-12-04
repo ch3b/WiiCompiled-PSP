@@ -1,5 +1,7 @@
 #pragma once
 
+#include "item-fused-math.h"
+
 #include "banana-launch.h"
 
 #include "egg/math/Math.hh"
@@ -38,7 +40,7 @@ inline Vector operator+(Vector axis, Vector offset)
 
 inline float LaunchLengthSquared(Vector axis)
 {
-    return std::fma(axis.z, axis.z, axis.x * axis.x) + axis.y * axis.y;
+    return KartItem::FusedMultiplyAdd(axis.z, axis.z, axis.x * axis.x) + axis.y * axis.y;
 }
 
 inline Vector ShapeDirection(Vector axis, Vector up, float vertical)
@@ -71,7 +73,7 @@ inline LaunchDirection ResolveLaunchAxis(const LaunchOwner& owner, const Directi
         if (state.movingForward) {
             speed += length * multiplier;
             axis = axis * cap;
-            const float projected = std::fma(axis.x, motion.x, axis.y * motion.y) +
+            const float projected = KartItem::FusedMultiplyAdd(axis.x, motion.x, axis.y * motion.y) +
                                     axis.z * motion.z;
             if (projected > 0.f) {
                 axis = axis + motion;

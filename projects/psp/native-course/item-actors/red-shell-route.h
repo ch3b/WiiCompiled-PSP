@@ -1,5 +1,7 @@
 #pragma once
 
+#include "item-fused-math.h"
+
 #include "item-route-data.h"
 
 #include <cmath>
@@ -78,7 +80,7 @@ inline void SetRouteSample(const KartItem::RouteData& route, uint8_t point,
     const float x = from.x - to.x;
     const float y = from.y - to.y;
     const float z = from.z - to.z;
-    return std::fma(x, x, y * y) + z * z;
+    return KartItem::FusedMultiplyAdd(x, x, y * y) + z * z;
 }
 
 // Positional fallback in 807B9514 after the route search has no matching branch.
@@ -104,7 +106,7 @@ inline void StepByPosition(const KartItem::RouteData& route, const RouteStep& cu
         };
         const float dx = target->x - current.position.x;
         const float dz = target->z - current.position.z;
-        if (std::fma(dz, dz, dx * dx) < DirectionRange * DirectionRange) {
+        if (KartItem::FusedMultiplyAdd(dz, dz, dx * dx) < DirectionRange * DirectionRange) {
             for (unsigned i = 0; i < leavingCount; ++i) {
                 const auto candidate = leaving[i];
                 const auto point = route.ReadPoint(candidate);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "item-fused-math.h"
+
 #include "banana-trail.h"
 
 namespace Banana {
@@ -18,9 +20,9 @@ struct TrailMotion {
 
 inline Vector InterpolateTrail(Vector from, Vector to, float amount)
 {
-    return {std::fma(to.x - from.x, amount, from.x),
-            std::fma(to.y - from.y, amount, from.y),
-            std::fma(to.z - from.z, amount, from.z)};
+    return {KartItem::FusedMultiplyAdd(to.x - from.x, amount, from.x),
+            KartItem::FusedMultiplyAdd(to.y - from.y, amount, from.y),
+            KartItem::FusedMultiplyAdd(to.z - from.z, amount, from.z)};
 }
 
 inline Vector NormalizeTrail(Vector value, Vector fallback)
@@ -39,7 +41,7 @@ void AdvanceTrail(TrailMotion& motion, const TrailFrame& frame, Query query)
     Vector delta = frame.zeroMotionDelta ? Vector{} : frame.motionDelta;
     if (!frame.zeroMotionDelta && frame.stripForwardMotion) {
         const auto axis = frame.kartForward;
-        const float projected = std::fma(delta.x, axis.x, delta.y * axis.y) + delta.z * axis.z;
+        const float projected = KartItem::FusedMultiplyAdd(delta.x, axis.x, delta.y * axis.y) + delta.z * axis.z;
         const auto along = axis * projected;
         delta = {delta.x - along.x, delta.y - along.y, delta.z - along.z};
     }

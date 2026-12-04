@@ -1,5 +1,7 @@
 #pragma once
 
+#include "item-fused-math.h"
+
 #include "banana-direction.h"
 
 namespace Banana {
@@ -61,9 +63,9 @@ struct TrailStart {
 
 inline Vector TrailCross(Vector a, Vector b)
 {
-    return {std::fma(a.y, b.z, -(a.z * b.y)),
-            -std::fma(a.x, b.z, -(a.z * b.x)),
-            -std::fma(a.y, b.x, -(a.x * b.y))};
+    return {KartItem::FusedMultiplyAdd(a.y, b.z, -(a.z * b.y)),
+            -KartItem::FusedMultiplyAdd(a.x, b.z, -(a.z * b.x)),
+            -KartItem::FusedMultiplyAdd(a.y, b.x, -(a.x * b.y))};
 }
 
 inline TrailBasis BuildTrailBasis(Vector up, Vector rear)

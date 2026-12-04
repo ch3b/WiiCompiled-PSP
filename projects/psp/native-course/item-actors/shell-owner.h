@@ -1,5 +1,7 @@
 #pragma once
 
+#include "item-fused-math.h"
+
 #include "kart-item-owner.h"
 #include "shell-direction.h"
 #include "trail-params.h"
@@ -59,7 +61,7 @@ public:
         pitch_ += .05f * (desiredPitch - pitch_);
 
         const auto velocity = vector(kart.velocity());
-        const bool movingForward = reset || (std::fma(axes.forward.x, velocity.x, axes.forward.y * velocity.y) +
+        const bool movingForward = reset || (KartItem::FusedMultiplyAdd(axes.forward.x, velocity.x, axes.forward.y * velocity.y) +
                                              axes.forward.z * velocity.z > 0.f);
         const bool stickyRoad = status.onBit(eStatus::StickyRoad);
         const auto dims = Banana::ReadTrailDimensions(stats);
