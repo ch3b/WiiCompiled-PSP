@@ -230,6 +230,7 @@ private:
     uint32_t itemEffectsSeed_ = 0;
 #endif
     std::array<BoxCollision, MaxBoxes> boxCollisions_{};
+    ItemBoxVisual::BoxIndex::Mask growingOrHiddenBoxes_{};
     ItemBoxVisual::BoxIndex boxIndex_;
     std::array<ItemTable, 2> tables_{};
     std::array<Slot, PositionCount> slots_{};

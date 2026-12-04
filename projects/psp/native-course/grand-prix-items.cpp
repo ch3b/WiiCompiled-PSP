@@ -132,6 +132,28 @@ const System::MapdataAreaBase* FindItemArea(const Vector3f& position)
     return nullptr;
 }
 
+struct PickupSweepBounds {
+    float left = std::numeric_limits<float>::infinity();
+    float right = -std::numeric_limits<float>::infinity();
+    float near = std::numeric_limits<float>::infinity();
+    float far = -std::numeric_limits<float>::infinity();
+    float maxRadius = 0.f;
+
+    explicit PickupSweepBounds(Kinoko::Kart::CollisionGroup& group)
+    {
+        for (unsigned i = 0; i < group.hitboxCount(); ++i) {
+            const auto& hitbox = group.hitbox(i);
+            const auto& start = hitbox.lastPos();
+            const auto& end = hitbox.worldPos();
+            left = std::min({left, start.x, end.x});
+            right = std::max({right, start.x, end.x});
+            near = std::min({near, start.z, end.z});
+            far = std::max({far, start.z, end.z});
+            maxRadius = std::max(maxRadius, hitbox.radius());
+        }
+    }
+};
+
 bool HitsBox(Kinoko::Kart::CollisionGroup& group, const ScePspFVector3& position, float radius)
 {
     const Vector3f center(position.x, position.y, position.z);
@@ -293,17 +315,21 @@ void GrandPrixItems::UpdateItemRoute(const Kinoko::Kart::KartObject& kart, unsig
 
 void GrandPrixItems::AdvanceBoxes()
 {
-    for (unsigned i = 0; i < boxCount_; ++i) {
+    auto pending = growingOrHiddenBoxes_;
+    growingOrHiddenBoxes_ = {};
+    while (pending) {
+        const unsigned i = pending.Pop();
         auto& box = boxes_[i];
         auto& bounds = boxCollisions_[i];
-        if (bounds.growthTick == BoxGrowthTicks) continue;
 
         float factor = 0;
         if (box.respawn) {
+            growingOrHiddenBoxes_.Add(i);
             if (--box.respawn) continue;
         } else {
             // PAL ObjItembox::Update (80828860), normalized to the cooked mesh's rest scale.
             const unsigned age = ++bounds.growthTick;
+            if (age < BoxGrowthTicks) growingOrHiddenBoxes_.Add(i);
             if (age <= BoxGrowthPeakTick) {
                 const float remaining = float(BoxGrowthPeakTick - age);
                 constexpr float span = BoxGrowthPeakTick - 1;
@@ -809,6 +835,7 @@ void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
     if (status.onBit(Kinoko::Kart::eStatus::BeforeRespawn)) return;
 
     auto& collision = *kart.collisionGroup();
+    const PickupSweepBounds sweep(collision);
     unsigned effectBox = boxCount_;
     auto candidates = boxIndex_.Candidates({sweep.left, sweep.near}, {sweep.right, sweep.far}, sweep.maxRadius);
     while (candidates) {
@@ -821,6 +848,7 @@ void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
         // PAL ObjItembox hides and restarts its timer even when the slot rejects an award.
         box.respawn = BoxRespawnFrames;
         bounds.growthTick = 0;
+        growingOrHiddenBoxes_.Add(i);
         effectBox = i;
         if (boxSound_) {
             // Both Wii Itembox::OnCollision paths start cue 244 on the box actor.
