@@ -23,6 +23,7 @@
 #include <bit>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <new>
 
@@ -240,18 +241,21 @@ public:
 
     bool LoadKartFrames()
     {
-        return Load("kart-frames.view", kKartFrameBytes, ValidateKartFrames, kKartNamedFrameBytes);
+        return Load("kart-frames.view", kKartFrameBytes, ValidateKartFrames,
+                    {kKartNamedFrameBytes, kKartChromeFrameBytes});
     }
 
     std::span<const uint8_t> Data() const { return view_; }
 
 private:
     template<class Validator>
-    bool Load(const char* path, unsigned size, Validator validate, unsigned alternateSize = 0)
+    bool Load(const char* path, unsigned size, Validator validate, std::initializer_list<unsigned> alternateSizes = {})
     {
         SceIoStat stat{};
         if (sceIoGetstat(path, &stat) < 0) return false;
-        if (alternateSize && stat.st_size == alternateSize) size = alternateSize;
+        for (const unsigned alternate : alternateSizes) {
+            if (stat.st_size == alternate) size = alternate;
+        }
         if (stat.st_size != size) return false;
         auto data = std::unique_ptr<Block[]>(new (std::nothrow) Block[size / sizeof(Block)]);
         if (!data) return false;

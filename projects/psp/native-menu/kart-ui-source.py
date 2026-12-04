@@ -256,15 +256,15 @@ def stat_panel_tiles(page, single, messages):
 
 
 def pack_frames(ui, output, *, read_archive):
-    """Cook the original vehicle card frames and their placement into one GU atlas."""
+    """Cook the supplied Vehicle Select chrome and panes for the PSP GU."""
     title, english, single, single_en, fonts = (
         read_archive(ui / f"{name}.szs")
         for name in ("Title", "Title_E", "MenuSingle", "MenuSingle_E", "Font"))
-    width, height, image, _ = menu["_licence"]["backdrop"](english, title)
-    page = menu["Page"](width, height, image, fonts)
+    canvas_w, canvas_h, image_w, _ = menu["_licence"]["backdrop"](english, title)
+    page = menu["Page"](canvas_w, canvas_h, image_w, fonts)
     size = 512
     pixels = [0] * (size * size)
-    header = bytearray(b"WCKRTF03")
+    header = bytearray(b"WCKRTF04")
     tiles = []
     for rows in range(3, 7):
         for columns in (1, 2):
@@ -338,5 +338,11 @@ def pack_frames(ui, output, *, read_archive):
         bounds = (graph_x, graph_y, graph_w, graph_h) if v == 0 else panel
         header.extend(struct.pack("<4f4H", *bounds, w, h, u, v))
     header.extend(struct.pack("<f", spacing))
+    backdrop = page.layout(single, "bg/blyt/bg.brlyt", menu["IDENTITY"], (b"black_parts", b"line0"))
+    backdrop.extend(menu["_licence"]["chrome"](title, canvas_w, image_w))
+    chrome = menu["raster"](backdrop, page.bounds, menu["WIDTH"], menu["HEIGHT"], opaque=True)
+    title_pane = menu["first_control"](title, "bg/ctrl/MenuObiTitleText.brctr", b"MenuObiTitleText", page)
+    page.text(title, "bg/blyt/obi_top_text.brlyt", title_pane, b"text", messages[3403])
+    page.draw_text(chrome, *page.labels[0])
     output.write_bytes(header.ljust(1024, b"\0") + struct.pack(f"<{len(pixels)}H", *pixels)
-                       + struct.pack(f"<{len(names)}H", *names))
+                       + struct.pack(f"<{len(names)}H", *names) + struct.pack(f"<{len(chrome)}H", *chrome))

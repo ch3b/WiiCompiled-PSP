@@ -306,9 +306,15 @@ struct KartNameplate {
 };
 static_assert(sizeof(KartNameplate) == 20);
 
+bool HasKartChrome(std::span<const uint8_t> view)
+{
+    return view.size() == kKartChromeFrameBytes && !std::memcmp(view.data(), "WCKRTF04", 8);
+}
+
 bool HasKartStatPanel(std::span<const uint8_t> view)
 {
-    return view.size() == kKartNamedFrameBytes && !std::memcmp(view.data(), "WCKRTF03", 8);
+    return HasKartChrome(view) ||
+           (view.size() == kKartNamedFrameBytes && !std::memcmp(view.data(), "WCKRTF03", 8));
 }
 
 bool HasKartNameplates(std::span<const uint8_t> view)
@@ -455,7 +461,8 @@ void DrawKart(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
             const float iconH = visible <= 3 ? 37 : 21;
             batch.Sprite(x - 0.5f * iconW, top + 1, iconW, iconH,
                          144 + id % 18 * 20, 96 + id / 18 * 16, 20, 16);
-            Text(batch, ui, Label(ui, 9 + id), x, top + iconH, 0.73f, kWhite, true);
+            if (!HasKartChrome(extras.kartFrames))
+                Text(batch, ui, Label(ui, 9 + id), x, top + iconH, 0.73f, kWhite, true);
         }
     }
 }
@@ -1105,7 +1112,8 @@ bool ValidateCourseView(std::span<const uint8_t> view)
 
 bool ValidateKartFrames(std::span<const uint8_t> view)
 {
-    if ((view.size() != kKartFrameBytes && view.size() != kKartNamedFrameBytes) ||
+    if ((view.size() != kKartFrameBytes && view.size() != kKartNamedFrameBytes &&
+         view.size() != kKartChromeFrameBytes) ||
         (reinterpret_cast<uintptr_t>(view.data()) & 15)) return false;
     if (view.size() == kKartFrameBytes) {
         if (std::memcmp(view.data(), "WCKRTF01", 8)) return false;
@@ -1326,15 +1334,24 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
         return batch.Draw(pixels);
     }
     if (screen == MenuScreen::Kart) {
-        DrawChrome(batch, ui, 0);
-        if (!batch.Draw(pixels) ||
+        const bool authored = HasKartChrome(extras.kartFrames) && !extras.licenceView.empty();
+        if (authored) {
+            batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
+            if (!batch.Draw(extras.kartFrames.data() + kKartNamedFrameBytes,
+                            kLicenceViewWidth, kLicenceViewHeight, true)) return false;
+        } else {
+            DrawChrome(batch, ui, 0);
+            if (!batch.Draw(pixels)) return false;
+        }
 #if MKW_PSP_NATIVE_DRIVE
-            (extras.vehiclePreview &&
-             !extras.driverPreview->DrawSeated(*extras.vehiclePreview, extras.vehicleTicks, false, extras.drawBuffer)) ||
+        if (extras.vehiclePreview &&
+            !extras.driverPreview->DrawSeated(*extras.vehiclePreview, extras.vehicleTicks, false, extras.drawBuffer))
+            return false;
 #endif
-            !DrawKartFrames(batch, page, extras, now)) return false;
+        if (!DrawKartFrames(batch, page, extras, now)) return false;
         DrawKart(batch, ui, page, extras, now);
-        return batch.Draw(pixels);
+        if (!batch.Draw(pixels)) return false;
+        return !authored || DrawDetailsBack(batch, ui, extras.licenceView);
     }
     if (screen == MenuScreen::Driver) {
         if (!extras.driverView.empty()) return DrawAuthoredDriver(batch, ui, page, extras);
