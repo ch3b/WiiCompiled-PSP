@@ -1,5 +1,7 @@
 #pragma once
 
+#include "item-box-index.h"
+
 #include "pow-sequence.h"
 #if MKW_PSP_PICKUP_FX
 #include "item-pickup-playback.h"
@@ -57,7 +59,7 @@ struct GrandPrixBlooperCue {
 
 class GrandPrixItems {
 public:
-    static constexpr unsigned MaxBoxes = 64;
+    static constexpr unsigned MaxBoxes = ItemBoxVisual::BoxIndex::Capacity;
     static constexpr unsigned Empty = 0x14;
     static constexpr unsigned DoubleMushroomIcon = 19;
 
@@ -228,6 +230,7 @@ private:
     uint32_t itemEffectsSeed_ = 0;
 #endif
     std::array<BoxCollision, MaxBoxes> boxCollisions_{};
+    ItemBoxVisual::BoxIndex boxIndex_;
     std::array<ItemTable, 2> tables_{};
     std::array<Slot, PositionCount> slots_{};
     std::array<unsigned, PositionCount> places_{};

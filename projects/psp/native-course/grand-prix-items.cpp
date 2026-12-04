@@ -181,6 +181,11 @@ bool GrandPrixItems::Load()
                                       boxRadius * std::max({scale.x, scale.y, scale.z})};
     }
 
+    boxIndex_.Build(boxCount_, [&](unsigned i) {
+        const auto& box = boxCollisions_[i];
+        return std::array{box.center.x, box.center.z, box.radius};
+    });
+
     size_t bytes = 0;
     const auto* data = static_cast<const uint8_t*>(
         System::ResourceManager::Instance()->getFile("ItemSlot.bin", &bytes, System::ArchiveId::Core));
@@ -805,7 +810,9 @@ void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
 
     auto& collision = *kart.collisionGroup();
     unsigned effectBox = boxCount_;
-    for (unsigned i = 0; i < boxCount_; ++i) {
+    auto candidates = boxIndex_.Candidates({sweep.left, sweep.near}, {sweep.right, sweep.far}, sweep.maxRadius);
+    while (candidates) {
+        const unsigned i = candidates.Pop();
         auto& box = boxes_[i];
         auto& bounds = boxCollisions_[i];
         if (box.respawn || bounds.growthTick < BoxCollisionGrowthTick ||
