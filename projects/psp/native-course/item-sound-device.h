@@ -178,9 +178,21 @@ private:
         return self->Output();
     }
 
+    int Submit(int16_t* buffer)
+    {
+        const int result = sceAudioOutputBlocking(channel_, PSP_AUDIO_VOLUME_MAX, buffer);
+        if (result < 0) {
+            outputError_.store(result, std::memory_order_relaxed);
+            running_.store(false, std::memory_order_release);
+        }
+        return result;
+    }
+
     int Output()
     {
         alignas(64) std::array<std::array<int16_t, Frames * 2>, 2> buffers{};
+        alignas(64) std::array<int16_t, Frames * 2> silence{};
+        sceKernelDcacheWritebackRange(silence.data(), sizeof(silence));
         std::array<int16_t, Frames * 2> voice{};
         unsigned bufferIndex = 0, peak = 0;
         std::array<int, Frames * 2> sum{};
@@ -192,6 +204,13 @@ private:
                 ++read;
             }
             read_.store(read, std::memory_order_release);
+            // Submit the same immutable zero block while the mixer is idle.
+            // Events are still drained at the beginning of every output block.
+            if (std::none_of(players_.begin(), players_.end(),
+                             [](const Slot& slot) { return slot.active; })) {
+                if (const int result = Submit(silence.data()); result < 0) return result;
+                continue;
+            }
             sum.fill(0);
             std::array<bool, PlayerCount> audible{};
             for (unsigned slot = 0; slot < players_.size(); ++slot) {
@@ -214,12 +233,7 @@ private:
                 blockPeak = std::max(blockPeak, unsigned(std::abs(sample)));
             }
             sceKernelDcacheWritebackRange(out.data(), sizeof(out));
-            const auto result = sceAudioOutputBlocking(channel_, PSP_AUDIO_VOLUME_MAX, out.data());
-            if (result < 0) {
-                outputError_.store(result, std::memory_order_relaxed);
-                running_.store(false, std::memory_order_release);
-                return result;
-            }
+            if (const int result = Submit(out.data()); result < 0) return result;
             bufferIndex ^= 1;
             if (blockPeak > peak) {
                 peak = blockPeak;
