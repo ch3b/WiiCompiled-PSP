@@ -1,8 +1,8 @@
 #pragma once
 
 #include "banana-flight.h"
+#include "item-fused-math.h"
 
-#include <cmath>
 #include <cstdint>
 
 namespace KartItem {
@@ -71,9 +71,14 @@ bool CheckContact(const ContactActor& actor, const ContactKart& kart,
     const float x = actor.center.x - kart.center.x;
     const float y = actor.center.y - kart.center.y;
     const float z = actor.center.z - kart.center.z;
-    const float zSquared = z * z;
-    const float distanceSquared = std::fma(x, x, y * y) + zSquared;
     const float outerRadius = kart.boundingRadius + actor.radius;
+    // The source uses a strict squared-distance comparison. If any
+    // component already reaches the sum of the radii, the sphere cannot hit.
+    if (outerRadius >= 0.f &&
+        (x >= outerRadius || x <= -outerRadius || y >= outerRadius || y <= -outerRadius ||
+         z >= outerRadius || z <= -outerRadius))
+        return false;
+    const float distanceSquared = FusedMultiplyAdd(x, x, y * y) + z * z;
     const bool withinBounds = distanceSquared < outerRadius * outerRadius;
     if (boundsOnly || !withinBounds) {
         return withinBounds;
