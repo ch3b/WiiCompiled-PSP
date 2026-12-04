@@ -617,7 +617,9 @@ void GrandPrixItems::UpdateThrowables(std::span<Kinoko::Kart::KartObject* const>
             const auto& p = kart->pos();
             const Banana::Vector position{p.x, p.y, p.z};
             if (sound_) sound_(soundContext_, 271, target, &position); // Kart::Collision::CheckItemCollision.
-            if (protectedKart) {
+            // HandleFibCollision also checks status word 1 bit 27
+            // (8057330C), used while the kart is being rejected by the road.
+            if (protectedKart || status.onBit(eStatus::RejectRoad)) {
                 if (sound_) sound_(soundContext_, 269, target, &position);
                 return false;
             }
