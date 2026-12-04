@@ -56,7 +56,11 @@ namespace Render = Kinoko::Render;
 namespace System = Kinoko::System;
 constexpr float WiiToPsp = 0.01f;
 // The PSP build cooks compact race and common resources before packaging.
+#if MKW_PSP_ORDERED_GP
+constexpr size_t PhysicsArenaBytes = 6 * 1024 * 1024;
+#else
 constexpr size_t PhysicsArenaBytes = 8 * 1024 * 1024;
+#endif
 
 auto& PhysicsArena()
 {
