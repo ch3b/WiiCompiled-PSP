@@ -4,6 +4,8 @@
 #include "item-sound-lfo.h"
 #include "item-sound-voice.h"
 
+#include <bit>
+
 namespace ItemSound {
 
 class Player {
@@ -76,8 +78,8 @@ private:
     {
         StereoFrame mix;
         if (!rate_) return mix;
-        for (auto& voice : voices_) {
-            if (!voice.synth.Active()) continue;
+        for (unsigned live = activeVoices_; live; live &= live - 1) {
+            auto& voice = voices_[std::countr_zero(live)];
             const float sample = float(voice.synth.Read());
             mix.left += int(sample * voice.gainLeft);
             mix.right += int(sample * voice.gainRight);
@@ -85,9 +87,11 @@ private:
         envelopeClock_ += 1000;
         if (envelopeClock_ >= rate_ * 3) {
             envelopeClock_ -= rate_ * 3;
-            for (auto& voice : voices_) {
-                if (!voice.synth.Active()) continue;
+            for (unsigned live = activeVoices_; live; live &= live - 1) {
+                const unsigned index = std::countr_zero(live);
+                auto& voice = voices_[index];
                 voice.synth.Tick();
+                if (!voice.synth.Active()) activeVoices_ &= ~(1u << index);
                 auto& part = tracks_[voice.part];
                 voice.lfo.Tick(part.lfo);
                 if (voice.sweepMs) voice.AdvanceSweep(3);
@@ -396,6 +400,8 @@ private:
             UpdateGain(*channel);
             UpdatePitch(*channel);
             channel->synth.Tick();
+            if (channel->synth.Active())
+                player.activeVoices_ |= 1u << unsigned(channel - player.voices_.begin());
         }
     };
 
@@ -431,6 +437,7 @@ private:
     std::array<Channel, 16> voices_{};
     std::array<int16_t, 16> variables_{};
     uint32_t random_ = 0;
+    unsigned activeVoices_ = 0;
     float ambientPan_ = 0.f;
     unsigned rate_ = 0, sequenceClock_ = 0, envelopeClock_ = 0, unsupported_ = 0;
     bool failed_ = false;
