@@ -4,7 +4,7 @@
 
 namespace PspMenuPreview {
 enum class VehicleFinalAlpha { Constant, BaseMask };
-enum class VehicleReflectionStrength : uint8_t { BaseAlpha, Constant, Raster };
+enum class VehicleReflectionStrength : uint8_t { BaseAlpha, Constant, Raster, RasterDouble };
 
 struct VehicleReflectionMaterial {
     uint8_t maskScale{};
@@ -47,14 +47,24 @@ inline bool DecodeVehicleReflection(const VehiclePart& part, VehicleReflectionMa
         return constantAlpha(environment[3], material.maskScale);
     }
 
-    // Both stages address the same authored raster channel. TEV swaps the
-    // multiplicands in some materials without changing the result.
-    if (!part.blend && !part.raster.empty() && base[2] == environment[2] &&
-        (same(environment.subspan(4, 9), std::to_array<uint8_t>({15,8,10,0,0,0,1,0,0})) ||
-         same(environment.subspan(4, 9), std::to_array<uint8_t>({15,10,8,0,0,0,1,0,0})))) {
-        material.strength = VehicleReflectionStrength::Raster;
-        material.maskScale = 255;
-        return true;
+    if (!part.blend && !part.raster.empty()) {
+        const auto rgb = environment.subspan(4, 9);
+        // GX_COLOR_NULL (BP channel 7) makes the base raster term zero.
+        // The cooker already checked that the base color register is zero.
+        if (base[2] == 7 && environment[2] == 0 &&
+            same(rgb, std::to_array<uint8_t>({15,8,10,0,0,0,1,1,0}))) {
+            material.strength = VehicleReflectionStrength::RasterDouble;
+            material.maskScale = 255;
+            return true;
+        }
+        // Shared raster channel. The texture and raster factors can commute.
+        if (base[2] == environment[2] &&
+            (same(rgb, std::to_array<uint8_t>({15,8,10,0,0,0,1,0,0})) ||
+             same(rgb, std::to_array<uint8_t>({15,10,8,0,0,0,1,0,0})))) {
+            material.strength = VehicleReflectionStrength::Raster;
+            material.maskScale = 255;
+            return true;
+        }
     }
 
     const bool lerpUsesMask = environment[5] == 8 && environment[6] == 1;

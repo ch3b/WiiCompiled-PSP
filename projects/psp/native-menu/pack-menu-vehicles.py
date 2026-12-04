@@ -42,15 +42,26 @@ def menu_pose(driver, vehicle):
     return y + height_offsets[driver], z, model_values[scale_index]
 
 
-def base_raster_colors(material, stage, geometry, indices):
+def color_recipe(stage):
+    return (stage.coord_id, stage.map_id, stage.raster_color,
+            stage.sel_a, stage.sel_b, stage.sel_c, stage.sel_d, stage.bias,
+            stage.oper, stage.clamp, stage.scale, stage.dest,
+            stage.texture_swap_sel, stage.raster_swap_sel)
+
+
+def raster_colors(material, stages, geometry, indices):
     # GX CPREV = TEXC * RASC, with identity channel swizzles and no RGB addend.
-    recipe = (stage.coord_id, stage.map_id, stage.raster_color,
-              stage.sel_a, stage.sel_b, stage.sel_c, stage.sel_d, stage.bias,
-              stage.oper, stage.clamp, stage.scale, stage.dest,
-              stage.texture_swap_sel, stage.raster_swap_sel)
-    if recipe[:6] != (0, 0, 0, 15, 8, 10) or recipe[7:] != (0, 0, 1, 0, 0, 0, 0):
+    base = color_recipe(stages[0])
+    ordinary = base[:6] == (0, 0, 0, 15, 8, 10) and base[7:] == (0, 0, 1, 0, 0, 0, 0)
+    # Some opaque parts route no raster color to the base stage. The vertex
+    # channel is used by the scaled environment stage instead.
+    doubled_environment = (
+        len(stages) == 2 and not material.blend_enabled
+        and base == (0, 0, 7, 15, 8, 10, 4, 0, 0, 1, 0, 0, 0, 0)
+        and color_recipe(stages[1]) == (1, 1, 0, 15, 8, 10, 0, 0, 0, 1, 1, 0, 0, 0))
+    if not (ordinary or doubled_environment):
         return b""
-    if recipe[6] != 15 and (recipe[6] != 4 or any(material.colors[1][:3])):
+    if base[6] != 15 and (base[6] != 4 or any(material.colors[1][:3])):
         return b""
     if len(material.lightChannels) != 1:
         return b""
@@ -115,7 +126,7 @@ with TemporaryDirectory() as scratch:
                     assert uv.shape == (*indices.shape, 2) and np.isfinite(uv).all()
                     layer_data += uv.astype("<f4").tobytes()
                 layers.append(layer_data)
-            raster = base_raster_colors(material, stages[0], geometry, indices)
+            raster = raster_colors(material, stages, geometry, indices)
             stage_field = len(stages) | (0x80 if raster else 0)
             part = bytearray(struct.pack("<HHBBBB", len(vertices), len(indices), len(layers), stage_field,
                                          material.cullmode, bool(material.blend_enabled)))

@@ -211,8 +211,10 @@ bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint8_t> textureSt
                       std::bit_cast<float>(xyz.U32()), std::bit_cast<float>(xyz.U32())};
             if (reflection.pixels) {
                 maskStorage[corner] = vertex;
-                maskStorage[corner].rgba = reflection.material.strength == VehicleReflectionStrength::Raster
-                    ? rgb | 0xff000000u : 0xffffffffu;
+                const auto strength = reflection.material.strength;
+                const bool usesRaster = strength == VehicleReflectionStrength::Raster ||
+                                        strength == VehicleReflectionStrength::RasterDouble;
+                maskStorage[corner].rgba = usesRaster ? rgb | 0xff000000u : 0xffffffffu;
             }
         }
         vertexStorage = vertexStorage.subspan(count);
@@ -279,6 +281,8 @@ void DrawReflection(const VehicleDraw::Part& part, const VehicleDraw::Reflection
                     const VehicleGuTarget& target, unsigned alpha)
 {
     constexpr unsigned rgb = 0x00ffffff;
+    const auto strength = reflection.material.strength;
+    const bool doubleColor = strength == VehicleReflectionStrength::RasterDouble;
     const unsigned scale = (reflection.material.maskScale * alpha + 127u) / 255u;
     if (!scale) return;
 
@@ -293,7 +297,7 @@ void DrawReflection(const VehicleDraw::Part& part, const VehicleDraw::Reflection
         CullVehiclePart(part.cull);
 
         sceGuColor(0xffffffff);
-        if (reflection.material.strength != VehicleReflectionStrength::BaseAlpha) {
+        if (strength != VehicleReflectionStrength::BaseAlpha) {
             // The scratch vertices supply the authored raster tint, or white
             // when the reflection uses the constant applied below.
             sceGuDisable(GU_TEXTURE_2D);
@@ -330,7 +334,15 @@ void DrawReflection(const VehicleDraw::Part& part, const VehicleDraw::Reflection
         sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 0);
         BindTexture(reflectionSurface, target.stride, VehicleGuTarget::ReflectionRows, GU_PSM_8888, 0, 0);
         sceGuTexFlush();
-        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, nullptr, quad);
+        constexpr unsigned quadType = GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D;
+        if (doubleColor) {
+            // The scratch sum is nonnegative. Doubling its saturated value
+            // gives the same final clamp as the authored TEV scale of two.
+            sceGuStencilOp(GU_KEEP, GU_KEEP, GU_KEEP);
+            sceGuDrawArray(GU_SPRITES, quadType, 2, nullptr, quad);
+            sceGuStencilOp(GU_KEEP, GU_KEEP, GU_INCR);
+        }
+        sceGuDrawArray(GU_SPRITES, quadType, 2, nullptr, quad);
         target.EndComposite();
     }
 }
@@ -356,7 +368,12 @@ void DrawVehicle(const VehicleDraw& draw, const GuMatrix& normalToUv, const Vehi
                                     reflection.material.finalAlphaSource == VehicleFinalAlpha::Constant);
         const unsigned alpha = part.blend && hasReflection ? reflection.material.finalAlpha : 255u;
         CullVehiclePart(part.cull);
-        if (part.blend) {
+        if (hasReflection && reflection.material.strength == VehicleReflectionStrength::RasterDouble) {
+            // A null base raster produces black. Reserve its coverage and
+            // depth before adding the doubled reflection.
+            sceGuEnable(GU_BLEND);
+            sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0, 0);
+        } else if (part.blend) {
             sceGuEnable(GU_BLEND);
             sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
         } else {
