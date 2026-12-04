@@ -242,7 +242,7 @@ public:
     bool LoadKartFrames()
     {
         return Load("kart-frames.view", kKartFrameBytes, ValidateKartFrames,
-                    {kKartNamedFrameBytes, kKartChromeFrameBytes, kKartPortraitFrameBytes});
+                    {kKartNamedFrameBytes, kKartChromeFrameBytes, kKartPortraitFrameBytes, kKartModelFrameBytes});
     }
 
     std::span<const uint8_t> Data() const { return view_; }
@@ -453,6 +453,13 @@ public:
 #endif
         loaded_ = true;
         pack_ = pack;
+#if MKW_PSP_NATIVE_DRIVE
+        if (screen_ == MenuScreen::Kart || screen == MenuScreen::Kart) {
+            cardPreview_ = {};
+            cardAttempted_ = 0;
+            extras_.vehicleCardMask = 0;
+        }
+#endif
         screen_ = screen;
         extras_.cupResults = Profile().cups[request_.engine];
         page_.Reset(initial, available);
@@ -563,9 +570,33 @@ public:
 #endif
         extras_.cupEngine = request_.engine;
         extras_.movieFrame = movie_.Frame(screen_ == MenuScreen::Cup ? now - cupMovieAt_ : elapsed);
+#if MKW_PSP_NATIVE_DRIVE
+        KartCardModel card{};
+        unsigned cardSlot = extras_.kart.tiles.size();
+        if (screen_ == MenuScreen::Kart && extras_.kartFrames.size() == kKartModelFrameBytes) {
+            const unsigned count = extras_.kart.rows * extras_.kart.columns;
+            for (unsigned slot = 0; slot < count; ++slot) {
+                if (cardAttempted_ & (1u << slot)) continue;
+                cardAttempted_ |= 1u << slot;
+                const unsigned id = extras_.kart.tiles[slot].id;
+                card = ReadKartCardModel(extras_.kartFrames, extras_.kart.rows, id);
+                if (card.width && card.height && cardPreview_.Select(request_.driver, id, false)) {
+                    cardSlot = slot;
+                    break;
+                }
+            }
+        }
+#endif
         sceGuStart(GU_DIRECT, commands);
         sceGuClearColor(0xff000000u);
         sceGuClear(GU_COLOR_BUFFER_BIT);
+#if MKW_PSP_NATIVE_DRIVE
+        if (cardSlot < extras_.kart.tiles.size()) {
+            cardPreview_.CacheCard(cardSlot, card.transform, card.width, card.height, drawBuffer_);
+            extras_.vehicleCardMask |= 1u << cardSlot;
+            Log("vehicle-card-model", extras_.kart.tiles[cardSlot].id);
+        }
+#endif
         const std::span<const uint8_t> ui(pixels_, kCupUiBytes);
         constexpr unsigned duration = 140000;
         const auto shade = elapsed < duration ? (duration - elapsed) * 96 / duration : 0;
@@ -1046,7 +1077,8 @@ private:
 #if MKW_PSP_NATIVE_DRIVE
     PspMenuPreview::TrophyPreview trophy_;
     PspMenuPreview::DriverPreview driverPreview_;
-    PspMenuPreview::VehiclePreview vehiclePreview_;
+    PspMenuPreview::VehiclePreview vehiclePreview_, cardPreview_;
+    uint32_t cardAttempted_ = 0;
     bool vehiclePreviewReady_ = false;
     unsigned lastVehicleDriver_ = 0xff, lastVehicle_ = 0xff;
     // CharacterSelect::OnButtonDriverClick uses the greater of the OK BRLAN

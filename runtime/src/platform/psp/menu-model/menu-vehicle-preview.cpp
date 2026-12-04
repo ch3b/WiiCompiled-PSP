@@ -18,17 +18,19 @@ TrophyBytes ReadVehicleFile(const char* path, size_t bound, auto& storage)
 }
 } // namespace
 
-bool VehiclePreview::Select(unsigned driver, unsigned vehicle)
+bool VehiclePreview::Select(unsigned driver, unsigned vehicle, bool seated)
 {
-    if (driver == driver_ && vehicle == vehicle_) return true;
+    if (driver == driver_ && vehicle == vehicle_ && (!seated || pose_)) return true;
     if (driver >= 24 || vehicle >= 36) return false;
     VehiclePreview next;
     char path[32];
-    if (driver != driver_) {
-        std::snprintf(path, sizeof(path), "menu-vehicles/%02u.kpose", driver);
-        if (!next.clips_.Read(ReadVehicleFile(path, 2 * 1024 * 1024, next.pose_), driver)) return false;
-    } else {
-        next.clips_ = clips_;
+    if (seated) {
+        if (driver != driver_ || !pose_) {
+            std::snprintf(path, sizeof(path), "menu-vehicles/%02u.kpose", driver);
+            if (!next.clips_.Read(ReadVehicleFile(path, 2 * 1024 * 1024, next.pose_), driver)) return false;
+        } else {
+            next.clips_ = clips_;
+        }
     }
 
     std::snprintf(path, sizeof(path), "menu-vehicles/%02u-%02u.kart", driver, vehicle);
@@ -44,7 +46,7 @@ bool VehiclePreview::Select(unsigned driver, unsigned vehicle)
     next.draw_.vertices = {next.vertices_.get(), count};
     if (!PrepareVehicleDraw(mesh, {next.textures_.get(), texels}, next.draw_)) return false;
 
-    if (driver == driver_) next.pose_ = std::move(pose_);
+    if (seated && driver == driver_ && pose_) next.pose_ = std::move(pose_);
     next.driver_ = driver;
     next.vehicle_ = vehicle;
     next.placement_ = mesh.placement;

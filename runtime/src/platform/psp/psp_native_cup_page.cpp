@@ -1,5 +1,6 @@
 #if MKW_PSP_NATIVE_DRIVE
 #include "menu-model/menu-driver-preview.h"
+#include "menu-model/menu-vehicle-preview.h"
 #include "menu-trophy/trophy-preview.h"
 #endif
 #include "psp_native_cup_page.h"
@@ -308,7 +309,8 @@ static_assert(sizeof(KartNameplate) == 20);
 
 bool HasKartPortraitPanes(std::span<const uint8_t> view)
 {
-    return view.size() == kKartPortraitFrameBytes && !std::memcmp(view.data(), "WCKRTF05", 8);
+    return (view.size() == kKartPortraitFrameBytes && !std::memcmp(view.data(), "WCKRTF05", 8)) ||
+           (view.size() == kKartModelFrameBytes && !std::memcmp(view.data(), "WCKRTF06", 8));
 }
 
 bool HasKartChrome(std::span<const uint8_t> view)
@@ -440,18 +442,41 @@ bool DrawKartPortraits(Batch& batch, const CupPage& page, const MenuExtras& extr
     const auto [width, height] = KartPortraitSize(view, kart.columns, kart.rows);
     constexpr unsigned tileWidth = 96, tileHeight = 50, columns = 5;
     const unsigned count = kart.rows * kart.columns;
-    for (unsigned index = 0; index < count; ++index) {
-        const unsigned id = kart.tiles[index].id;
-        if (id >= 36) continue;
-        float x, y;
-        KartFrameCenter(layout, index, x, y);
-        const float scale = KartCardScale(layout, page, index, now);
-        batch.Sprite(x - width * scale * .5f, y - height * scale * .5f,
-                     width * scale, height * scale, 1 + (tileWidth + 2) * (id % columns),
-                     1 + (tileHeight + 2) * (id / columns), tileWidth, tileHeight,
-                     page.Unlocked() & (1u << index) ? kWhite : kDisabled);
-    }
-    return batch.Draw(view.data() + kKartChromeFrameBytes, kKartFrameSize, kKartFrameSize, true);
+    const auto draw = [&](bool models) {
+        for (unsigned index = 0; index < count; ++index) {
+            const unsigned id = kart.tiles[index].id;
+            if (id >= 36 || models != bool(extras.vehicleCardMask & (1u << index))) continue;
+            float x, y;
+            KartFrameCenter(layout, index, x, y);
+            const float scale = KartCardScale(layout, page, index, now);
+            float u = 1 + (tileWidth + 2) * (id % columns);
+            float v = 1 + (tileHeight + 2) * (id / columns);
+            float tw = tileWidth, th = tileHeight;
+#if MKW_PSP_NATIVE_DRIVE
+            if (models) {
+                using Preview = PspMenuPreview::VehiclePreview;
+                constexpr unsigned perRow = Preview::CardAtlasWidth / Preview::CardWidth;
+                tw = Preview::CardWidth;
+                th = Preview::CardHeight;
+                u = (index % perRow) * tw;
+                v = (index / perRow) * th;
+            }
+#endif
+            batch.Sprite(x - width * scale * .5f, y - height * scale * .5f, width * scale,
+                         height * scale, u, v, tw, th,
+                         page.Unlocked() & (1u << index) ? kWhite : kDisabled);
+        }
+    };
+    draw(false);
+    if (!batch.Draw(view.data() + kKartChromeFrameBytes, kKartFrameSize, kKartFrameSize, true))
+        return false;
+#if MKW_PSP_NATIVE_DRIVE
+    draw(true);
+    using Preview = PspMenuPreview::VehiclePreview;
+    return batch.Draw(Preview::CardTexels(), Preview::CardAtlasWidth, Preview::CardAtlasHeight, true, GU_PSM_8888);
+#else
+    return true;
+#endif
 }
 
 void DrawKart(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
@@ -1152,10 +1177,28 @@ bool ValidateCourseView(std::span<const uint8_t> view)
     return true;
 }
 
+KartCardModel ReadKartCardModel(std::span<const uint8_t> view, unsigned rows, unsigned id)
+{
+    KartCardModel card{};
+    if (view.size() != kKartModelFrameBytes || rows < 3 || rows > 6 || id >= 36) return card;
+    const auto* data = view.data() + kKartPortraitFrameBytes;
+    uint16_t width, height;
+    std::memcpy(&width, data, sizeof(width));
+    std::memcpy(&height, data + 2 * (rows - 2), sizeof(height));
+    const unsigned index = (rows - 3) * 36 + id;
+    std::memcpy(card.transform.data(), data + 64 + index * sizeof(card.transform), sizeof(card.transform));
+    if (card.transform[0] || card.transform[1] || card.transform[2]) {
+        card.width = width;
+        card.height = height;
+    }
+    return card;
+}
+
 bool ValidateKartFrames(std::span<const uint8_t> view)
 {
     if ((view.size() != kKartFrameBytes && view.size() != kKartNamedFrameBytes &&
-         view.size() != kKartChromeFrameBytes && view.size() != kKartPortraitFrameBytes) ||
+         view.size() != kKartChromeFrameBytes && view.size() != kKartPortraitFrameBytes &&
+         view.size() != kKartModelFrameBytes) ||
         (reinterpret_cast<uintptr_t>(view.data()) & 15)) return false;
     if (view.size() == kKartFrameBytes) {
         if (std::memcmp(view.data(), "WCKRTF01", 8)) return false;
@@ -1201,6 +1244,16 @@ bool ValidateKartFrames(std::span<const uint8_t> view)
                 if (!(std::abs(frame.left) <= 480 && std::abs(frame.top) <= 272 &&
                       frame.width && frame.height && frame.u + frame.width <= kKartFrameSize &&
                       frame.v + frame.height <= kKartFrameSize)) return false;
+            }
+        }
+    }
+    if (view.size() == kKartModelFrameBytes) {
+        for (unsigned rows = 3; rows <= 6; ++rows) {
+            for (unsigned id = 0; id < 36; ++id) {
+                const auto card = ReadKartCardModel(view, rows, id);
+                if (card.width > 512 || card.height > 256 ||
+                    !std::all_of(card.transform.begin(), card.transform.end(),
+                                 [](float value) { return std::isfinite(value); })) return false;
             }
         }
     }

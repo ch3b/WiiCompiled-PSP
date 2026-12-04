@@ -13,7 +13,8 @@ constexpr unsigned Side = 256;
 constexpr unsigned DisplayStride = 512, DisplayWidth = 480, DisplayHeight = 272;
 constexpr size_t ColorOffset = 2 * DisplayStride * DisplayHeight * 4;
 constexpr size_t DepthOffset = ColorOffset + Side * Side * 4;
-static_assert(DepthOffset + Side * Side * 2 <= 2 * 1024 * 1024);
+constexpr size_t CardOffset = DepthOffset + Side * Side * 2;
+static_assert(CardOffset + VehiclePreview::CardAtlasWidth * VehiclePreview::CardAtlasHeight * 4 <= 2 * 1024 * 1024);
 
 struct SpriteVertex {
     float u, v;
@@ -28,23 +29,15 @@ void SetMatrix(int mode, const GuMatrix& value)
     std::memcpy(&matrix, value.columns.data(), sizeof(matrix));
     sceGuSetMatrix(mode, &matrix);
 }
-} // namespace
-
-template<class Draw>
-bool DrawModelSurface(Draw draw,
-                       const GuMatrix& model, const GuMatrix& view, const GuMatrix& centeredProjection,
-                       void* menuBuffer, float x, float y, float width, float height, uint8_t opacity)
+void BeginModelSurface(unsigned width, unsigned height)
 {
-    auto* sprite = static_cast<SpriteVertex*>(sceGuGetMemory(2 * sizeof(SpriteVertex)));
-    if (!sprite) return false;
     auto* color = reinterpret_cast<void*>(ColorOffset);
     auto* depth = reinterpret_cast<void*>(DepthOffset);
-    const auto* texels = static_cast<const uint8_t*>(sceGeEdramGetAddr()) + ColorOffset;
     sceGuDrawBufferList(GU_PSM_8888, color, Side);
     sceGuDepthBuffer(depth, Side);
-    sceGuOffset(2048 - Side / 2, 2048 - Side / 2);
-    sceGuViewport(2048, 2048, Side, Side);
-    sceGuScissor(0, 0, Side, Side);
+    sceGuOffset(2048 - width / 2, 2048 - height / 2);
+    sceGuViewport(2048, 2048, width, height);
+    sceGuScissor(0, 0, width, height);
     sceGuClearColor(0);
     sceGuClearStencil(0);
     sceGuClearDepth(0);
@@ -57,11 +50,10 @@ bool DrawModelSurface(Draw draw,
     sceGuStencilFunc(GU_ALWAYS, 255, 255);
     sceGuStencilOp(GU_KEEP, GU_KEEP, GU_REPLACE);
     sceGuEnable(GU_STENCIL_TEST);
-    SetMatrix(GU_PROJECTION, centeredProjection);
-    SetMatrix(GU_VIEW, view);
-    SetMatrix(GU_MODEL, model);
-    const bool drawn = draw();
+}
 
+void RestoreMenuSurface(void* menuBuffer)
+{
     sceGuDrawBufferList(GU_PSM_8888, menuBuffer, DisplayStride);
     sceGuOffset(2048 - DisplayWidth / 2, 2048 - DisplayHeight / 2);
     sceGuViewport(2048, 2048, DisplayWidth, DisplayHeight);
@@ -70,6 +62,24 @@ bool DrawModelSurface(Draw draw,
     sceGuDisable(GU_DEPTH_TEST);
     sceGuEnable(GU_BLEND);
     sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+}
+} // namespace
+
+template<class Draw>
+bool DrawModelSurface(Draw draw,
+                       const GuMatrix& model, const GuMatrix& view, const GuMatrix& centeredProjection,
+                       void* menuBuffer, float x, float y, float width, float height, uint8_t opacity)
+{
+    auto* sprite = static_cast<SpriteVertex*>(sceGuGetMemory(2 * sizeof(SpriteVertex)));
+    if (!sprite) return false;
+    const auto* texels = static_cast<const uint8_t*>(sceGeEdramGetAddr()) + ColorOffset;
+    BeginModelSurface(Side, Side);
+    SetMatrix(GU_PROJECTION, centeredProjection);
+    SetMatrix(GU_VIEW, view);
+    SetMatrix(GU_MODEL, model);
+    const bool drawn = draw();
+
+    RestoreMenuSurface(menuBuffer);
     if (!drawn) return false;
 
     const uint32_t rgba = 0xffffffu | uint32_t(opacity) << 24;
@@ -85,6 +95,43 @@ bool DrawModelSurface(Draw draw,
                                     GU_TRANSFORM_2D, 2, nullptr, sprite);
     return true;
 }
+const void* VehiclePreview::CardTexels()
+{
+    return static_cast<const uint8_t*>(sceGeEdramGetAddr()) + CardOffset;
+}
+
+void VehiclePreview::CacheCard(unsigned slot, const WiiViewMatrix& transform,
+                               unsigned captureWidth, unsigned captureHeight, void* menuBuffer) const
+{
+    constexpr float focal = 2.41421356f * 456.0f;
+    const auto projection = ConvertWiiProjection({
+        focal / captureWidth, 0, 0, 0, 0, focal / captureHeight, 0, 0,
+        0, 0, -1.0f / 9999.0f, -10000.0f / 9999.0f, 0, 0, -1, 0,
+    });
+    constexpr auto view = ConvertWiiView({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -15});
+    // Environment coordinates use the card's view-space normals. Undo its
+    // uniform model scale before composing the GU normal-to-texture matrix.
+    const float normalScale = .5f / std::sqrt(transform[0] * transform[0] +
+                                             transform[1] * transform[1] +
+                                             transform[2] * transform[2]);
+    const GuMatrix normalToUv{{normalScale * transform[0], -normalScale * transform[4], 0, 0,
+                               normalScale * transform[1], -normalScale * transform[5], 0, 0,
+                               normalScale * transform[2], -normalScale * transform[6], 0, 0,
+                               .5f, .5f, 1, 1}};
+    BeginModelSurface(CardWidth, CardHeight);
+    SetMatrix(GU_PROJECTION, projection);
+    SetMatrix(GU_VIEW, view);
+    SetMatrix(GU_MODEL, ConvertWiiView(transform));
+    Draw(normalToUv);
+    RestoreMenuSurface(menuBuffer);
+    constexpr unsigned columns = CardAtlasWidth / CardWidth;
+    sceGuCopyImage(GU_PSM_8888, 0, 0, CardWidth, CardHeight, Side,
+                  static_cast<uint8_t*>(sceGeEdramGetAddr()) + ColorOffset,
+                  (slot % columns) * CardWidth, (slot / columns) * CardHeight,
+                  CardAtlasWidth, const_cast<void*>(CardTexels()));
+    sceGuTexFlush();
+}
+
 bool DriverPreview::DrawCharacter(unsigned ticks, bool confirmed, void* menuBuffer)
 {
     // MenuDriverModel::Init uses the stand-alone root scale and position.

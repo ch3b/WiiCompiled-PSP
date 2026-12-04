@@ -8,7 +8,11 @@
 namespace PspMenuPreview {
 class VehiclePreview {
 public:
-    bool Select(unsigned driver, unsigned vehicle);
+    bool Select(unsigned driver, unsigned vehicle, bool seated = true);
+    void CacheCard(unsigned slot, const WiiViewMatrix& transform,
+                   unsigned captureWidth, unsigned captureHeight, void* menuBuffer) const;
+    static const void* CardTexels();
+    static constexpr unsigned CardAtlasWidth = 512, CardAtlasHeight = 256, CardWidth = 128, CardHeight = 64;
     void Draw(const GuMatrix& normalToUv) const { DrawVehicleBase(draw_, normalToUv); }
     const VehicleClips& Clips() const { return clips_; }
     const VehicleClips::Clip* WaitClip() const;

@@ -85,6 +85,7 @@ struct MenuExtras {
     unsigned driverTicks = 0;
     PspMenuPreview::VehiclePreview* vehiclePreview = nullptr;
     unsigned vehicleTicks = 0;
+    uint32_t vehicleCardMask = 0;
     bool driverConfirmed = false;
     const LicenceNameView* licenceNames = nullptr;
     unsigned miiCount = 0, miiTab = 0;
@@ -168,6 +169,12 @@ inline constexpr unsigned kKartNameAtlasHeight = 256;
 inline constexpr unsigned kKartNamedFrameBytes = kKartFrameBytes + 2 * kKartFrameSize * kKartNameAtlasHeight;
 inline constexpr unsigned kKartChromeFrameBytes = kKartNamedFrameBytes + 2 * kKartFrameSize * kKartNameAtlasHeight;
 inline constexpr unsigned kKartPortraitFrameBytes = kKartChromeFrameBytes + 2 * kKartFrameSize * kKartFrameSize;
+inline constexpr unsigned kKartModelFrameBytes = kKartPortraitFrameBytes + 64 + 4 * 36 * 12 * sizeof(float);
+struct KartCardModel {
+    std::array<float, 12> transform;
+    unsigned width{}, height{};
+};
+KartCardModel ReadKartCardModel(std::span<const uint8_t> view, unsigned rows, unsigned id);
 bool ValidateKartFrames(std::span<const uint8_t> view);
 inline constexpr unsigned kDriverViewHeader = 1024, kDriverViewArtBytes = 512 * 512 * 2;
 inline constexpr unsigned kDriverViewBytes = kDriverViewHeader + kLicenceTextureBytes + kDriverViewArtBytes;

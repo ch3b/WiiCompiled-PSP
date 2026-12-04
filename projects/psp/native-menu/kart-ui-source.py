@@ -277,6 +277,31 @@ def stock_vehicle_portraits(single):
     return pixels
 
 
+def vehicle_card_matrices(ui, single, aspect):
+    static = (ui.parents[4] / "generated/data_sections_init_blobs/StaticR.bin").read_bytes()
+    base = 0x805102e0
+    radians, = struct.unpack_from(">f", static, 0x808ac9f8 + 108 - base)
+    nominal, *heights = struct.unpack_from(">5f", static, 0x808ad678 + 36 * 4 - base)
+    width = int(nominal * aspect) & ~3
+    result = bytearray(struct.pack("<5H", width, *map(int, heights)).ljust(64, b"\0"))
+    for height in map(int, heights):
+        tables = [list(struct.iter_unpack(">7f", single[f"parameter/IconParam_{width}_{height}_{weight}.bin"]))
+                  for weight in "SML"]
+        if any(len(table) != 12 for table in tables):
+            raise ValueError("unexpected Vehicle Select model profile length")
+        for vehicle in range(36):
+            scale, x, y, z, tx, ty, tz = tables[vehicle % 3][vehicle // 3]
+            sx, sy, sz = (math.sin(axis * radians) for axis in (x, y, z))
+            cx, cy, cz = (math.cos(axis * radians) for axis in (x, y, z))
+            # MenuKartModel::Init uses EGG::Matrix34f::MakeRT and a uniform
+            # director scale. Compose Rz Ry Rx and leave translation unscaled.
+            result.extend(struct.pack("<12f",
+                scale * cy * cz, scale * (sx * sy * cz - cx * sz), scale * (cx * sy * cz + sx * sz), tx,
+                scale * cy * sz, scale * (sx * sy * sz + cx * cz), scale * (cx * sy * sz - sx * cz), ty,
+                -scale * sy, scale * sx * cy, scale * cx * cy, tz))
+    return result
+
+
 def pack_frames(ui, output, *, read_archive):
     """Cook the supplied Vehicle Select chrome and panes for the PSP GU."""
     title, english, single, single_en, fonts = (
@@ -286,7 +311,7 @@ def pack_frames(ui, output, *, read_archive):
     page = menu["Page"](canvas_w, canvas_h, image_w, fonts)
     size = 512
     pixels = [0] * (size * size)
-    header = bytearray(b"WCKRTF05")
+    header = bytearray(b"WCKRTF06")
     portraits = bytearray()
     tiles = []
     for rows in range(3, 7):
@@ -379,4 +404,5 @@ def pack_frames(ui, output, *, read_archive):
     page.draw_text(chrome, *page.labels[0])
     stock = stock_vehicle_portraits(single)
     output.write_bytes(header.ljust(1024, b"\0") + b"".join(
-        struct.pack(f"<{len(layer)}H", *layer) for layer in (pixels, names, chrome, stock)))
+        struct.pack(f"<{len(layer)}H", *layer) for layer in (pixels, names, chrome, stock))
+                       + vehicle_card_matrices(ui, single, page.control_scale[0]))
