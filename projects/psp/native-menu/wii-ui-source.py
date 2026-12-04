@@ -12,11 +12,52 @@ def chunks(data):
     return list(sections(data, *struct.unpack_from(">HH", data, 12)))
 
 
-def pane(data, name):
+def pane_hermite_tracks(animation, panes, expected_frames):
+    """Read the selected pane channels from an NW4R pane animation."""
+    clip = dict(chunks(animation))[b"pai1"]
+    frames = struct.unpack_from(">H", clip)[0]
+    count, offsets = struct.unpack_from(">HI", clip, 6)
+    if frames != expected_frames:
+        raise ValueError(f"expected {expected_frames} animation frames, got {frames}")
+    tracks = {}
+    for index in range(count):
+        entry = struct.unpack_from(">I", clip, offsets - 8 + 4 * index)[0] - 8
+        name = bytes(clip[entry:entry + 20]).split(b"\0", 1)[0]
+        if name not in panes:
+            continue
+        for target in range(clip[entry + 20]):
+            info = entry + struct.unpack_from(">I", clip, entry + 24 + 4 * target)[0]
+            kind, channels = struct.unpack_from(">4sB", clip, info)
+            for channel in range(channels):
+                track = info + struct.unpack_from(">I", clip, info + 8 + 4 * channel)[0]
+                material, axis, mode, count_keys, values = struct.unpack_from(">BBBxH2xI", clip, track)
+                if material or mode != 2 or not count_keys:
+                    raise ValueError(f"unexpected Hermite channel in pane {name!r}")
+                tracks[name, kind, axis] = tuple(struct.unpack_from(">3f", clip, track + values + 12 * i)
+                                                for i in range(count_keys))
+    return tracks
+
+
+def sample_hermite(keys, frame):
+    if frame <= keys[0][0]:
+        return keys[0][1]
+    if frame >= keys[-1][0]:
+        return keys[-1][1]
+    left = max(index for index, key in enumerate(keys) if key[0] <= frame)
+    x0, y0, slope0 = keys[left]
+    x1, y1, slope1 = keys[left + 1]
+    delta = x1 - x0
+    t = (frame - x0) / delta
+    inv = 1 - t
+    return ((1 + 2*t) * inv*inv * y0 + t * inv*inv * delta * slope0
+            + t*t * (3 - 2*t) * y1 + t*t * (t - 1) * delta * slope1)
+
+
+def pane(data, name, *, allow_rotation=False):
     record = next(p for kind, p in chunks(data)
                   if kind in (b"pan1", b"pic1", b"txt1", b"bnd1") and bytes(p[4:20]).split(b"\0", 1)[0] == name)
     x, y, _, rx, ry, rz, sx, sy, width, height = struct.unpack_from(">10f", record, 28)
-    if rx or ry or rz:
+    if (rx or ry or rz) and not allow_rotation:
         raise ValueError(f"rotated menu pane {name!r}")
     return record, (x, y, sx, sy, width, height)
 
@@ -36,7 +77,7 @@ def controls(data, expected):
         yield x, y, sx, sy
 
 
-def pane_transforms(layout):
+def pane_transforms(layout, *, scales=None):
     transforms = {}
     parents = [(0.0, 0.0, 1.0, 1.0)]
     for kind, p in chunks(layout):
@@ -46,6 +87,8 @@ def pane_transforms(layout):
             x, y, _, rx, ry, rz, sx, sy = struct.unpack_from(">8f", p, 28)
             if rx or ry or rz:
                 raise ValueError(f"rotated menu pane {name!r}")
+            if scales is not None and name in scales:
+                sx, sy = scales[name]
             last = (px + x * psx, py + y * psy, psx * sx, psy * sy)
             transforms[name] = last
         elif kind == b"pas1":
@@ -122,11 +165,22 @@ def raster(layers, rect, width, height, opaque=False):
     return result
 
 
-def bake_label(font, label, font_size, material, art, x, y, atlas_width, atlas_height):
+def bake_label(font, label, font_size, material, art, x, y, atlas_width, atlas_height, *, extension_font=None):
     """Evaluate the source BRFNT glyphs and pane material at PSP pixel size."""
     if not 0 <= x < atlas_width or not 0 <= y < atlas_height or len(art) != atlas_width * atlas_height:
         raise ValueError("invalid target for the menu label")
     resource = dict(chunks(font))
+    if extension_font is not None:
+        extension = dict(chunks(extension_font))
+        ecw, ech, _, _, sheet_bytes_ext, sheets_ext, efmt, ecols, erows, ewidth, _, ebase = struct.unpack_from(
+            ">4BI6HI", extension[b"TGLP"])
+        if efmt != 5 or ech != struct.unpack_from(">B", resource[b"TGLP"], 1)[0]:
+            raise ValueError("unexpected menu extension font sheet")
+        ecmap = extension[b"CMAP"]
+        entries = struct.unpack_from(">H", ecmap, 12)[0]
+        extension_indices = dict(struct.iter_unpack(">HH", ecmap[14:14 + 4 * entries]))
+        extension_metrics = extension[b"CWDH"]
+        extension_first, extension_last = struct.unpack_from(">HH", extension_metrics)
     cw, ch, _, _, sheet_bytes, sheets, fmt, cols, rows, sheet_w, _, sheet = struct.unpack_from(
         ">4BI6HI", resource[b"TGLP"])
     if fmt != 2:
@@ -139,6 +193,9 @@ def bake_label(font, label, font_size, material, art, x, y, atlas_width, atlas_h
         if method == 0:
             start = struct.unpack_from(">H", cmap, 12)[0]
             indices.update((c, start + c - first) for c in range(first, last + 1))
+        elif method == 1:
+            entries = struct.unpack_from(f">{last - first + 1}H", cmap, 12)
+            indices.update((first + i, glyph) for i, glyph in enumerate(entries) if glyph != 0xffff)
         elif method == 2:
             n = struct.unpack_from(">H", cmap, 12)[0]
             indices.update(struct.iter_unpack(">HH", cmap[14:14 + 4 * n]))
@@ -151,7 +208,34 @@ def bake_label(font, label, font_size, material, art, x, y, atlas_width, atlas_h
     cursor = 0.0
     width = 0
     for letter in label:
-        glyph = indices[ord(letter)]
+        code = ord(letter)
+        if extension_font is not None and code in extension_indices:
+            glyph = extension_indices[code]
+            if not extension_first <= glyph <= extension_last:
+                raise ValueError("no extension glyph metrics")
+            left, inner, advance = struct.unpack_from(">bBB", extension_metrics, 8 + 3 * (glyph - extension_first))
+            ext_scale = font_size[0] / ecw
+            sheet_index, cell = divmod(glyph, ecols * erows)
+            if sheet_index >= sheets_ext:
+                raise ValueError("missing extension glyph sheet")
+            source_x = (ecw + 1) * (cell % ecols) + 1
+            source_y = (ech + 1) * (cell // ecols) + 1
+            start = max(0, math.ceil(cursor + left * ext_scale - 0.5))
+            end = math.ceil(cursor + (left + inner) * ext_scale - 0.5)
+            if x + end > atlas_width:
+                raise ValueError("menu extension glyph exceeds its atlas")
+            for iy in range(height):
+                py = min(ech - 1, int((iy + 0.5) / sy))
+                for ix in range(start, end):
+                    px = min(inner - 1, max(0, int((ix + 0.5 - cursor) / ext_scale) - left))
+                    at = texel(extension_font, ebase + sheet_index * sheet_bytes_ext, ewidth,
+                               source_x + px, source_y + py, 4, 4, 2)
+                    color = _cup["rgb5a3_to_4444"](struct.unpack_from(">H", extension_font, at)[0])
+                    art[(y + iy) * atlas_width + x + ix] = color
+            width = max(width, end)
+            cursor += advance * ext_scale
+            continue
+        glyph = indices[code]
         if not first <= glyph <= last:
             raise ValueError(f"no BRFNT metrics for {letter!r}")
         left, inner, advance = struct.unpack_from(">bBB", cwdh, 8 + 3 * (glyph - first))

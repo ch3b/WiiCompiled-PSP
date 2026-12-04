@@ -54,7 +54,7 @@ def sections(data, start, count):
         start += size
 
 
-def messages(data, *, keep_scales=False):
+def messages(data, *, keep_scales=False, keep_cup_status=False):
     if bytes(data[:8]) != b"MESGbmg1" or data[16] != 2:
         raise ValueError("expected UTF-16 BMG")
     chunks = dict(sections(data, 32, struct.unpack_from(">I", data, 12)[0]))
@@ -71,11 +71,18 @@ def messages(data, *, keep_scales=False):
                     raise ValueError("invalid BMG control")
                 if keep_scales and size == 8 and bytes(dat[at + 3:at + 6]) == b"\0\0\0":
                     text.append(struct.unpack_from(">H", dat, at + 6)[0] / 100)
+                elif keep_cup_status and size == 8:
+                    kind = bytes(dat[at + 3:at + 6])
+                    operand = struct.unpack_from(">H", dat, at + 6)[0]
+                    if kind == b"\x01\x00\x00":
+                        text.append(chr(operand))
+                    elif kind == b"\x02\x00\x11":
+                        text.append(("message", operand))
                 at += size
             else:
                 text.append(chr(code))
                 at += 2
-        if keep_scales:
+        if keep_scales or keep_cup_status:
             yield ident, text
         else:
             yield ident, "".join(text)
@@ -340,8 +347,9 @@ DRIVERS = (
 )
 
 
-def pack(source, icons, output, driver_output, kart_output, licence_output, mii_output, start_output):
-    menu, english, font = (extract(source / f"{name}.szs") for name in ("MenuSingle", "MenuSingle_E", "Font"))
+def pack(source, icons, output, driver_output, kart_output, licence_output, mii_output, start_output,
+         *, read_archive=extract):
+    menu, english, font = (read_archive(source / f"{name}.szs") for name in ("MenuSingle", "MenuSingle_E", "Font"))
     labels = dict(messages(english["message/Common.bmg"]))
     labels.update(messages(english["message/Menu.bmg"]))
     strings = [labels[3404], labels[2001].removeprefix("←")]
@@ -452,7 +460,7 @@ def pack(source, icons, output, driver_output, kart_output, licence_output, mii_
     kart_data = (b"WCSTAT01" + graph).ljust(len(stills), b"\0")
     kart_output.write_bytes(b"WCKRTU10" + bytes(8) + metrics +
                             kart_text.ljust(len(text), b"\0") + encode() + kart_data)
-    title = extract(source / "Title.szs")
+    title = read_archive(source / "Title.szs")
     art(pixels, title["button/timg/tt_license_icon_004.tpl"], 266, 80, 184, 48)
     art(pixels, title["button/timg/tt_open_icon_option_000.tpl"], 452, 48, 44, 40)
     cup_names = ("kinoko", "flower", "star", "oukan", "koura", "banana", "hatena", "thunder")

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 inline constexpr unsigned PspRaceDriverWeights[] = {
@@ -15,6 +16,8 @@ struct PspRaceRequest {
     unsigned cup = 0;
     int guestMii = -1;
     bool mixedVehicles = false;
+    std::array<char16_t, 11> localMiiName{};
+    bool localMiiDefault = false;
     uint32_t unlockedDrivers = 0;
     uint64_t eligibleOpponentVehicles = 0;
 };

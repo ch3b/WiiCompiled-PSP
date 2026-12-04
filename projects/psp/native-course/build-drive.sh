@@ -50,7 +50,8 @@ item_audio_lib=
 extra_sources=()
 art_options=()
 manifest=(EBOOT.PBP course.psp {cup,driver,kart,licence,mii,start}.ui)
-for optional in licence.view drift.movie guest.view ui-name.font {main-menu,single-player}.{view,movie} class-{3,4}.view class-selection.movie; do
+for optional in licence.view driver-lights.view drift.view drift.movie mii.view guest.view ui-name.font driver.view kart-frames.view cup.view cup-status.view cup-{0,1,2,3,4,5,6,7}.movie \
+    {main-menu,single-player}.{view,movie} class-{3,4}.view class-selection.movie; do
   if [[ -f "$4/$optional" ]]; then
     cp "$4/$optional" "$dest/$optional"
     manifest+=("$optional")
@@ -192,9 +193,26 @@ if [[ -n ${PSP_ITEMS_RESOURCES:-} ]]; then
     if [[ " ${manifest[*]} " != *" $resource "* ]]; then manifest+=("$resource"); fi
   done
 fi
+if [[ -f "$4/cup.view" ]] && [[ $(head -c 8 "$4/cup.view") == WCCUPV04 ]]; then
+  back_model="$(dirname "$1")/../../Scene/Model/BackModel.szs"
+  "${PYTHON:-python3}" "$source_dir/../native-menu/pack-trophy.py" \
+    "$back_model" "$dest/decode-texture" "$dest"
+  manifest+=(trophy.mesh trophy.pose trophy.refl)
+fi
+if [[ -f "$4/driver.view" ]]; then
+  menu_source=$(cd "$(dirname "$1")/../../../../.." && pwd)
+  "${PYTHON:-python3}" "$source_dir/../native-menu/pack-menu-drivers.py" \
+    "$menu_source" "$dest/decode-texture" "$dest/menu-drivers"
+  "${PYTHON:-python3}" "$source_dir/../native-menu/pack-menu-vehicles.py" \
+    "$menu_source" "$dest/decode-texture" "$dest/menu-vehicles"
+  for asset in "$dest"/menu-drivers/*.{mesh,skin} "$dest"/menu-vehicles/*.{kart,kpose}; do
+    manifest+=("${asset#"$dest/"}")
+  done
+fi
 objects=()
 for unit in "$source_dir/"{drive-main,preview}.cpp "$physics" "${extra_sources[@]}" "$source_dir/../native-menu/native-boot.cpp" \
-            "$platform/"{psp_native_cup_state,psp_native_cup_page}.cpp; do
+            "$platform/"{psp_native_cup_state,psp_native_cup_page}.cpp "$platform/menu-trophy/trophy-gu.cpp" \
+            "$platform/menu-model/"{menu-driver-preview,menu-driver-render,menu-driver-surface,menu-vehicle-preview,menu-vehicle-gu}.cpp; do
   name=$(basename "${unit%.cpp}").o
   "${cxx[@]}" -c "$unit" -o "$dest/$name"
   objects+=("$name")

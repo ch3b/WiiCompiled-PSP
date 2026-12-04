@@ -8,21 +8,32 @@ namespace PspNativeMenu {
 unsigned MakeDriverView(uint32_t available, DriverView& view)
 {
     view.ids.fill(0xff);
-    uint32_t base = 0;
-    for (const auto id : kDriverRoster) base |= 1u << id;
-    if (available == base) {
-        view.columns = 2;
-        std::copy(std::begin(kDriverRoster), std::end(kDriverRoster), view.ids.begin());
-        return (1u << std::size(kDriverRoster)) - 1;
+    constexpr unsigned driversPerWeight = 8;
+    const auto unlocked = [available](unsigned id) { return (available & (1u << id)) != 0; };
+    unsigned widest = 0;
+    for (unsigned first = 0; first < kAllDrivers.size(); first += driversPerWeight) {
+        const auto weight = std::span(kAllDrivers).subspan(first, driversPerWeight);
+        widest = std::max(widest, unsigned(std::count_if(weight.begin(), weight.end(), unlocked)));
     }
 
-    view.columns = 4;
+    // The supplied character control allocates two rows per weight. Unlocked
+    // characters past the visible span fill empty slots in their source order.
+    view.columns = std::max(2u, (widest + 1) / 2);
+    const unsigned slotsPerWeight = 2 * view.columns;
     unsigned buttons = 0;
-    for (unsigned i = 0; i < kAllDrivers.size(); ++i) {
-        const auto id = kAllDrivers[i];
-        if (!(available & (1u << id))) continue;
-        view.ids[i] = id;
-        buttons |= 1u << i;
+    for (unsigned first = 0, slot = 0; first < kAllDrivers.size(); first += driversPerWeight) {
+        const auto weight = std::span(kAllDrivers).subspan(first, driversPerWeight);
+        auto spare = weight.begin() + slotsPerWeight;
+        for (unsigned i = 0; i < slotsPerWeight; ++i, ++slot) {
+            auto id = weight[i];
+            if (!unlocked(id)) {
+                spare = std::find_if(spare, weight.end(), unlocked);
+                if (spare == weight.end()) continue;
+                id = *spare++;
+            }
+            view.ids[slot] = id;
+            buttons |= 1u << slot;
+        }
     }
     return buttons;
 }

@@ -107,12 +107,7 @@ Loaded Load(Storage& storage, std::span<const RacerPair> field, size_t capacity,
         idx.chunkCount > 8192 || idx.chunkAt != sizeof(idx) + idx.partCount * sizeof(IndexedPart) ||
         idx.tablesAt != idx.chunkAt + idx.chunkCount * sizeof(Chunk) || idx.tablesAt >= indexBytes)
         return {};
-    // Keep only the finished course allocation across races. Put temporary
-    // lookup tables after it so the largest scratch block is released before
-    // the contiguous physics arena is requested.
     if (!capacity || capacity > MaxBytes) return {};
-    auto* output = storage.Reserve(capacity);
-    if (!output) return {};
     Workspace workspace;
     auto& [parts, chunks, destinations, reads] = workspace;
     parts.resize(idx.partCount);
@@ -153,8 +148,10 @@ Loaded Load(Storage& storage, std::span<const RacerPair> field, size_t capacity,
     uint32_t used = slotsAt + batchCount;
     if (capacity < used) return {};
 
-    const auto textures = std::span(reinterpret_cast<CourseTexture*>(output + texturesAt), textureCount);
-    const auto batches = std::span(reinterpret_cast<CourseBatch*>(output + batchesAt), batchCount);
+    std::vector<CourseTexture> stagedTextures(textureCount);
+    std::vector<CourseBatch> stagedBatches(batchCount);
+    auto textures = std::span(stagedTextures);
+    auto batches = std::span(stagedBatches);
     const auto sceneCount = selected.front().header.batchCount;
     std::array<uint32_t, MaxRacers> textureEnds{}, batchEnds{};
     uint32_t textureBase = 0, batchBase = 0;
@@ -218,6 +215,17 @@ Loaded Load(Storage& storage, std::span<const RacerPair> field, size_t capacity,
         destinations[id] = used;
         used += chunk.bytes;
     }
+
+    // The compact layout is now validated and sized for this exact field.
+    // Copy validated metadata into the final allocation and release its scratch.
+    auto* output = storage.Reserve(used);
+    if (!output) return {};
+    std::memcpy(output + texturesAt, textures.data(), textures.size_bytes());
+    std::memcpy(output + batchesAt, batches.data(), batches.size_bytes());
+    textures = {reinterpret_cast<CourseTexture*>(output + texturesAt), textureCount};
+    batches = {reinterpret_cast<CourseBatch*>(output + batchesAt), batchCount};
+    std::vector<CourseTexture>{}.swap(stagedTextures);
+    std::vector<CourseBatch>{}.swap(stagedBatches);
 
     // Clear alignment bytes skipped by coalesced source reads.
     uint32_t previousEnd = slotsAt + batchCount;

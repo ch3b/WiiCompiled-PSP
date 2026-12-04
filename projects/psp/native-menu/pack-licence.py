@@ -212,7 +212,7 @@ def decode_portrait(path, decoder, encoded, decoded):
     return rgba
 
 
-def guest_atlas(directory, decoder):
+def guest_atlas(directory, decoder, licence=False):
     extent, pitch, width, height = 96, 128, 512, 256
     pixels = bytearray(width * height * 4)
     with tempfile.TemporaryDirectory() as tmp:
@@ -224,7 +224,18 @@ def guest_atlas(directory, decoder):
             for row in range(extent):
                 at = ((y + row) * width + x) * 4
                 pixels[at:at + extent * 4] = rgba[row * extent * 4:(row + 1) * extent * 4]
-    return b"WCMIIG01".ljust(64, b"\0") + pixels
+    # RFL::SearchDefaultData compares the six CreateIDs in order.
+    ids = b"".join(bytes((0x80, 0, 0, index, 0xEC, 0xFF, 0x82, 0xD2))
+                   for index in range(6))
+    magic = b"WCLICG01" if licence else b"WCMIIG01"
+    return (magic + ids).ljust(64, b"\0") + pixels
+
+
+def guest_portrait_pack(picker, decoder, licence=None):
+    guest = guest_atlas(picker, decoder)
+    if licence is not None:
+        guest += guest_atlas(licence, decoder, licence=True)
+    return guest
 
 
 def profile_atlas(save, portraits, decoder):
@@ -244,8 +255,8 @@ def profile_atlas(save, portraits, decoder):
             if not 0 <= slot < 4 or slot in slots:
                 raise ValueError(f"invalid or repeated Licence portrait slot {slot}")
             slots.add(slot)
-            # LicenseMgr::ReadRFLCreateID reads eight bytes at slot * 37872 + 48.
-            start = slot * 37872
+            # LicenseMgr::ReadRFLCreateID reads eight bytes at slot * 36032 + 48.
+            start = slot * 36032
             ident = data[start + 48:start + 56]
             if data[start + 8:start + 12] != b"RKPD" or len(ident) != 8 or not any(ident):
                 raise ValueError(f"missing Mii ID for Licence slot {slot}")
@@ -381,6 +392,7 @@ if __name__ == "__main__":
     parser.add_argument("--profile-portrait", nargs=2, metavar=("SLOT", "GX_CAPTURE"),
                         action="append", default=[])
     parser.add_argument("--guest-portraits", type=Path, help="directory of six supplied guest captures")
+    parser.add_argument("--licence-guest-portraits", type=Path, help="directory of six supplied Licence screen guest captures")
     parser.add_argument("--guest-output", type=Path, help="optional native guest portrait atlas")
     parser.add_argument("--decode-texture", type=Path, help="host decoder from the native PSP build")
     args = parser.parse_args()
@@ -389,8 +401,11 @@ if __name__ == "__main__":
     if any((args.guest_portraits, args.guest_output)) and not all(
             (args.guest_portraits, args.guest_output, args.decode_texture)):
         parser.error("guest portraits require --guest-portraits, --guest-output and --decode-texture")
+    if args.licence_guest_portraits and not args.guest_portraits:
+        parser.error("Licence guest portraits require the Guest picker portrait input")
     if args.guest_portraits:
-        args.guest_output.write_bytes(guest_atlas(args.guest_portraits, args.decode_texture))
+        args.guest_output.write_bytes(guest_portrait_pack(
+            args.guest_portraits, args.decode_texture, args.licence_guest_portraits))
     profiles = (profile_atlas(args.profile_save, args.profile_portrait, args.decode_texture)
                 if args.profile_portrait else b"")
     pack(args.ui_directory, args.output, profiles)

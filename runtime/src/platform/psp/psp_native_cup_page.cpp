@@ -1,3 +1,8 @@
+#if MKW_PSP_NATIVE_DRIVE
+#include "menu-model/menu-driver-preview.h"
+#include "menu-model/menu-vehicle-preview.h"
+#include "menu-trophy/trophy-preview.h"
+#endif
 #include "psp_native_cup_page.h"
 #include "psp_native_ui_font.h"
 
@@ -14,6 +19,7 @@ namespace PspNativeMenu {
 namespace {
 
 constexpr unsigned kLabelOffset = 112;
+constexpr unsigned kGuestCount = 6;
 constexpr uint32_t kWhite = 0xffffffff, kBlack = 0xff131313, kDisabled = 0x6bffffff;
 struct LicenceSlotLayout {
     float x, y, scaleX, scaleY, parentX, parentY, frameX, frameY;
@@ -46,6 +52,15 @@ struct LicenceMedalLayout {
     std::array<float, 4> rows;
 };
 static_assert(sizeof(LicenceMedalLayout) + 8 == kLicenceMedalBytes);
+struct DriverLayout {
+    struct State {
+        LicencePaneLayout frame, portrait;
+    };
+    std::array<std::array<State, 2>, 3> buttons;
+    std::array<std::array<std::array<float, 2>, 24>, 3> centers;
+    std::array<float, 2> name;
+};
+static_assert(sizeof(DriverLayout) + 8 <= kDriverViewHeader);
 
 struct ModePane {
     float x, y, width, height, u0, v0, u1, v1;
@@ -83,7 +98,7 @@ public:
     }
 
     bool Draw(const void* texels, unsigned width = kCupUiWidth, unsigned height = kCupUiHeight,
-              bool linear = false, unsigned textureFormat = GU_PSM_4444)
+              bool linear = false, unsigned textureFormat = GU_PSM_4444, unsigned textureEffect = GU_TFX_MODULATE)
     {
         if (!size_) return true;
         auto* start = static_cast<Vertex*>(sceGuGetMemory(size_ * 2 * sizeof(Vertex)));
@@ -101,7 +116,7 @@ public:
             sceGuTexWrap(GU_CLAMP, GU_CLAMP);
             const auto filter = width == kCupUiWidth && !linear ? GU_NEAREST : GU_LINEAR;
             sceGuTexFilter(filter, filter);
-            sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+            sceGuTexFunc(textureEffect, GU_TCC_RGBA);
             sceGuTexFlush();
         } else {
             sceGuDisable(GU_TEXTURE_2D);
@@ -225,8 +240,8 @@ void DrawClass(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
 void DrawDriver(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
                 const DriverView& driver, uint32_t now)
 {
-    const bool narrow = driver.columns == 4;
-    const unsigned count = narrow ? driver.ids.size() : std::size(kDriverRoster);
+    const bool narrow = driver.columns > 2;
+    const unsigned count = driver.columns * 6;
     for (unsigned tile = 0; tile < count; ++tile) {
         const unsigned id = driver.ids[tile];
         const float highlight = page.Highlight(tile, now);
@@ -235,7 +250,8 @@ void DrawDriver(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
         const float halfWidth = (narrow ? 36.0f : 57.5f) + 4 * highlight;
         const float left = center - halfWidth;
         const float height = 26 + 4 * highlight;
-        DrawSelectionBorder(batch, left, top, 2 * halfWidth, height);
+        const auto color = page.Unlocked() & (1u << tile) ? kWhite : kDisabled;
+        DrawSelectionBorder(batch, left, top, 2 * halfWidth, height, color);
         if (tile == page.Focus()) {
             batch.Sprite(left + 3, top + 3, 2 * halfWidth - 6, height - 6,
                          400, 48, 48, 24, 0x735d9c9c);
@@ -244,7 +260,7 @@ void DrawDriver(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
         const float size = 26 + 3 * highlight;
         if (id < kAllDrivers.size()) {
             batch.Sprite(center - size * 0.5f, top + (height - size) * 0.5f, size, size,
-                         144 + id % 12 * 30, 96 + id / 12 * 16, 24, 16);
+                         144 + id % 12 * 30, 96 + id / 12 * 16, 24, 16, color);
         } else {
             Text(batch, ui, "?", center, top + 4, 1.0f, kWhite, true);
         }
@@ -253,19 +269,236 @@ void DrawDriver(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
     Text(batch, ui, Label(ui, 2 + driver.ids[page.Focus()]), 90, 198, 1.02f, kWhite, true);
 }
 
-void DrawKart(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
-              const KartView& kart, uint32_t now)
+struct KartFrame {
+    float left, top;
+    uint16_t u, v, width, height;
+};
+static_assert(sizeof(KartFrame) == 16);
+
+const uint8_t* KartFrameLayout(std::span<const uint8_t> view, unsigned columns, unsigned rows)
 {
-    const auto& selected = kart.tiles[page.Focus()];
-    for (unsigned stat = 0; stat < selected.bars.size(); ++stat) {
-        const float y = 53 + 18 * stat;
-        Text(batch, ui, Label(ui, 2 + stat), 12, y, 0.85f, kWhite);
-        batch.Sprite(12, y + 11, 94, 6, 266, 80, 96, 8);
-        const float filled = 94 * selected.bars[stat];
-        if (filled > 0) batch.Sprite(13, y + 13, filled * 0.97f, 3, 368, 80, 8, 8, 0xff65d9ff);
+    if (view.empty() || columns < 1 || columns > 2 || rows < 3 || rows > 6) return nullptr;
+    const auto* layout = view.data() + 8;
+    for (unsigned row = 3; row <= rows; ++row) {
+        for (unsigned col = 1; col <= 2; ++col) {
+            if (rows == row && columns == col) return layout;
+            layout += 4 + 8 * row * col + 2 * sizeof(KartFrame);
+        }
     }
-    batch.Sprite(13, 195, 172, 24, 152, 91, 96, 1, 0xffaaaaaa);
-    Text(batch, ui, Label(ui, 9 + selected.id), 99, 199, 0.95f, kWhite, true);
+    return nullptr;
+}
+
+KartFrame ReadKartFrame(const uint8_t* layout, unsigned count, bool selected)
+{
+    KartFrame frame;
+    std::memcpy(&frame, layout + 4 + 8 * count + sizeof(KartFrame) * selected, sizeof(frame));
+    return frame;
+}
+
+void KartFrameCenter(const uint8_t* layout, unsigned index, float& x, float& y)
+{
+    std::memcpy(&x, layout + 4 + 8 * index, sizeof(x));
+    std::memcpy(&y, layout + 8 + 8 * index, sizeof(y));
+}
+
+constexpr unsigned kKartNameOffset = 768;
+struct KartNameplate {
+    float x, y, width, height;
+    uint16_t textureWidth, textureHeight;
+};
+static_assert(sizeof(KartNameplate) == 20);
+
+bool HasKartPortraitPanes(std::span<const uint8_t> view)
+{
+    return (view.size() == kKartPortraitFrameBytes && !std::memcmp(view.data(), "WCKRTF05", 8)) ||
+           (view.size() == kKartModelFrameBytes && !std::memcmp(view.data(), "WCKRTF06", 8));
+}
+
+bool HasKartChrome(std::span<const uint8_t> view)
+{
+    return HasKartPortraitPanes(view) ||
+           (view.size() == kKartChromeFrameBytes && !std::memcmp(view.data(), "WCKRTF04", 8));
+}
+
+std::array<float, 2> KartPortraitSize(std::span<const uint8_t> view, unsigned columns, unsigned rows)
+{
+    constexpr unsigned kPortraitSizesOffset = 736;
+    std::array<uint16_t, 2> size;
+    const unsigned index = 2 * (rows - 3) + columns - 1;
+    std::memcpy(size.data(), view.data() + kPortraitSizesOffset + index * sizeof(size), sizeof(size));
+    return {size[0] / 256.0f, size[1] / 256.0f};
+}
+
+bool HasKartStatPanel(std::span<const uint8_t> view)
+{
+    return HasKartChrome(view) ||
+           (view.size() == kKartNamedFrameBytes && !std::memcmp(view.data(), "WCKRTF03", 8));
+}
+
+bool HasKartNameplates(std::span<const uint8_t> view)
+{
+    return HasKartStatPanel(view) ||
+           (view.size() == kKartNamedFrameBytes && !std::memcmp(view.data(), "WCKRTF02", 8));
+}
+
+constexpr unsigned kKartNameTextOffset = kKartNameOffset + sizeof(KartNameplate) + 4;
+
+KartNameplate ReadKartNameplate(std::span<const uint8_t> view, unsigned offset)
+{
+    KartNameplate plate;
+    std::memcpy(&plate, view.data() + offset, sizeof(plate));
+    return plate;
+}
+
+std::array<uint16_t, 2> KartNameCoords(std::span<const uint8_t> view, unsigned offset, unsigned id)
+{
+    std::array<uint16_t, 2> coords;
+    std::memcpy(coords.data(), view.data() + offset + sizeof(KartNameplate)
+                + id * sizeof(coords), sizeof(coords));
+    return coords;
+}
+
+void DrawKartNameplate(Batch& batch, std::span<const uint8_t> view, unsigned offset, unsigned id)
+{
+    const auto plate = ReadKartNameplate(view, offset);
+    const auto [u, v] = KartNameCoords(view, offset, id);
+    batch.Sprite(plate.x, plate.y, plate.width, plate.height, u, v,
+                 plate.textureWidth, plate.textureHeight);
+}
+
+constexpr unsigned kKartStatGraphOffset = kKartNameTextOffset + sizeof(KartNameplate) + 36 * 4;
+constexpr unsigned kKartStatPanelOffset = kKartStatGraphOffset + sizeof(KartNameplate) + 4;
+constexpr unsigned kKartStatSpacingOffset = kKartStatPanelOffset + sizeof(KartNameplate) + 4;
+static_assert(kKartStatSpacingOffset + sizeof(float) <= kKartFrameHeader);
+
+float KartStatRowSpacing(std::span<const uint8_t> view)
+{
+    float spacing;
+    std::memcpy(&spacing, view.data() + kKartStatSpacingOffset, sizeof(spacing));
+    return spacing;
+}
+
+void DrawKartStats(Batch& batch, std::span<const uint8_t> view, const KartTile& tile)
+{
+    DrawKartNameplate(batch, view, kKartStatPanelOffset, 0);
+    const auto graph = ReadKartNameplate(view, kKartStatGraphOffset);
+    const auto [u, v] = KartNameCoords(view, kKartStatGraphOffset, 0);
+    const float spacing = KartStatRowSpacing(view);
+    for (unsigned i = 0; i < tile.bars.size(); ++i) {
+        const auto scale = tile.bars[i];
+        if (scale > 0)
+            batch.Sprite(graph.x, graph.y + i * spacing, graph.width * scale, graph.height,
+                         u, v, graph.textureWidth, graph.textureHeight);
+    }
+}
+
+float KartCardScale(const uint8_t* layout, const CupPage& page, unsigned index, uint32_t now)
+{
+    const bool focused = index == page.Focus();
+    if (page.PreviousFocus() == page.Focus() || (!focused && index != page.PreviousFocus()))
+        return focused ? 1.0f : 0.9f;
+    const float lastFrame = (focused ? layout[2] : layout[3]) - 1;
+    const float t = std::min(page.FocusAge(now) * (60.0f / 1000000.0f) / lastFrame, 1.0f);
+    // The supplied RLPA Hermite tracks start at 0.9 and 1.0.
+    return focused ? 0.9f + 0.1f * (t + t*t*(1 - t)) : 1.0f - 0.1f * (t*t*(2 - t));
+}
+
+bool DrawKartFrames(Batch& batch, const CupPage& page, const MenuExtras& extras, uint32_t now)
+{
+    const auto& kart = extras.kart;
+    const auto* layout = KartFrameLayout(extras.kartFrames, kart.columns, kart.rows);
+    if (!layout) return true;
+    const unsigned count = kart.rows * kart.columns;
+    for (unsigned index = 0; index < count; ++index) {
+        float x, y;
+        KartFrameCenter(layout, index, x, y);
+        const bool focused = index == page.Focus();
+        const auto frame = ReadKartFrame(layout, count, focused);
+        const float zoom = KartCardScale(layout, page, index, now) / (focused ? 1.0f : 0.9f);
+        const auto color = page.Unlocked() & (1u << index) ? kWhite : kDisabled;
+        batch.Sprite(x + frame.left * zoom, y + frame.top * zoom,
+                     frame.width * zoom, frame.height * zoom,
+                     frame.u, frame.v, frame.width, frame.height, color);
+    }
+    if (!batch.Draw(extras.kartFrames.data() + kKartFrameHeader, kKartFrameSize, kKartFrameSize))
+        return false;
+    const unsigned id = kart.tiles[page.Focus()].id;
+    if (HasKartNameplates(extras.kartFrames) && id < 36) {
+        DrawKartNameplate(batch, extras.kartFrames, kKartNameOffset, 0);
+        DrawKartNameplate(batch, extras.kartFrames, kKartNameTextOffset, id);
+    }
+    if (HasKartStatPanel(extras.kartFrames))
+        DrawKartStats(batch, extras.kartFrames, kart.tiles[page.Focus()]);
+    if (!HasKartNameplates(extras.kartFrames)) return true;
+    return batch.Draw(extras.kartFrames.data() + kKartFrameBytes, kKartFrameSize, kKartNameAtlasHeight);
+}
+
+bool DrawKartPortraits(Batch& batch, const CupPage& page, const MenuExtras& extras, uint32_t now)
+{
+    const auto& view = extras.kartFrames;
+    if (!HasKartPortraitPanes(view)) return true;
+    const auto& kart = extras.kart;
+    const auto* layout = KartFrameLayout(view, kart.columns, kart.rows);
+    if (!layout) return true;
+    const auto [width, height] = KartPortraitSize(view, kart.columns, kart.rows);
+    constexpr unsigned tileWidth = 96, tileHeight = 50, columns = 5;
+    const unsigned count = kart.rows * kart.columns;
+    const auto draw = [&](bool models) {
+        for (unsigned index = 0; index < count; ++index) {
+            const unsigned id = kart.tiles[index].id;
+            if (id >= 36 || models != bool(extras.vehicleCardMask & (1u << index))) continue;
+            float x, y;
+            KartFrameCenter(layout, index, x, y);
+            const float scale = KartCardScale(layout, page, index, now);
+            float u = 1 + (tileWidth + 2) * (id % columns);
+            float v = 1 + (tileHeight + 2) * (id / columns);
+            float tw = tileWidth, th = tileHeight;
+#if MKW_PSP_NATIVE_DRIVE
+            if (models) {
+                using Preview = PspMenuPreview::VehiclePreview;
+                constexpr unsigned perRow = Preview::CardAtlasWidth / Preview::CardWidth;
+                tw = Preview::CardWidth;
+                th = Preview::CardHeight;
+                u = (index % perRow) * tw;
+                v = (index / perRow) * th;
+            }
+#endif
+            batch.Sprite(x - width * scale * .5f, y - height * scale * .5f, width * scale,
+                         height * scale, u, v, tw, th,
+                         page.Unlocked() & (1u << index) ? kWhite : kDisabled);
+        }
+    };
+    draw(false);
+    if (!batch.Draw(view.data() + kKartChromeFrameBytes, kKartFrameSize, kKartFrameSize, true))
+        return false;
+#if MKW_PSP_NATIVE_DRIVE
+    draw(true);
+    using Preview = PspMenuPreview::VehiclePreview;
+    return batch.Draw(Preview::CardTexels(), Preview::CardAtlasWidth, Preview::CardAtlasHeight, true, GU_PSM_8888);
+#else
+    return true;
+#endif
+}
+
+void DrawKart(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
+              const MenuExtras& extras, uint32_t now)
+{
+    const auto& kart = extras.kart;
+    const auto* layout = KartFrameLayout(extras.kartFrames, kart.columns, kart.rows);
+    const auto& selected = kart.tiles[page.Focus()];
+    if (!HasKartStatPanel(extras.kartFrames)) {
+        for (unsigned stat = 0; stat < selected.bars.size(); ++stat) {
+            const float y = 53 + 18 * stat;
+            Text(batch, ui, Label(ui, 2 + stat), 12, y, 0.85f, kWhite);
+            batch.Sprite(12, y + 11, 94, 6, 266, 80, 96, 8);
+            const float filled = 94 * selected.bars[stat];
+            if (filled > 0) batch.Sprite(13, y + 13, filled * 0.97f, 3, 368, 80, 8, 8, 0xff65d9ff);
+        }
+    }
+    if (!HasKartNameplates(extras.kartFrames) || selected.id >= 36) {
+        batch.Sprite(13, 195, 172, 24, 152, 91, 96, 1, 0xffaaaaaa);
+        Text(batch, ui, Label(ui, 9 + selected.id), 99, 199, 0.95f, kWhite, true);
+    }
     const unsigned visible = kart.rows;
     const float tileHeight = visible <= 3 ? 53 : 29;
     const float center = kart.columns == 1 ? 351 : 294;
@@ -276,21 +509,28 @@ void DrawKart(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
             const unsigned id = kart.tiles[index].id;
             const float highlight = page.Highlight(index, now);
             const float half = (kart.columns == 1 ? 103 : 53) + 3 * highlight;
-            const float x = center + col * pitch;
-            const float top = 38 + row * (tileHeight + 3);
-            const float left = x - half;
-            DrawSelectionBorder(batch, left, top, 2 * half, tileHeight);
-            if (index == page.Focus()) DrawFocusGlint(batch, left, top, 2 * half, now);
+            float x = center + col * pitch;
+            float top = 38 + row * (tileHeight + 3);
+            if (layout) {
+                KartFrameCenter(layout, index, x, top);
+                top -= (visible <= 3 ? 53 : 29) * .5f;
+            } else {
+                const float left = x - half;
+                DrawSelectionBorder(batch, left, top, 2 * half, tileHeight);
+                if (index == page.Focus()) DrawFocusGlint(batch, left, top, 2 * half, now);
+            }
             if (id >= 36) {
                 Text(batch, ui, "?", x, top + 5, 1.2f, kWhite, true);
                 continue;
             }
 
+            if (HasKartPortraitPanes(extras.kartFrames)) continue;
             const float iconW = visible <= 3 ? 78 : 45;
             const float iconH = visible <= 3 ? 37 : 21;
             batch.Sprite(x - 0.5f * iconW, top + 1, iconW, iconH,
                          144 + id % 18 * 20, 96 + id / 18 * 16, 20, 16);
-            Text(batch, ui, Label(ui, 9 + id), x, top + iconH, 0.73f, kWhite, true);
+            if (!HasKartChrome(extras.kartFrames))
+                Text(batch, ui, Label(ui, 9 + id), x, top + iconH, 0.73f, kWhite, true);
         }
     }
 }
@@ -354,6 +594,61 @@ std::array<float, 2> AddAuthoredBack(Batch& batch, const LicenceLayout& layout)
     return {buttonX, centerY - buttonHeight / 2};
 }
 
+bool DrawDetailsBack(Batch& batch, std::span<const uint8_t> ui, std::span<const uint8_t> licence)
+{
+    if (licence.empty()) {
+        batch.Sprite(25, 234, 105, 24, 0, 91, 104, 25);
+        batch.Sprite(43, 239, 16, 14, 112, 91, 32, 32);
+        Text(batch, ui, Label(ui, 1), 65, 237, 1.0f, kBlack);
+        return batch.Draw(ui.data() + kCupUiTextureOffset);
+    }
+    LicenceLayout layout;
+    std::memcpy(&layout, licence.data() + 8, sizeof(layout));
+    const auto [x, y] = AddAuthoredBack(batch, layout);
+    if (!batch.Draw(licence.data() + kLicenceViewHeader + kLicenceTextureBytes,
+                    kLicenceViewWidth, kLicenceViewHeight, true)) return false;
+    batch.Sprite(x, y, 16, 14, 112, 91, 32, 32);
+    return batch.Draw(ui.data() + kCupUiTextureOffset);
+}
+
+bool DrawAuthoredDriver(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
+                        const MenuExtras& extras)
+{
+    const auto* view = extras.driverView.data();
+    const auto* background = view + kDriverViewHeader;
+    const auto* art = background + kLicenceTextureBytes;
+    DriverLayout layout;
+    std::memcpy(&layout, view + 8, sizeof(layout));
+    batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
+    if (!batch.Draw(background, kLicenceViewWidth, kLicenceViewHeight, true)) return false;
+
+#if MKW_PSP_NATIVE_DRIVE
+    if (extras.driverPreview && !extras.driverPreview->DrawCharacter(
+            extras.driverTicks, extras.driverConfirmed, extras.drawBuffer)) return false;
+#endif
+
+    const unsigned columns = extras.driver.columns;
+    if (columns < 2 || columns > 4) return false;
+    const unsigned style = columns - 2;
+    for (unsigned tile = 0; tile < columns * 6; ++tile) {
+        const auto [x, y] = layout.centers[style][tile];
+        const bool focused = tile == page.Focus();
+        const auto& [frame, portrait] = layout.buttons[style][focused];
+        const auto color = page.Unlocked() & (1u << tile) ? kWhite : kDisabled;
+        batch.Sprite(x + frame.x, y + frame.y, frame.width, frame.height,
+                     style * 160, 256 + 48 * focused, frame.width, frame.height, color);
+        const auto id = std::min<unsigned>(extras.driver.ids[tile], kAllDrivers.size());
+        batch.Sprite(x + portrait.x, y + portrait.y, portrait.width, portrait.height,
+                     64 * (id % 8), 64 * (id / 8), 64, 64, color);
+    }
+    const unsigned id = extras.driver.ids[page.Focus()];
+    if (id < kAllDrivers.size()) {
+        const auto [x, y] = layout.name;
+        batch.Sprite(x, y, 128, 20, 128 * (id % 4), 392 + 20 * (id / 4), 128, 20);
+    }
+    return batch.Draw(art, 512, 512, true) && DrawDetailsBack(batch, ui, extras.licenceView);
+}
+
 bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
                          const MenuExtras& extras, uint32_t now)
 {
@@ -373,6 +668,23 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
             for (unsigned tile = 0; tile < portraitIndex.size(); ++tile) {
                 if (!std::memcmp(portraits + 8 + tile * id.size(), id.data(), id.size())) {
                     portraitIndex[slot] = int(tile);
+                    break;
+                }
+            }
+        }
+    }
+    std::array<int, 4> guestIndex{-1, -1, -1, -1};
+    const auto guestPortraits = extras.guestView.size() == 2 * kGuestViewBytes
+        ? extras.guestView.last(kGuestViewBytes) : extras.guestView;
+    if (guestPortraits.size() == kGuestViewBytes) {
+        for (unsigned slot = 0; slot < guestIndex.size(); ++slot) {
+            const auto& card = extras.licences[slot];
+            if (!card.occupied || portraitIndex[slot] >= 0 || card.miiId == decltype(card.miiId){})
+                continue;
+            for (unsigned tile = 0; tile < kGuestCount; ++tile) {
+                const auto* id = guestPortraits.data() + 8 + tile * card.miiId.size();
+                if (!std::memcmp(id, card.miiId.data(), card.miiId.size())) {
+                    guestIndex[slot] = int(tile);
                     break;
                 }
             }
@@ -408,7 +720,7 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
         if (card.occupied) {
             if (!authoredRails) continue;
             const auto& portrait = layout.portrait;
-            if (portraitIndex[slot] < 0)
+            if (portraitIndex[slot] < 0 && guestIndex[slot] < 0)
                 batch.Sprite(x + portrait.x * sx, y - portrait.y * sy, portrait.width * sx,
                              portrait.height * sy, 448, 128, 64, 64);
             for (unsigned engine = 0; engine < (card.mirror ? 4u : 3u); ++engine) {
@@ -492,6 +804,19 @@ bool DrawAuthoredLicence(Batch& batch, std::span<const uint8_t> ui, const CupPag
         if (!batch.Draw(portraits + kLicencePortraitHeader, kLicencePortraitTile, 4 * kLicencePortraitTile,
                         true, GU_PSM_8888)) return false;
     }
+    const auto& pane = layout.portrait;
+    bool drawGuests = false;
+    for (unsigned slot = 0; slot < guestIndex.size(); ++slot) {
+        if (guestIndex[slot] < 0) continue;
+        const auto [x, y, sx, sy] = cardPosition(slot);
+        const auto tile = unsigned(guestIndex[slot]);
+        batch.Sprite(x + pane.x * sx, y - pane.y * sy, pane.width * sx, pane.height * sy,
+                     kLicencePortraitTile * (tile % 4), kLicencePortraitTile * (tile / 4),
+                     kLicencePortraitExtent, kLicencePortraitExtent);
+        drawGuests = true;
+    }
+    if (drawGuests && !batch.Draw(guestPortraits.data() + kGuestViewHeader,
+                                  kGuestViewWidth, kGuestViewHeight, true, GU_PSM_8888)) return false;
     const auto* names = extras.licenceNames;
     if (names) {
         for (unsigned slot = 0; slot < names->names.size(); ++slot) {
@@ -549,17 +874,57 @@ std::array<float, 3> MiiTile(unsigned index, float highlight)
     return {100 + 70.0f * (index % 5) - size / 2, 112 + 57.0f * (index / 5) - size / 2, size};
 }
 
+struct MiiPortraitPose {
+    LicencePaneLayout bounds;
+    uint32_t color, environment;
+};
+constexpr unsigned kMiiPortraitPoses = 3;
+static_assert(sizeof(MiiPortraitPose) == 24);
+static_assert(16 + kMiiConfirmFrames * kGuestCount * kMiiPortraitPoses * sizeof(MiiPortraitPose)
+              <= kMiiAnimatedViewBytes - kMiiPickerBytes);
+
 bool DrawGuestPortraits(Batch& batch, const CupPage& page, const MenuExtras& extras, uint32_t now)
 {
     if (extras.guestView.empty() || !extras.miiTab) return true;
+    std::array<MiiPortraitPose, kMiiPortraitPoses> poses{};
+    unsigned frame = extras.miiConfirmFrame;
+    if (frame >= kMiiConfirmFrames && page.PreviousFocus() != page.Focus())
+        frame = unsigned(uint64_t(page.FocusAge(now)) * 60 / 1000000);
+    const unsigned focus = page.Focus();
+    const bool animated = extras.modeView.size() == kMiiAnimatedViewBytes &&
+                          focus < kGuestCount && frame < kMiiConfirmFrames;
+    if (animated) {
+        const auto sample = frame * kGuestCount + focus;
+        const auto* record = extras.modeView.data() + kMiiPickerBytes + 16 + sample * sizeof(poses);
+        std::memcpy(poses.data(), record, sizeof(poses));
+    }
+    const auto drawPortrait = [&batch](unsigned index, const LicencePaneLayout& bounds, uint32_t color) {
+        batch.Sprite(bounds.x, bounds.y, bounds.width, bounds.height,
+                     kLicencePortraitTile * (index % 4), kLicencePortraitTile * (index / 4),
+                     kLicencePortraitExtent, kLicencePortraitExtent, color);
+    };
     for (unsigned index = 0; index < extras.miiCount; ++index) {
         const auto [left, top, size] = MiiTile(index, page.Highlight(index, now));
-        batch.Sprite(left + 4, top + 4, size - 8, size - 8,
-                     kLicencePortraitTile * (index % 4), kLicencePortraitTile * (index / 4),
-                     kLicencePortraitExtent, kLicencePortraitExtent);
+        LicencePaneLayout portrait{left + 4, top + 4, size - 8, size - 8};
+        if (!extras.modeView.empty()) {
+            const auto* state = ModeState(extras.modeView, page.Focus());
+            std::memcpy(&portrait, state + 4 + index * sizeof(portrait), sizeof(portrait));
+        }
+        drawPortrait(index, animated && index == focus ? poses[0].bounds : portrait, kWhite);
     }
-    return batch.Draw(extras.guestView.data() + kGuestViewHeader, kGuestViewWidth, kGuestViewHeight,
-                      true, GU_PSM_8888);
+    const auto* texels = extras.guestView.data() + kGuestViewHeader;
+    if (!batch.Draw(texels, kGuestViewWidth, kGuestViewHeight, true, GU_PSM_8888)) return false;
+    if (animated) {
+        for (unsigned light = 1; light < poses.size(); ++light) {
+            const auto& pose = poses[light];
+            if (!(pose.color >> 24)) continue;
+            drawPortrait(focus, pose.bounds, pose.color);
+            sceGuTexEnvColor(pose.environment);
+            if (!batch.Draw(texels, kGuestViewWidth, kGuestViewHeight, true,
+                            GU_PSM_8888, GU_TFX_BLEND)) return false;
+        }
+    }
+    return true;
 }
 
 void DrawMii(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
@@ -680,15 +1045,128 @@ bool DrawMode(Batch& batch, std::span<const uint8_t> ui, const MenuExtras& extra
         return batch.Draw(pixels, kLicenceViewWidth, kLicenceViewHeight, true);
     };
     if (!drawLayer(extras.modeView.data() + kModeViewHeader) ||
+#if MKW_PSP_NATIVE_DRIVE
+        (extras.vehiclePreview &&
+         !extras.driverPreview->DrawSeated(*extras.vehiclePreview, extras.vehicleTicks, true, extras.drawBuffer)) ||
+#endif
         !DrawModeFilm(state, extras.movieFrame) ||
         !drawLayer(state + kModeStateHeader)) return false;
-    LicenceLayout layout;
-    std::memcpy(&layout, extras.licenceView.data() + 8, sizeof(layout));
-    const auto [x, y] = AddAuthoredBack(batch, layout);
-    if (!batch.Draw(extras.licenceView.data() + kLicenceViewHeader + kLicenceTextureBytes,
-                    kLicenceViewWidth, kLicenceViewHeight, true)) return false;
-    batch.Sprite(x, y, 16, 14, 112, 91, 32, 32);
-    return batch.Draw(ui.data() + kCupUiTextureOffset);
+    return DrawDetailsBack(batch, ui, extras.licenceView);
+}
+
+struct AnimatedPane {
+    float x, y, width, height, centerX, centerY;
+    uint16_t u, v, textureWidth, textureHeight;
+};
+struct AnimatedFrame {
+    float xScale, yScale, alpha;
+};
+static_assert(sizeof(AnimatedPane) == 32 && sizeof(AnimatedFrame) == 12);
+static_assert(4 * sizeof(AnimatedPane) + kDriftLightFrames * 2 * sizeof(AnimatedFrame) <= kDriftLightHeader);
+
+bool DrawDriftLight(Batch& batch, const MenuExtras& extras, const CupPage& page, uint32_t now)
+{
+    if (extras.modeView.size() != kDriftAnimatedViewBytes) return true;
+    unsigned frameIndex = extras.driftConfirmFrame;
+    if (frameIndex >= kDriftLightFrames && page.PreviousFocus() != page.Focus()) {
+        // PushButton::HandleSelect starts the same light tracks as the OK group.
+        // SelectInitial starts only the selected base state.
+        frameIndex = unsigned(uint64_t(page.FocusAge(now)) * 60 / 1000000);
+    }
+    if (frameIndex >= kDriftLightFrames) return true;
+    const auto* animation = extras.modeView.data() + kDriftViewBytes;
+    for (unsigned light = 0; light < 2; ++light) {
+        AnimatedPane pane;
+        AnimatedFrame frame;
+        std::memcpy(&pane, animation + (page.Focus() * 2 + light) * sizeof(pane), sizeof(pane));
+        const unsigned index = frameIndex * 2 + light;
+        std::memcpy(&frame, animation + 4 * sizeof(pane) + index * sizeof(frame), sizeof(frame));
+        const auto opacity = uint32_t(std::clamp(frame.alpha, 0.0f, 255.0f));
+        if (!opacity) continue;
+        batch.Sprite(pane.centerX + (pane.x - pane.centerX) * frame.xScale,
+                     pane.centerY + (pane.y - pane.centerY) * frame.yScale,
+                     pane.width * frame.xScale, pane.height * frame.yScale,
+                     pane.u, pane.v, pane.textureWidth, pane.textureHeight, (opacity << 24) | 0xffffff);
+    }
+    return batch.Draw(animation + kDriftLightHeader, kDriftLightWidth, kDriftLightHeight, true);
+}
+
+struct CupLightCrop {
+    uint16_t u, v, width, height;
+};
+struct CupLightPose {
+    float x, y, width, height, alpha;
+};
+constexpr unsigned kCupLightPanes = 4, kCupLightCups = 8;
+constexpr unsigned kCupLightCrops = kCupLightPanes * kCupLightCups;
+constexpr unsigned kCupLightFramesOffset = 16 + kCupLightCrops * sizeof(CupLightCrop);
+static_assert(sizeof(CupLightCrop) == 8 && sizeof(CupLightPose) == 20);
+static_assert(kCupLightFramesOffset + kCupConfirmFrames * kCupLightCrops * sizeof(CupLightPose) <= kCupLightHeader);
+
+bool DrawCupLights(Batch& batch, const MenuExtras& extras, unsigned cup)
+{
+    if (extras.modeView.size() != kCourseAnimatedViewBytes || extras.cupConfirmFrame >= kCupConfirmFrames)
+        return true;
+    const auto* data = extras.modeView.data() + kCourseViewBytes;
+    for (unsigned i = 0; i < kCupLightPanes; ++i) {
+        const unsigned pane = cup * kCupLightPanes + i;
+        const unsigned frame = extras.cupConfirmFrame * kCupLightCrops + pane;
+        CupLightCrop crop;
+        CupLightPose pose;
+        std::memcpy(&crop, data + 16 + pane * sizeof(crop), sizeof(crop));
+        std::memcpy(&pose, data + kCupLightFramesOffset + frame * sizeof(pose), sizeof(pose));
+        const auto alpha = uint32_t(pose.alpha);
+        if (!alpha || !pose.width || !pose.height) continue;
+        batch.Sprite(pose.x, pose.y, pose.width, pose.height,
+                     crop.u, crop.v, crop.width, crop.height, (alpha << 24) | 0xffffff);
+    }
+    return batch.Draw(data + kCupLightHeader, kCupLightWidth, kCupLightHeight, true);
+}
+
+bool DrawCupStatus(Batch& batch, const MenuExtras& extras, unsigned cup)
+{
+    if (extras.cupStatus.empty() || extras.cupEngine >= 4) return true;
+    const auto result = extras.cupResults[cup];
+    const unsigned state = result.played && result.trophy < 4 && result.rank < 9
+        ? 1 + 9 * result.trophy + result.rank : 0;
+    const auto* at = extras.cupStatus.data() + kCupStatusHeader +
+                     (extras.cupEngine * kCupStatusStates + state) * kCupStatusEntryBytes;
+    std::array<uint16_t, 4> rect;
+    std::memcpy(rect.data(), at, sizeof(rect));
+    const auto [x, y, w, h] = rect;
+    constexpr float sx = 480.0f / kLicenceViewWidth, sy = 272.0f / kLicenceViewHeight;
+    batch.Sprite(x * sx, y * sy, w * sx, h * sy, 0, 0, w, h);
+    return batch.Draw(at + kCupStatusHeader, kCupStatusWidth, kCupStatusHeight, true);
+}
+
+bool DrawAuthoredCourses(Batch& batch, std::span<const uint8_t> ui,
+                         const MenuExtras& extras, const CupPage& page)
+{
+    const auto* background = extras.modeView.data() + kModeViewHeader;
+    const auto* state = ModeState(extras.modeView, page.Focus());
+    batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
+    if (!batch.Draw(background, kLicenceViewWidth, kLicenceViewHeight, true) ||
+#if MKW_PSP_NATIVE_DRIVE
+        (extras.trophy && !std::memcmp(extras.modeView.data(), "WCCUPV04", 8) &&
+         !extras.trophy->Draw(extras.trophyTicks, extras.drawBuffer)) ||
+#endif
+#if MKW_PSP_NATIVE_DRIVE
+        (extras.vehiclePreview &&
+         !extras.driverPreview->DrawSeated(*extras.vehiclePreview, extras.vehicleTicks, true, extras.drawBuffer)) ||
+#endif
+        (ModeWord(state) && !DrawModeFilm(state, extras.movieFrame))) return false;
+    batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
+    if (!batch.Draw(state + kModeStateHeader, kLicenceViewWidth, kLicenceViewHeight, true)) return false;
+    for (unsigned cup = 0; cup < 8; ++cup) {
+        LicencePaneLayout icon;
+        std::memcpy(&icon, state + (ModeWord(state) ? 128 : 4) + cup * sizeof(icon), sizeof(icon));
+        const bool unlocked = page.Unlocked() & (1u << cup);
+        batch.Sprite(icon.x, icon.y, icon.width, icon.height,
+                     unlocked ? 256 + 32 * cup : 448, unlocked ? 96 : 48, 32, 32,
+                     unlocked ? kWhite : kDisabled);
+    }
+    return batch.Draw(ui.data() + kCupUiTextureOffset) && DrawCupStatus(batch, extras, page.Focus()) &&
+           DrawCupLights(batch, extras, page.Focus()) && DrawDetailsBack(batch, ui, extras.licenceView);
 }
 
 bool ValidateModeState(const uint8_t* state, unsigned count)
@@ -781,6 +1259,221 @@ bool ValidateClassView(std::span<const uint8_t> view, unsigned rows)
     for (unsigned index = 0; index < rows * kClassViewVariants; ++index)
         if (!ValidateModeState(ModeState(view, index), rows)) return false;
     return true;
+}
+
+bool ValidateMiiPicker(std::span<const uint8_t> view)
+{
+    const bool animated = view.size() == kMiiAnimatedViewBytes;
+    if ((!animated && view.size() != kMiiPickerBytes) || (reinterpret_cast<uintptr_t>(view.data()) & 15) ||
+        std::memcmp(view.data(), "WCMIIV01", 8) || ModeWord(view.data() + 8) != kGuestCount) return false;
+    if (animated) {
+        const auto* data = view.data() + kMiiPickerBytes;
+        if (std::memcmp(data, "WCMIIL01", 8)) return false;
+        for (unsigned i = 0; i < kMiiConfirmFrames * kGuestCount * kMiiPortraitPoses; ++i) {
+            MiiPortraitPose pose;
+            std::memcpy(&pose, data + 16 + i * sizeof(pose), sizeof(pose));
+            const auto& p = pose.bounds;
+            if (!std::isfinite(p.x) || !std::isfinite(p.y) ||
+                !(p.width > 0 && p.width <= 480 && p.height > 0 && p.height <= 272)) return false;
+        }
+    }
+    for (unsigned focus = 0; focus < 6; ++focus) {
+        const auto* state = ModeState(view, focus);
+        if (ModeWord(state)) return false;
+        for (unsigned index = 0; index < 6; ++index) {
+            LicencePaneLayout portrait;
+            std::memcpy(&portrait, state + 4 + index * sizeof(portrait), sizeof(portrait));
+            if (!(portrait.x >= 0 && portrait.y >= 0 && portrait.width > 0 && portrait.height > 0 &&
+                  portrait.x + portrait.width <= 480 && portrait.y + portrait.height <= 272)) return false;
+        }
+    }
+    return true;
+}
+
+bool ValidateDriftView(std::span<const uint8_t> view)
+{
+    const bool animated = view.size() == kDriftAnimatedViewBytes;
+    if ((!animated && view.size() != kDriftViewBytes) || (reinterpret_cast<uintptr_t>(view.data()) & 15) ||
+        std::memcmp(view.data(), animated ? "WCDRFT02" : "WCDRFT01", 8) ||
+        ModeWord(view.data() + 8) != 2 || !ValidateModeState(ModeState(view, 0), 2) ||
+        !ValidateModeState(ModeState(view, 1), 2)) return false;
+    if (!animated) return true;
+    const auto* animation = view.data() + kDriftViewBytes;
+    for (unsigned i = 0; i < 4; ++i) {
+        AnimatedPane pane;
+        std::memcpy(&pane, animation + i * sizeof(pane), sizeof(pane));
+        if (!(pane.x >= 0 && pane.y >= 0 && pane.width > 0 && pane.height > 0 &&
+              pane.x + pane.width <= 480 && pane.y + pane.height <= 272 &&
+              pane.centerX >= 0 && pane.centerX <= 480 && pane.centerY >= 0 && pane.centerY <= 272 &&
+              pane.textureWidth && pane.textureHeight &&
+              pane.u + pane.textureWidth <= kDriftLightWidth &&
+              pane.v + pane.textureHeight <= kDriftLightHeight)) return false;
+    }
+    for (unsigned i = 0; i < kDriftLightFrames * 2; ++i) {
+        AnimatedFrame frame;
+        std::memcpy(&frame, animation + 4 * sizeof(AnimatedPane) + i * sizeof(frame), sizeof(frame));
+        if (!(frame.xScale >= 0 && frame.xScale <= 4 && frame.yScale >= 0 && frame.yScale <= 4 &&
+              std::isfinite(frame.alpha))) return false;
+    }
+    return true;
+}
+
+bool ValidateCupStatus(std::span<const uint8_t> view)
+{
+    if (view.size() != kCupStatusBytes || std::memcmp(view.data(), "WCCSTS01", 8) ||
+        ModeWord(view.data() + 8) != 4 * kCupStatusStates) return false;
+    for (unsigned i = 0; i < 4 * kCupStatusStates; ++i) {
+        std::array<uint16_t, 4> rect;
+        std::memcpy(rect.data(), view.data() + kCupStatusHeader + i * kCupStatusEntryBytes, sizeof(rect));
+        const auto [x, y, w, h] = rect;
+        if (!w || !h || w > kCupStatusWidth || h > kCupStatusHeight ||
+            x + w > kLicenceViewWidth || y + h > kLicenceViewHeight) return false;
+    }
+    return true;
+}
+
+bool ValidateCourseView(std::span<const uint8_t> view)
+{
+    const bool animated = view.size() == kCourseAnimatedViewBytes;
+    if ((!animated && view.size() != kCourseViewBytes) || (reinterpret_cast<uintptr_t>(view.data()) & 15) ||
+        ModeWord(view.data() + 8) != 8) return false;
+    if (animated) {
+        const auto* light = view.data() + kCourseViewBytes;
+        if (std::memcmp(light, "WCCUPL03", 8)) return false;
+        for (unsigned i = 0; i < kCupLightCrops; ++i) {
+            CupLightCrop crop;
+            std::memcpy(&crop, light + 16 + i * sizeof(crop), sizeof(crop));
+            if (!crop.width || !crop.height || crop.u + crop.width > kCupLightWidth ||
+                crop.v + crop.height > kCupLightHeight) return false;
+        }
+        for (unsigned i = 0; i < kCupConfirmFrames * kCupLightCrops; ++i) {
+            CupLightPose pose;
+            std::memcpy(&pose, light + kCupLightFramesOffset + i * sizeof(pose), sizeof(pose));
+            if (!std::isfinite(pose.x) || !std::isfinite(pose.y) ||
+                !(pose.width >= 0 && pose.width <= 480 && pose.height >= 0 && pose.height <= 272 &&
+                  pose.alpha >= 0 && pose.alpha <= 255)) return false;
+        }
+    }
+    const bool withMovie = !std::memcmp(view.data(), "WCCUPV03", 8) ||
+                           !std::memcmp(view.data(), "WCCUPV04", 8);
+    if (!withMovie && std::memcmp(view.data(), "WCCUPV02", 8)) return false;
+    for (unsigned focus = 0; focus < 8; ++focus) {
+        const auto* state = ModeState(view, focus);
+        if (!ValidateModeState(state, withMovie ? 1 : 0)) return false;
+        for (unsigned cup = 0; cup < 8; ++cup) {
+            LicencePaneLayout icon;
+            std::memcpy(&icon, state + (withMovie ? 128 : 4) + cup * sizeof(icon), sizeof(icon));
+            if (!(icon.x >= 0 && icon.y >= 0 && icon.width > 0 && icon.height > 0 &&
+                  icon.x + icon.width <= 480 && icon.y + icon.height <= 272)) return false;
+        }
+    }
+    return true;
+}
+
+KartCardModel ReadKartCardModel(std::span<const uint8_t> view, unsigned rows, unsigned id)
+{
+    KartCardModel card{};
+    if (view.size() != kKartModelFrameBytes || rows < 3 || rows > 6 || id >= 36) return card;
+    const auto* data = view.data() + kKartPortraitFrameBytes;
+    uint16_t width, height;
+    std::memcpy(&width, data, sizeof(width));
+    std::memcpy(&height, data + 2 * (rows - 2), sizeof(height));
+    const unsigned index = (rows - 3) * 36 + id;
+    std::memcpy(card.transform.data(), data + 64 + index * sizeof(card.transform), sizeof(card.transform));
+    if (card.transform[0] || card.transform[1] || card.transform[2]) {
+        card.width = width;
+        card.height = height;
+    }
+    return card;
+}
+
+bool ValidateKartFrames(std::span<const uint8_t> view)
+{
+    if ((view.size() != kKartFrameBytes && view.size() != kKartNamedFrameBytes &&
+         view.size() != kKartChromeFrameBytes && view.size() != kKartPortraitFrameBytes &&
+         view.size() != kKartModelFrameBytes) ||
+        (reinterpret_cast<uintptr_t>(view.data()) & 15)) return false;
+    if (view.size() == kKartFrameBytes) {
+        if (std::memcmp(view.data(), "WCKRTF01", 8)) return false;
+    } else if (!HasKartNameplates(view)) {
+        return false;
+    }
+    const auto validTiles = [&](unsigned offset, unsigned count) {
+        const auto pane = ReadKartNameplate(view, offset);
+        if (!(pane.x >= 0 && pane.y >= 0 && pane.width > 0 && pane.height > 0 &&
+              pane.x + pane.width <= 480 && pane.y + pane.height <= 272 &&
+              pane.textureWidth && pane.textureHeight)) return false;
+        for (unsigned id = 0; id < count; ++id) {
+            const auto [u, v] = KartNameCoords(view, offset, id);
+            if (u + pane.textureWidth > kKartFrameSize || v + pane.textureHeight > kKartNameAtlasHeight)
+                return false;
+        }
+        return true;
+    };
+    if (HasKartNameplates(view) &&
+        (!validTiles(kKartNameOffset, 1) || !validTiles(kKartNameTextOffset, 36))) return false;
+    if (HasKartStatPanel(view)) {
+        if (!validTiles(kKartStatGraphOffset, 1) || !validTiles(kKartStatPanelOffset, 1)) return false;
+        const auto graph = ReadKartNameplate(view, kKartStatGraphOffset);
+        const float spacing = KartStatRowSpacing(view);
+        if (!(spacing > 0 && graph.y + 6 * spacing + graph.height <= 272)) return false;
+    }
+    for (unsigned rows = 3; rows <= 6; ++rows) {
+        for (unsigned columns = 1; columns <= 2; ++columns) {
+            if (HasKartPortraitPanes(view)) {
+                const auto [width, height] = KartPortraitSize(view, columns, rows);
+                if (!(width > 0 && width <= 480 && height > 0 && height <= 272)) return false;
+            }
+            const auto* layout = KartFrameLayout(view, columns, rows);
+            if (layout[0] != columns || layout[1] != rows || layout[2] < 2 || layout[3] < 2) return false;
+            const unsigned count = columns * rows;
+            for (unsigned index = 0; index < count; ++index) {
+                float x, y;
+                KartFrameCenter(layout, index, x, y);
+                if (!(x >= 0 && x <= 480 && y >= 0 && y <= 272)) return false;
+            }
+            for (const bool selected : {false, true}) {
+                const auto frame = ReadKartFrame(layout, count, selected);
+                if (!(std::abs(frame.left) <= 480 && std::abs(frame.top) <= 272 &&
+                      frame.width && frame.height && frame.u + frame.width <= kKartFrameSize &&
+                      frame.v + frame.height <= kKartFrameSize)) return false;
+            }
+        }
+    }
+    if (view.size() == kKartModelFrameBytes) {
+        for (unsigned rows = 3; rows <= 6; ++rows) {
+            for (unsigned id = 0; id < 36; ++id) {
+                const auto card = ReadKartCardModel(view, rows, id);
+                if (card.width > 512 || card.height > 256 ||
+                    !std::all_of(card.transform.begin(), card.transform.end(),
+                                 [](float value) { return std::isfinite(value); })) return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool ValidateDriverView(std::span<const uint8_t> view)
+{
+    if (view.size() != kDriverViewBytes || (reinterpret_cast<uintptr_t>(view.data()) & 15) ||
+        std::memcmp(view.data(), "WCDRVV01", 8)) return false;
+    DriverLayout layout;
+    std::memcpy(&layout, view.data() + 8, sizeof(layout));
+    for (unsigned style = 0; style < layout.centers.size(); ++style) {
+        for (const auto& [frame, portrait] : layout.buttons[style]) {
+            if (!(std::abs(frame.x) <= 160 && std::abs(frame.y) <= 64 &&
+                  frame.width > 0 && frame.width <= 160 && frame.height > 0 && frame.height <= 48 &&
+                  std::abs(portrait.x) <= 160 && std::abs(portrait.y) <= 64 &&
+                  portrait.width > 0 && portrait.width <= 64 && portrait.height > 0 && portrait.height <= 64))
+                return false;
+        }
+        for (unsigned tile = 0; tile < (style + 2) * 6; ++tile) {
+            const auto [x, y] = layout.centers[style][tile];
+            if (!(x >= 0 && x <= 480 && y >= 0 && y <= 272)) return false;
+        }
+    }
+    return layout.name[0] >= 0 && layout.name[0] + 128 <= 480 &&
+           layout.name[1] >= 0 && layout.name[1] + 20 <= 272;
 }
 
 unsigned MoveModeFocus(std::span<const uint8_t> view, unsigned focus, int horizontal, int vertical)
@@ -920,6 +1613,8 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
         return batch.Draw(pixels);
     }
     if (screen == MenuScreen::Mii) {
+        if (!extras.modeView.empty())
+            return DrawMode(batch, ui, extras, page.Focus()) && DrawGuestPortraits(batch, page, extras, now);
         DrawChrome(batch, ui, 0);
         DrawMii(batch, ui, page, extras, now);
         return batch.Draw(pixels) && DrawGuestPortraits(batch, page, extras, now);
@@ -931,11 +1626,27 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
         return batch.Draw(pixels);
     }
     if (screen == MenuScreen::Kart) {
-        DrawChrome(batch, ui, 0);
-        DrawKart(batch, ui, page, extras.kart, now);
-        return batch.Draw(pixels);
+        const bool authored = HasKartChrome(extras.kartFrames) && !extras.licenceView.empty();
+        if (authored) {
+            batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
+            if (!batch.Draw(extras.kartFrames.data() + kKartNamedFrameBytes,
+                            kLicenceViewWidth, kLicenceViewHeight, true)) return false;
+        } else {
+            DrawChrome(batch, ui, 0);
+            if (!batch.Draw(pixels)) return false;
+        }
+#if MKW_PSP_NATIVE_DRIVE
+        if (extras.vehiclePreview &&
+            !extras.driverPreview->DrawSeated(*extras.vehiclePreview, extras.vehicleTicks, false, extras.drawBuffer))
+            return false;
+#endif
+        if (!DrawKartFrames(batch, page, extras, now)) return false;
+        DrawKart(batch, ui, page, extras, now);
+        if (!batch.Draw(pixels) || !DrawKartPortraits(batch, page, extras, now)) return false;
+        return !authored || DrawDetailsBack(batch, ui, extras.licenceView);
     }
     if (screen == MenuScreen::Driver) {
+        if (!extras.driverView.empty()) return DrawAuthoredDriver(batch, ui, page, extras);
         DrawChrome(batch, ui, 0);
         DrawDriver(batch, ui, page, extras.driver, now);
         return batch.Draw(pixels);
@@ -946,11 +1657,15 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
         return batch.Draw(pixels);
     }
     if (screen == MenuScreen::Drift) {
+        if (!extras.modeView.empty() && !extras.movieFrame.empty())
+            return DrawMode(batch, ui, extras, page.Focus()) && DrawDriftLight(batch, extras, page, now);
         if (!DrawDriftExamples(batch, ui.data() + kDriftStillOffset, extras.movieFrame, page, now)) return false;
         DrawChrome(batch, ui, 42);
         DrawDrift(batch, ui, page, now);
         return batch.Draw(pixels);
     }
+    if (screen == MenuScreen::Cup && !extras.modeView.empty())
+        return DrawAuthoredCourses(batch, ui, extras, page);
     const bool confirmation = screen == MenuScreen::Start;
     const bool authoredConfirmation = confirmation && !std::memcmp(ui.data(), "WCOKGU10", 8);
     // MenuEndConfirm changes the top label while the selected Cup stays behind it.
@@ -969,7 +1684,7 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
         const float u = icon == 8 ? 448 : 256 + icon * 32;
         const float v = icon == 8 ? 48 : 96;
         batch.Sprite(x - radius, y - radius - highlight * 2.88f,
-                     2 * radius, 2 * radius, u, v, 32, 32);
+                     2 * radius, 2 * radius, u, v, 32, 32, icon == 8 ? kDisabled : kWhite);
     }
 
     const unsigned label = 2 + page.Focus() * 5;
