@@ -37,15 +37,20 @@ for patch in kinoko-banana-action.patch kinoko-item-course-contact.patch     kin
     git -C "$kinoko" apply --reverse --check "$source_dir/$patch"
   fi
 done
+for patch in kinoko-psp-rsqrt.patch kinoko-psp-fused-math.patch; do
+  if ! git -C "$kinoko" apply --reverse --check "$source_dir/$patch" >/dev/null 2>&1; then
+    git -C "$kinoko" apply "$source_dir/$patch"
+  fi
+done
 cat > "$output/psp-toolchain.cmake" <<CMAKE
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR mips)
 set(CMAKE_CXX_COMPILER "$PSPDEV/bin/psp-g++")
-set(CMAKE_AR "$PSPDEV/bin/psp-ar")
-set(CMAKE_RANLIB "$PSPDEV/bin/psp-ranlib")
+set(CMAKE_AR "$PSPDEV/bin/psp-gcc-ar")
+set(CMAKE_RANLIB "$PSPDEV/bin/psp-gcc-ranlib")
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 CMAKE
 cmake -S "$kinoko" -B "$output" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   "-DCMAKE_TOOLCHAIN_FILE=$output/psp-toolchain.cmake" \
-  '-DCMAKE_CXX_FLAGS=-ffp-contract=off -ffunction-sections -fdata-sections -Wno-error'
+  '-DCMAKE_CXX_FLAGS=-ffp-contract=off -ffunction-sections -fdata-sections -flto=4 -Wno-error'
 cmake --build "$output" --target libkinoko
