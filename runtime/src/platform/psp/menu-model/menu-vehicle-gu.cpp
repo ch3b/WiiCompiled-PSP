@@ -115,8 +115,10 @@ size_t VehicleTextureBytes(const VehicleAssets& asset)
         if (texturesSeen[key]) return;
         texturesSeen.set(key);
         const auto& texture = asset.textures[layer.sampler[0]];
-        count += AlignedTextureBytes(Dimension(texture.width, layer.sampler[2]),
-                                     Dimension(texture.height, layer.sampler[3]), asset.texturePixelBytes);
+        for (unsigned mip = 0; mip <= texture.mipCount; ++mip)
+            count += AlignedTextureBytes(Dimension(std::max(1u, texture.width >> mip), layer.sampler[2]),
+                                         Dimension(std::max(1u, texture.height >> mip), layer.sampler[3]),
+                                         asset.texturePixelBytes);
     };
     for (const auto& part : std::span(asset.parts).first(asset.partCount)) {
         const auto& layer = BaseLayer(part);
@@ -139,22 +141,29 @@ bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint8_t> textureSt
     auto maskStorage = draw.maskVertices;
     std::array<const uint8_t*, TextureVariants> prepared{};
     const unsigned pixelBytes = asset.texturePixelBytes;
-    const auto prepareTexture = [&](const VehicleLayer& layer, unsigned width, unsigned height) {
+    const auto prepareTexture = [&](const VehicleLayer& layer) {
         auto& pixels = prepared[TextureKey(layer)];
         if (pixels) return pixels;
         const auto& texture = asset.textures[layer.sampler[0]];
         pixels = textureStorage.data();
-        const unsigned sourceRowBytes = texture.width * pixelBytes;
-        for (unsigned y = 0; y < height; ++y) {
-            const unsigned row = y < texture.height ? y : height - 1 - y;
-            auto* output = textureStorage.data() + y * width * pixelBytes;
-            std::memcpy(output, texture.pixels.data() + row * sourceRowBytes, sourceRowBytes);
-            for (unsigned x = texture.width; x < width; ++x)
-                std::memcpy(output + x * pixelBytes, output + (width - 1 - x) * pixelBytes, pixelBytes);
+        for (unsigned mip = 0; mip <= texture.mipCount; ++mip) {
+            const unsigned sourceWidth = std::max(1u, texture.width >> mip);
+            const unsigned sourceHeight = std::max(1u, texture.height >> mip);
+            const unsigned levelWidth = Dimension(sourceWidth, layer.sampler[2]);
+            const unsigned levelHeight = Dimension(sourceHeight, layer.sampler[3]);
+            const auto source = mip ? texture.mipPixels[mip - 1] : texture.pixels;
+            const unsigned sourceRowBytes = sourceWidth * pixelBytes;
+            for (unsigned y = 0; y < levelHeight; ++y) {
+                const unsigned row = y < sourceHeight ? y : levelHeight - 1 - y;
+                auto* output = textureStorage.data() + y * levelWidth * pixelBytes;
+                std::memcpy(output, source.data() + row * sourceRowBytes, sourceRowBytes);
+                for (unsigned x = sourceWidth; x < levelWidth; ++x)
+                    std::memcpy(output + x * pixelBytes, output + (levelWidth - 1 - x) * pixelBytes, pixelBytes);
+            }
+            const size_t bytes = AlignedTextureBytes(levelWidth, levelHeight, pixelBytes);
+            sceKernelDcacheWritebackRange(textureStorage.data(), bytes);
+            textureStorage = textureStorage.subspan(bytes);
         }
-        const size_t bytes = AlignedTextureBytes(width, height, pixelBytes);
-        sceKernelDcacheWritebackRange(textureStorage.data(), bytes);
-        textureStorage = textureStorage.subspan(bytes);
         return pixels;
     };
     draw.count = asset.partCount;
@@ -166,11 +175,14 @@ bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint8_t> textureSt
         const unsigned wrapU = layer.sampler[2], wrapV = layer.sampler[3];
         const unsigned width = Dimension(texture.width, wrapU), height = Dimension(texture.height, wrapV);
         if (width > 512 || height > 512) return false;
-        const auto* pixels = prepareTexture(layer, width, height);
+        const auto* pixels = prepareTexture(layer);
         auto& reflection = draw.reflections[i];
         reflection = {};
-        if (ReadReflection(asset, part, reflection))
-            reflection.pixels = prepareTexture(part.layers[1], reflection.width, reflection.height);
+        if (ReadReflection(asset, part, reflection)) {
+            const auto& layer = part.layers[1];
+            reflection.pixels = prepareTexture(layer);
+            if (layer.trilinear) reflection.mipCount = asset.textures[layer.sampler[0]].mipCount;
+        }
 
         const unsigned count = part.triangles * 3u;
         const unsigned format = pixelBytes == 4 ? GU_PSM_8888 : (texture.alpha ? GU_PSM_4444 : GU_PSM_5650);
@@ -180,7 +192,7 @@ bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint8_t> textureSt
         if (normalCoordinates && layer.matrixMode == 0 && !ReadEnvironmentTransform(layer, environment))
             return false;
         draw.parts[i] = {pixels, width, height, format, count, wrapU, wrapV,
-                         part.cull, normalCoordinates, bool(part.blend), !part.raster.empty(), environment};
+                         part.cull, layer.trilinear ? texture.mipCount : 0u, normalCoordinates, bool(part.blend), !part.raster.empty(), environment};
 
         const auto alpha = part.blend && reflection.pixels &&
                            reflection.material.finalAlphaSource == VehicleFinalAlpha::Constant
@@ -226,11 +238,21 @@ void CullVehiclePart(unsigned cull)
 }
 
 void BindTexture(const uint8_t* pixels, unsigned width, unsigned height, unsigned format,
-                 unsigned wrapU, unsigned wrapV)
+                 unsigned wrapU, unsigned wrapV, unsigned mipCount = 0)
 {
     sceGuEnable(GU_TEXTURE_2D);
-    sceGuTexMode(format, 0, 0, GU_FALSE);
+    sceGuTexMode(format, mipCount, 0, GU_FALSE);
     sceGuTexImage(0, width, height, width, pixels);
+    if (mipCount) {
+        sceGuTexLevelMode(GU_TEXTURE_AUTO, 0.0f);
+        sceGuTexFilter(GU_LINEAR_MIPMAP_LINEAR, GU_LINEAR);
+        for (unsigned mip = 1; mip <= mipCount; ++mip) {
+            pixels += AlignedTextureBytes(width, height, 4);
+            width = std::max(Dimension(1, wrapU), width >> 1);
+            height = std::max(Dimension(1, wrapV), height >> 1);
+            sceGuTexImage(mip, width, height, width, pixels);
+        }
+    }
     sceGuTexWrap(wrapU ? GU_REPEAT : GU_CLAMP, wrapV ? GU_REPEAT : GU_CLAMP);
 }
 
@@ -277,15 +299,16 @@ void DrawReflection(const VehicleDraw::Part& part, const VehicleDraw::Reflection
         sceGuTexFunc(GU_TFX_BLEND, GU_TCC_RGBA);
         sceGuTexFilter(GU_LINEAR, GU_LINEAR);
         sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 0);
-        BindTexture(part.pixels, part.width, part.height, part.format, part.uWrap, part.vWrap);
+        BindTexture(part.pixels, part.width, part.height, part.format, part.uWrap, part.vWrap, part.mipCount);
         DrawTriangles(vertices);
 
         sceGuDepthMask(GU_TRUE);
         sceGuDepthFunc(GU_EQUAL);
         sceGuBlendFunc(GU_ADD, GU_OTHER_COLOR, GU_FIX, 0, 0);
         sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+        sceGuTexFilter(GU_LINEAR, GU_LINEAR);
         BindTexture(reflection.pixels, reflection.width, reflection.height, GU_PSM_8888,
-                    reflection.uWrap, reflection.vWrap);
+                    reflection.uWrap, reflection.vWrap, reflection.mipCount);
         BindEnvironment(normalToUv, reflection.environment);
         DrawTriangles(vertices);
 
@@ -329,7 +352,7 @@ void DrawVehicle(const VehicleDraw& draw, const GuMatrix& normalToUv, const Vehi
         sceGuTexFilter(GU_LINEAR, GU_LINEAR);
         sceGuTexFunc(part.raster ? GU_TFX_MODULATE : GU_TFX_REPLACE,
                      hasReflection ? GU_TCC_RGB : GU_TCC_RGBA);
-        BindTexture(part.pixels, part.width, part.height, part.format, part.uWrap, part.vWrap);
+        BindTexture(part.pixels, part.width, part.height, part.format, part.uWrap, part.vWrap, part.mipCount);
         if (part.normalCoordinates) BindEnvironment(normalToUv, part.environment);
         else sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 0);
         DrawTriangles(vertices);

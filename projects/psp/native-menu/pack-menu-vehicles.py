@@ -3,6 +3,7 @@ from collections import Counter
 from pathlib import Path
 import runpy
 import struct
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
@@ -11,6 +12,7 @@ scene = source / "Assets/DATA/files/Scene/Model"
 course = runpy.run_path(str(Path(__file__).resolve().parents[1] / "native-course" / "pack-course.py"))
 extract, brres, np = (course[key] for key in ("EXTRACT", "Brres", "np"))
 pose = course["driver_pose"]
+texture_levels = runpy.run_path(str(Path(__file__).with_name("gx-texture-levels.py")))["texture_levels"]
 data = (source / "generated/data_sections_init_blobs/StaticR.bin").read_bytes()
 base = 0x805102e0
 
@@ -84,6 +86,7 @@ with TemporaryDirectory() as scratch:
     def pack_mesh(resource, model, filename, placement):
         textures = {texture.name: index for index, texture in enumerate(resource.textures)}
         parts = []
+        mip_textures = set()
         for polygon in model.objects:
             geometry = polygon.get_decoded()
             material = polygon.material
@@ -100,9 +103,12 @@ with TemporaryDirectory() as scratch:
             layers = []
             for layer in material.layers:
                 assert layer.map_mode in (0, 1), (model.name, polygon.name, layer.map_mode)
+                trilinear = layer.minfilter == 5 and resource.textures[textures[layer.name]].num_images > 1
+                if trilinear:
+                    mip_textures.add(layer.name)
                 layer_data = struct.pack("<8B5f", textures[layer.name], layer.map_mode,
                                          layer.uwrap, layer.vwrap, layer.coordinates,
-                                         bool(layer.normalize), layer.projection, matrix_mode,
+                                         bool(layer.normalize), layer.projection, matrix_mode | (0x80 if trilinear else 0),
                                          *layer.scale, *layer.translation, layer.rotation)
                 if layer.map_mode == 0:
                     uv = course["uv_for"](geometry, layer)
@@ -128,14 +134,23 @@ with TemporaryDirectory() as scratch:
                     "texture_swap_sel", "raster_swap_sel")))
             parts.append(part)
         with filename.open("wb") as out:
-            out.write(struct.pack("<8sHHI3f", b"WCMKART4", len(textures), len(parts), 0, *placement))
+            out.write(struct.pack("<8sHHI3f", b"WCMKART5", len(textures), len(parts), 0, *placement))
             for texture in resource.textures:
                 image = course["decode"](texture, decoder, scratch)
                 w, h = image.size
                 assert w <= 512 and h <= 512
                 alpha = int(np.asarray(image)[..., 3].min() < 255)
-                out.write(struct.pack("<HHB3x", w, h, alpha))
+                levels = list(texture_levels(texture))[1:8] if texture.name in mip_textures else []
+                out.write(struct.pack("<HHBB2x", w, h, alpha, len(levels)))
                 out.write(image.tobytes())
+                for width, height, pixels in levels:
+                    raw, rgba = scratch / "mip.gx", scratch / "mip.rgba"
+                    raw.write_bytes(pixels)
+                    subprocess.run([decoder, str(texture.format), str(width), str(height), raw, rgba], check=True)
+                    decoded = rgba.read_bytes()
+                    if len(decoded) != width * height * 4:
+                        raise ValueError(f"Unexpected decoded mip size for {texture.name}")
+                    out.write(decoded)
             for part in parts:
                 out.write(part)
         return sum(struct.unpack_from("<H", part, 2)[0] for part in parts)

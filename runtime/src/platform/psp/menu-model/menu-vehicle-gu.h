@@ -23,13 +23,13 @@ GuMatrix ComposeVehicleEnvironment(const GuMatrix& normalToUv, const VehicleTexT
 struct VehicleDraw {
     struct Part {
         const uint8_t* pixels{};
-        unsigned width{}, height{}, format{}, count{}, uWrap{}, vWrap{}, cull{};
+        unsigned width{}, height{}, format{}, count{}, uWrap{}, vWrap{}, cull{}, mipCount{};
         bool normalCoordinates{}, blend{}, raster{};
         VehicleTexTransform environment;
     };
     struct Reflection {
         const uint8_t* pixels{};
-        unsigned width{}, height{}, uWrap{}, vWrap{};
+        unsigned width{}, height{}, uWrap{}, vWrap{}, mipCount{};
         VehicleTexTransform environment;
         VehicleReflectionMaterial material;
     };

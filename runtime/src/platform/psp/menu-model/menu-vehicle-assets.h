@@ -9,6 +9,7 @@ namespace PspMenuPreview {
 struct VehicleLayer {
     TrophyBytes sampler, uv;
     unsigned matrixMode{};
+    bool trilinear{};
 };
 
 struct VehiclePart {
@@ -21,6 +22,8 @@ struct VehicleAssets {
     struct Texture {
         unsigned width{}, height{}, alpha{};
         TrophyBytes pixels;
+        std::array<TrophyBytes, 7> mipPixels;
+        unsigned mipCount{};
     };
     std::array<Texture, 64> textures;
     std::array<VehiclePart, 32> parts;
@@ -34,12 +37,13 @@ struct VehicleAssets {
     bool Read(TrophyBytes bytes)
     {
         TrophyReader mesh(bytes);
-        const bool hasRaster = bytes.size() >= 8 && !std::memcmp(bytes.data(), "WCMKART4", 8);
+        const bool hasMips = bytes.size() >= 8 && !std::memcmp(bytes.data(), "WCMKART5", 8);
+        const bool hasRaster = hasMips || (bytes.size() >= 8 && !std::memcmp(bytes.data(), "WCMKART4", 8));
         const bool hasMatrixMode = hasRaster ||
                                    (bytes.size() >= 8 && !std::memcmp(bytes.data(), "WCMKART3", 8));
         hasPlacement = hasMatrixMode ||
                        (bytes.size() >= 8 && !std::memcmp(bytes.data(), "WCMKART2", 8));
-        if (!mesh.Magic(hasRaster ? "WCMKART4" : hasMatrixMode ? "WCMKART3" :
+        if (!mesh.Magic(hasMips ? "WCMKART5" : hasRaster ? "WCMKART4" : hasMatrixMode ? "WCMKART3" :
                         hasPlacement ? "WCMKART2" : "WCMKART1"))
             return false;
         texturePixelBytes = hasMatrixMode ? 4 : 2;
@@ -62,6 +66,14 @@ struct VehicleAssets {
             if (padding.size() != 3 || !texture.width || texture.width > 512 ||
                 !texture.height || texture.height > 512 || texture.alpha > 1) return false;
             texture.pixels = mesh.Take(texture.width * texture.height * texturePixelBytes);
+            texture.mipCount = hasMips ? padding[0] : 0;
+            if (texture.pixels.empty() || texture.mipCount > texture.mipPixels.size()) return false;
+            for (unsigned mip = 0; mip < texture.mipCount; ++mip) {
+                const unsigned width = std::max(1u, texture.width >> (mip + 1));
+                const unsigned height = std::max(1u, texture.height >> (mip + 1));
+                texture.mipPixels[mip] = mesh.Take(width * height * texturePixelBytes);
+                if (texture.mipPixels[mip].empty()) return false;
+            }
         }
         for (auto& part : std::span(parts).first(partCount)) {
             part.vertices = mesh.U16();
@@ -91,7 +103,9 @@ struct VehicleAssets {
                 layer.sampler = mesh.Take(28);
                 if (layer.sampler.empty() || layer.sampler[0] >= textureCount || layer.sampler[1] > 1 ||
                     layer.sampler[2] > 2 || layer.sampler[3] > 2) return false;
-                layer.matrixMode = hasMatrixMode ? layer.sampler[7] : 0;
+                layer.matrixMode = hasMatrixMode ? layer.sampler[7] & (hasMips ? 0x7f : 0xff) : 0;
+                layer.trilinear = hasMips && (layer.sampler[7] & 0x80);
+                if (layer.trilinear && !textures[layer.sampler[0]].mipCount) return false;
                 if (layer.matrixMode > 2) return false;
                 layer.uv = layer.sampler[1] == 0 ? mesh.Take(corners * 8u) : TrophyBytes{};
             }
