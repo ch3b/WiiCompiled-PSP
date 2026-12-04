@@ -191,12 +191,15 @@ bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint8_t> textureSt
         VehicleTexTransform environment;
         if (normalCoordinates && layer.matrixMode == 0 && !ReadEnvironmentTransform(layer, environment))
             return false;
+        const int projectedAlpha = ProjectedVehicleAlpha(part);
         draw.parts[i] = {pixels, width, height, format, count, wrapU, wrapV,
-                         part.cull, layer.trilinear ? texture.mipCount : 0u, normalCoordinates, bool(part.blend), !part.raster.empty(), environment};
+                         part.cull, layer.trilinear ? texture.mipCount : 0u, normalCoordinates, bool(part.blend),
+                         !part.raster.empty(), projectedAlpha >= 0, environment};
 
-        const auto alpha = part.blend && reflection.pixels &&
-                           reflection.material.finalAlphaSource == VehicleFinalAlpha::Constant
-                           ? reflection.material.finalAlpha : 255u;
+        unsigned alpha = projectedAlpha >= 0 ? unsigned(projectedAlpha) : 255u;
+        if (part.blend && reflection.pixels &&
+            reflection.material.finalAlphaSource == VehicleFinalAlpha::Constant)
+            alpha = reflection.material.finalAlpha;
         TrophyReader indices(part.indices), normals(part.normals), uv(layer.uv), raster(part.raster);
         for (unsigned corner = 0; corner < count; ++corner) {
             auto& vertex = vertexStorage[corner];
@@ -381,7 +384,7 @@ void DrawVehicle(const VehicleDraw& draw, const GuMatrix& normalToUv, const Vehi
         }
         sceGuTexFilter(GU_LINEAR, GU_LINEAR);
         sceGuTexFunc(part.raster ? GU_TFX_MODULATE : GU_TFX_REPLACE,
-                     hasReflection ? GU_TCC_RGB : GU_TCC_RGBA);
+                     hasReflection || part.constantAlpha ? GU_TCC_RGB : GU_TCC_RGBA);
         BindTexture(part.pixels, part.width, part.height, part.format, part.uWrap, part.vWrap, part.mipCount);
         if (part.normalCoordinates) BindEnvironment(normalToUv, part.environment);
         else sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 0);

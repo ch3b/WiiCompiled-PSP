@@ -24,7 +24,7 @@ struct VehicleDraw {
     struct Part {
         const uint8_t* pixels{};
         unsigned width{}, height{}, format{}, count{}, uWrap{}, vWrap{}, cull{}, mipCount{};
-        bool normalCoordinates{}, blend{}, raster{};
+        bool normalCoordinates{}, blend{}, raster{}, constantAlpha{};
         VehicleTexTransform environment;
     };
     struct Reflection {

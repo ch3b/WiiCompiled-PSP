@@ -13,6 +13,24 @@ struct VehicleReflectionMaterial {
     VehicleReflectionStrength strength{};
 };
 
+// The projected translucent recipe selects Konst alpha in its sole stage.
+// The B input is unused because the interpolation factor is GX_CA_ZERO.
+inline int ProjectedVehicleAlpha(const VehiclePart& part)
+{
+    constexpr auto color = std::to_array<uint8_t>({10,8,2,4,2,0,1,1,0});
+    constexpr auto alpha = std::to_array<uint8_t>({7,7,0,0,1,0,0});
+    if (!part.blend || part.layerCount != 1 || part.stageCount != 1 || part.tev.size() != 25 ||
+        part.layers[0].sampler.size() != 28 || part.layers[0].sampler[1] != 1 ||
+        part.registers.size() != 40 || part.tev[0] != 0 || part.tev[1] != 0 ||
+        std::memcmp(part.tev.data() + 4, color.data(), color.size()) != 0 ||
+        part.tev[14] != 6 || (part.tev[15] != 1 && part.tev[15] != 7) ||
+        std::memcmp(part.tev.data() + 16, alpha.data(), alpha.size()) != 0 ||
+        part.tev[23] != 0 || part.tev[24] != 0)
+        return -1;
+    const unsigned selector = part.tev[13];
+    return selector >= 28 && selector <= 31 ? part.registers[27 + 4 * (selector - 28)] : -1;
+}
+
 // The authored material keeps stage 0 alpha as the mask for additive stage 1.
 // Only match the full pair of TEV operations for which this pass is valid.
 inline bool DecodeVehicleReflection(const VehiclePart& part, VehicleReflectionMaterial& material)
@@ -71,7 +89,7 @@ inline bool DecodeVehicleReflection(const VehiclePart& part, VehicleReflectionMa
     const bool lerpUsesTexture = environment[5] == 1 && environment[6] == 8;
     if ((!lerpUsesMask && !lerpUsesTexture) || environment[4] != 15 ||
         !same(environment.subspan(7, 6), std::to_array<uint8_t>({0,0,0,1,0,0})) ||
-        !same(environment.subspan(15, 8), std::to_array<uint8_t>({7,7,7,0,0,1,0,0})) ||
+        !same(environment.subspan(15, 8), std::to_array<uint8_t>({7,7,0,0,1,0,0})) ||
         !constantAlpha(base[13], material.maskScale))
         return false;
     switch (environment[14]) {
