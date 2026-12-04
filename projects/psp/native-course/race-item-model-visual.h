@@ -68,6 +68,8 @@ public:
                 return false;
         }
         sceKernelDcacheWritebackRange(data.get(), h.size);
+        vertices_ = {};
+        instances_ = 0;
         bytes_ = std::move(data);
         partCount_ = h.parts;
         vertexCount_ = vertexCount;
@@ -80,30 +82,35 @@ public:
                   unsigned animation = ClipCount, float frame = 0.f)
     {
         if (!bytes_ || instances_ >= MaxInstances) return 0;
-        auto& buffer = vertices_[instances_++];
+        // Static parts can share vertices because the GU receives the transform per instance.
+        auto& buffer = vertices_[ClipCount ? instances_ : 0];
+        ++instances_;
+        const bool needsVertices = !buffer || ClipCount;
         if (!buffer) {
             buffer.reset(static_cast<uint8_t*>(memalign(64, vertexCount_ * sizeof(Vertex))));
             if (!buffer) return 0;
         }
 
-        std::array<typename Rig::Matrix, Rig::MaxBones> skin;
-        bool useSkin = false;
-        if constexpr (ClipCount)
-            useSkin = animation < ClipCount && rig_.Sample(Clip<ClipCount>{animation}, frame, skin);
-        auto* dest = reinterpret_cast<Vertex*>(buffer.get());
-        for (const auto& part : std::span(parts_).first(partCount_)) {
-            const auto* source = reinterpret_cast<const SourceVertex*>(bytes_.get() + part.offset);
-            for (const auto& vertex : std::span(source, part.count)) {
-                auto point = vertex.point, normal = vertex.normal;
-                if (useSkin) {
-                    const auto& matrix = skin[vertex.bone];
-                    point = matrix.multVector33(point) + typename Rig::Vector{matrix[0, 3], matrix[1, 3], matrix[2, 3]} * .01f;
-                    normal = matrix.multVector33(normal);
+        if (needsVertices) {
+            std::array<typename Rig::Matrix, Rig::MaxBones> skin;
+            bool useSkin = false;
+            if constexpr (ClipCount)
+                useSkin = animation < ClipCount && rig_.Sample(Clip<ClipCount>{animation}, frame, skin);
+            auto* dest = reinterpret_cast<Vertex*>(buffer.get());
+            for (const auto& part : std::span(parts_).first(partCount_)) {
+                const auto* source = reinterpret_cast<const SourceVertex*>(bytes_.get() + part.offset);
+                for (const auto& vertex : std::span(source, part.count)) {
+                    auto point = vertex.point, normal = vertex.normal;
+                    if (useSkin) {
+                        const auto& matrix = skin[vertex.bone];
+                        point = matrix.multVector33(point) + typename Rig::Vector{matrix[0, 3], matrix[1, 3], matrix[2, 3]} * .01f;
+                        normal = matrix.multVector33(normal);
+                    }
+                    *dest++ = {vertex.u, vertex.v, vertex.rgba, normal, point};
                 }
-                *dest++ = {vertex.u, vertex.v, vertex.rgba, normal, point};
             }
+            sceKernelDcacheWritebackRange(buffer.get(), vertexCount_ * sizeof(Vertex));
         }
-        sceKernelDcacheWritebackRange(buffer.get(), vertexCount_ * sizeof(Vertex));
 
         const float s = pose.scale;
         ScePspFMatrix4 matrix{{pose.right.x * s, pose.right.y * s, pose.right.z * s, 0},
