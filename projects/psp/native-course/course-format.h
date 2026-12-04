@@ -3,6 +3,18 @@
 #include <cstdint>
 
 inline constexpr uint32_t CourseBatchKartStrip = 1u << 30;
+inline constexpr uint32_t CourseBatchKart = 1u << 20;
+
+constexpr bool CourseIsKartStrip(uint32_t material)
+{
+    constexpr uint32_t mask = CourseBatchKart | CourseBatchKartStrip;
+    return (material & mask) == mask;
+}
+
+constexpr uint32_t CourseDrawMaterial(uint32_t material)
+{
+    return CourseIsKartStrip(material) ? material & ~CourseBatchKartStrip : material;
+}
 
 struct CourseHeader {
     char version[8];

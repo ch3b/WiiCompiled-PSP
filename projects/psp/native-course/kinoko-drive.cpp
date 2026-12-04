@@ -45,6 +45,10 @@
 #include <pspkernel.h>
 
 namespace {
+#if MKW_PSP_CLOUD_BATCH || MKW_PSP_BULLET_BATCH || MKW_PSP_POWER_BATCH
+GrandPrixItems* kartContactItems = nullptr;
+#endif
+
 namespace EGG = Kinoko::EGG;
 namespace Host = Kinoko::Host;
 namespace Kart = Kinoko::Kart;
@@ -297,6 +301,15 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
         if (MKW_PSP_RACE_BENCH) karts->setKartContactEffectSink([](Kinoko::u8 owner, Kinoko::u8 other,
                 const Kinoko::EGG::Vector3f&) {
             RaceLog("ordered-contact owner=%u other=%u\n", unsigned(owner), unsigned(other));
+#if MKW_PSP_POWER_BATCH
+            if (kartContactItems) kartContactItems->OnStarKartContact(owner, other);
+#endif
+#if MKW_PSP_CLOUD_BATCH
+            if (kartContactItems) kartContactItems->OnCloudKartContact(owner, other);
+#endif
+#if MKW_PSP_BULLET_BATCH
+            if (kartContactItems) kartContactItems->OnBulletKartContact(owner, other);
+#endif
         });
     }
 #endif
@@ -770,7 +783,13 @@ void KinokoDrive::Step(const SceCtrlData& input)
 #if MKW_PSP_RACE_BENCH
     const auto previousItems = mushrooms_;
 #endif
+#if MKW_PSP_CLOUD_BATCH || MKW_PSP_BULLET_BATCH || MKW_PSP_POWER_BATCH
+    kartContactItems = grandPrix_ && state_.stage == 2 ? &courseItems_ : nullptr;
+#endif
     scene_->calc();
+#if MKW_PSP_CLOUD_BATCH || MKW_PSP_BULLET_BATCH || MKW_PSP_POWER_BATCH
+    kartContactItems = nullptr;
+#endif
 #if MKW_PSP_RACE_BENCH
     if (manualCpuProbe_) {
         const auto& status = Kart::KartObjectManager::Instance()->object(1)->status();
@@ -819,8 +838,12 @@ void KinokoDrive::Step(const SceCtrlData& input)
 #endif
     UpdateKartMotion(*karts->object(0), 0);
     if (hasRival_ || orderedField_) UpdateKartMotion(*karts->object(1), 1);
-    if (grandPrix_ && state_.stage == 2)
-        courseItems_.Step(raceTimeMs_, racerOrder_);
+    if (grandPrix_ && state_.stage == 2) {
+        std::array<unsigned, 12> itemPlaces{};
+        for (unsigned slot = 0; slot < racerCount_; ++slot)
+            itemPlaces[slot] = RacerPlace(slot);
+        courseItems_.Step(*karts->object(0), raceTimeMs_, place_, std::span(itemPlaces).first(racerCount_));
+    }
 }
 
 #if MKW_PSP_RACE_BENCH
@@ -1117,6 +1140,22 @@ ScePspFMatrix4 KinokoDrive::Model(unsigned player) const
             {pose[0, 2], pose[1, 2], pose[2, 2], 0},
             {pose[0, 3] * WiiToPsp, pose[1, 3] * WiiToPsp, pose[2, 3] * WiiToPsp, 1}};
 }
+
+#if MKW_PSP_BULLET_BATCH
+ScePspFMatrix4 KinokoDrive::BulletModel(unsigned player) const
+{
+    const auto* kart = Kart::KartObjectManager::Instance()->object(player);
+    auto model = Model(player);
+    const auto up = courseItems_.BulletModelUp(player);
+    // 8059BE8C uses the full physics rotation but offsets the model
+    // origin by the difference from the vehicle BSP's initial height.
+    const float offset = (150.f - kart->bsp().initialYPos) * WiiToPsp;
+    model.w.x += up.x * offset;
+    model.w.y += up.y * offset;
+    model.w.z += up.z * offset;
+    return model;
+}
+#endif
 
 ScePspFMatrix4 KinokoDrive::Wheel(unsigned index, unsigned player) const
 {

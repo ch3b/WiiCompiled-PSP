@@ -9,7 +9,7 @@ diff --git a/source/egg/math/Math.hh b/source/egg/math/Math.hh
  #include <cmath>
  
  namespace Kinoko {
-@@ -28,10 +29,66 @@
+@@ -28,10 +29,75 @@
      return std::bit_cast<f64>(bits);
  }
  
@@ -27,9 +27,18 @@ diff --git a/source/egg/math/Math.hh b/source/egg/math/Math.hh
 +    if ((c & 0x7fffffff) == 0 && ea && ea < 255 && eb && eb < 255 &&
 +            ea + eb >= 130 && ea + eb <= 379) return x * y;
 +    if (ea && ea < 255 && eb && eb < 255 && ec && ec < 255) {
++        // A unit multiply is exact. At these exponents a nonzero
++        // cancellation result stays normal on a flush-to-zero FPU.
++        if (ec >= 25 && eb >= 25 && (a & 0x7fffffffu) == 0x3f800000u)
++            return a >> 31 ? z - y : z + y;
++        if (ec >= 25 && ea >= 25 && (b & 0x7fffffffu) == 0x3f800000u)
++            return b >> 31 ? z - x : z + x;
 +        const int productScale = static_cast<int>(ea + eb) - 300;
 +        const int addendScale = static_cast<int>(ec) - 150;
 +        const int offset = addendScale - productScale;
++        // The 48-bit product is smaller than one quarter of the addend's
++        // binary32 ULP, below the lower midpoint at a power of two.
++        if (offset >= 51) return z;
 +        if (offset >= -13 && offset <= 37) {
 +            // Each significand has at most 24 bits. These shifts keep the
 +            // signed sum within 62 bits, including cancellation cases.

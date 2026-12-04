@@ -182,7 +182,7 @@ Loaded Load(Storage& storage, std::span<const RacerPair> field, size_t capacity,
             destinations[texture.offset] = 0;
         }
         for (auto& batch : partBatches) {
-            const bool strip = batch.material & CourseBatchKartStrip;
+            const bool strip = CourseIsKartStrip(batch.material);
             if (batch.vertices >= chunks.size() || batch.indices >= chunks.size() ||
                 (batch.material & 0xffff) >= partTextures.size() ||
                 bool(batch.material & Kart) != bool(slot) ||
@@ -292,7 +292,7 @@ Loaded Load(Storage& storage, std::span<const RacerPair> field, size_t capacity,
     });
     if (parcelBatches.empty()) {
         std::sort(models.begin(), models.end(), [](const auto& a, const auto& b) {
-            return (a.material & ~CourseBatchKartStrip) < (b.material & ~CourseBatchKartStrip);
+            return CourseDrawMaterial(a.material) < CourseDrawMaterial(b.material);
         });
     } else {
         std::fill_n(parcelBatches.begin(), sceneCount, NoParcelBatch);

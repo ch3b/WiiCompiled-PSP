@@ -1,0 +1,31 @@
+--- a/source/game/field/CollisionDirector.hh
++++ b/source/game/field/CollisionDirector.hh
+@@ -105,6 +105,9 @@
+
+     /// @beginPublicColCheckFuncs
+
++    [[nodiscard]] bool checkSpherePartial(f32 radius, const EGG::Vector3f &pos,
++            const EGG::Vector3f &prevPos, KCLTypeMask mask, CollisionInfoPartial *info,
++            KCLTypeMask *maskOut, u32 timeOffset);
+     [[nodiscard]] bool checkSpherePartialPush(f32 radius, const EGG::Vector3f &pos,
+             const EGG::Vector3f &prevPos, KCLTypeMask mask, CollisionInfoPartial *info,
+             KCLTypeMask *maskOut, u32 timeOffset);
+--- a/source/game/field/CollisionDirector.cc
++++ b/source/game/field/CollisionDirector.cc
+@@ -4,6 +4,16 @@
+ #include "game/field/ObjectDrivableDirector.hh"
+
+ namespace Kinoko::Field {
++
++/// @addr{0x8078F140}
++/// @brief Queries course and drivable-object collision without pushing a cache entry.
++bool CollisionDirector::checkSpherePartial(f32 radius, const EGG::Vector3f &pos,
++        const EGG::Vector3f &prevPos, KCLTypeMask mask, CollisionInfoPartial *info,
++        KCLTypeMask *maskOut, u32 timeOffset) {
++    return checkSphereImpl<CollisionInfoPartial>(radius, pos, prevPos, mask, info, maskOut,
++            timeOffset, &CourseColMgr::checkSpherePartial,
++            &ObjectDrivableDirector::checkSpherePartial, false, false);
++}
+
+ /// @addr{0x8078F320}
+ /// @brief Checks collision between a sphere and course KCL and object collision, writing

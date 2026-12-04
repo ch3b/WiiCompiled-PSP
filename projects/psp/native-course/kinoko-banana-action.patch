@@ -1,0 +1,51 @@
+--- a/source/game/kart/KartAction.cc
++++ b/source/game/kart/KartAction.cc
+@@ -415,6 +415,11 @@
+  *     START FUNCTIONS
+  * ================================ */
+
++/// @addr{0x80567F68}
++void KartAction::startBananaSpin() {
++    startRotation(1);
++}
++
+ /// @addr{0x80567FB4}
+ /// @brief Called when the kart begins to spin out and rotates 720 degrees
+ /// @details Calls @ref startRotation() to initiate the spin rotation.
+--- a/source/game/kart/KartAction.hh
++++ b/source/game/kart/KartAction.hh
+@@ -134,6 +134,7 @@
+      *     START FUNCTIONS
+      * ================================ */
+
++    void startBananaSpin();
+     void startSpinTwice();
+     void startSmallLaunch();
+     void startActionAwayFlipOnce();
+@@ -244,7 +245,7 @@
+     /// @addr{0x808B4D40}
+     /// @brief Function pointers for each action's start function, indexed by the Action enum
+     static constexpr std::array<StartActionFunc, MAX_ACTION> ON_START = {{
+-            nullptr,                               ///< @ref Action::SpinOnce
++            &KartAction::startBananaSpin,                               ///< @ref Action::SpinOnce
+             &KartAction::startSpinTwice,           ///< @ref Action::SpinTwice
+             &KartAction::startSmallLaunch,         ///< @ref Action::ForwardLaunch
+             &KartAction::startActionAwayFlipOnce,  ///< @ref Action::AwayFlipOnce
+@@ -267,7 +268,7 @@
+     /// @addr{0x808B4E18}
+     /// @brief Pointers for each action's per-frame calc function, indexed by the Action enum
+     static constexpr std::array<CalcActionFunc, MAX_ACTION> ON_CALC = {{
+-            nullptr,                              ///< @ref Action::SpinOnce
++            &KartAction::calcSpin,                              ///< @ref Action::SpinOnce
+             &KartAction::calcSpin,                ///< @ref Action::SpinTwice
+             &KartAction::calcLaunchAction,        ///< @ref Action::ForwardLaunch
+             &KartAction::calcLaunchAction,        ///< @ref Action::AwayFlipOnce
+@@ -290,7 +291,7 @@
+     /// @addr{0x808B4EF0}
+     /// @brief Function pointers for each action's end function, indexed by the Action enum
+     static constexpr std::array<EndActionFunc, MAX_ACTION> ON_END = {{
+-            nullptr,                      ///< @ref Action::SpinOnce
++            &KartAction::endSpin,                      ///< @ref Action::SpinOnce
+             &KartAction::endSpin,         ///< @ref Action::SpinTwice
+             &KartAction::endLaunchAction, ///< @ref Action::ForwardLaunch
+             &KartAction::endLaunchAction, ///< @ref Action::AwayFlipOnce

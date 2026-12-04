@@ -480,7 +480,6 @@ private:
         request_.mixedVehicles = Profile().Unlocked(30) || Profile().Unlocked(31);
     }
 
-
     uint32_t LicenceDrivers() const
     {
         constexpr unsigned lockedIds[] = {5, 13, 4, 12, 18, 20, 15, 17, 22, 19, 21, 23};
@@ -504,13 +503,16 @@ private:
         return engine >= 2 || (ClassOptions() & (1u << engine));
     }
 
+    bool VehicleInClass(unsigned engine, unsigned vehicle) const
+    {
+        return (MixedClass(engine) || vehicle / 18 == engine) && KartUnlocked(vehicle);
+    }
+
     uint64_t EligibleOpponentVehicles(unsigned engine) const
     {
         uint64_t available = 0;
-        for (unsigned vehicle = 0; vehicle < 36; ++vehicle) {
-            if ((MixedClass(engine) || vehicle / 18 == engine) && KartUnlocked(vehicle))
-                available |= uint64_t{1} << vehicle;
-        }
+        for (unsigned vehicle = 0; vehicle < 36; ++vehicle)
+            if (VehicleInClass(engine, vehicle)) available |= uint64_t{1} << vehicle;
         return available;
     }
 
@@ -522,8 +524,7 @@ private:
         for (unsigned driver = 0; driver < std::size(PspRaceDriverWeights); ++driver) {
             if (!(available & (1u << driver))) continue;
             for (unsigned vehicle = PspRaceDriverWeights[driver]; vehicle < 36; vehicle += 3) {
-                if ((MixedClass(engine) || vehicle / 18 == engine) &&
-                    KartUnlocked(vehicle) && roster_.Has(driver, vehicle)) {
+                if (VehicleInClass(engine, vehicle) && roster_.Has(driver, vehicle)) {
                     drivers |= 1u << driver;
                     break;
                 }

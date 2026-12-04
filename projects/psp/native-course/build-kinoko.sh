@@ -17,7 +17,7 @@ if [[ $(git -C "$kinoko" rev-parse HEAD) != "$revision" ]]; then
   exit 2
 fi
 ordered_patch="$source_dir/kinoko-ordered-gp.patch"
-if ! git -C "$kinoko" apply --reverse --check "$ordered_patch" >/dev/null 2>&1; then
+if ! git -C "$kinoko" apply --reverse --check -C0 "$ordered_patch" >/dev/null 2>&1; then
   for patch in kinoko-psp.patch kinoko-rival.patch kinoko-race-rng.patch \
     kinoko-item-input.patch kinoko-indexed-item-clears.patch kinoko-raw-stick.patch \
     kinoko-finish-latch.patch kinoko-pow.patch kinoko-farm-poses.patch; do
@@ -30,6 +30,13 @@ if ! git -C "$kinoko" apply --reverse --check "$ordered_patch" >/dev/null 2>&1; 
   git -C "$kinoko" apply --check "$ordered_patch"
   git -C "$kinoko" apply "$ordered_patch"
 fi
+for patch in kinoko-banana-action.patch kinoko-item-course-contact.patch     kinoko-race-item-movement.patch kinoko-item-kart-hull.patch; do
+  if git -C "$kinoko" apply --check "$source_dir/$patch" >/dev/null 2>&1; then
+    git -C "$kinoko" apply "$source_dir/$patch"
+  else
+    git -C "$kinoko" apply --reverse --check "$source_dir/$patch"
+  fi
+done
 for patch in kinoko-gorge-poses.patch kinoko-psp-rsqrt.patch kinoko-psp-fused-math.patch; do
   if ! git -C "$kinoko" apply --reverse --check "$source_dir/$patch" >/dev/null 2>&1; then
     git -C "$kinoko" apply "$source_dir/$patch"

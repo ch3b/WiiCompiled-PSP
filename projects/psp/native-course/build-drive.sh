@@ -2,6 +2,7 @@
 set -euo pipefail
 if [[ $# != 5 ]]; then
   printf 'Usage: %s beginner_course.szs mdf_kart-lg.szs Common.szs menu-pack-directory output-directory\n' "$0" >&2
+  printf 'Use PSP_ITEMS_RESOURCES=/path/to/native-item-resources for the combined Items preview.\n' >&2
   printf 'Optional: PSP_KART_ROSTER=/path/to/roster.txt for extra driver/vehicle archives with Kinoko.\n' >&2
   printf 'Use PSP_KART_BANK=1 to build the full stock roster, or use both options for a subset.\n' >&2
   printf 'Use PSP_ORDERED_GP=1 with Kinoko and PSP_KART_BANK=1 for 12 racers in the opening GP race.\n' >&2
@@ -45,6 +46,7 @@ if [[ ${PSP_ORDERED_GP:-0} == 1 ]]; then
 fi
 physics="$source_dir/driving.cpp"
 extra_libs=
+item_audio_lib=
 extra_sources=()
 art_options=()
 manifest=(EBOOT.PBP course.psp {cup,driver,kart,licence,mii,start}.ui)
@@ -70,6 +72,10 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
   fi
   physics="$source_dir/kinoko-drive.cpp"
   extra_sources+=("$source_dir/grand-prix-items.cpp")
+  if [[ -n ${PSP_ITEM_BANANA_DOL:-} ]]; then
+    "${PYTHON:-python3}" "$source_dir/pack-item-sine.py" "$PSP_ITEM_BANANA_DOL" "$dest/item-sine.bin"
+    manifest+=(item-sine.bin)
+  fi
   if [[ ${PSP_FARM_ACTORS:-0} == 1 || ${PSP_GORGE_ACTORS:-0} == 1 ]]; then
     cxx+=(-DMKW_PSP_COURSE_ACTORS=1 "-DMKW_PSP_FARM_ACTORS=${PSP_FARM_ACTORS:-0}"
           "-DMKW_PSP_GORGE_ACTORS=${PSP_GORGE_ACTORS:-0}")
@@ -167,6 +173,25 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
     esac
   done
 fi
+if [[ -n ${PSP_ITEMS_RESOURCES:-} ]]; then
+  : "${KINOKO_SOURCE:?Set KINOKO_SOURCE for native Items}"
+  cxx+=(-DMKW_PSP_ITEM_AUDIO=1 -DMKW_PSP_OTHER_ITEM_VISUALS=1 -DMKW_PSP_HIGH_ITEM_BOX=1
+        -DMKW_PSP_PICKUP_FX=1 -DMKW_PSP_BULLET_BATCH=1 -DMKW_PSP_BLUE_SHELL_BATCH=1
+        -DMKW_PSP_SHELL_BATCH=1 -DMKW_PSP_SHELL_KART_HULL=1 -DMKW_PSP_POWER_BATCH=1
+        -DMKW_PSP_THROWABLE_BATCH=1 -DMKW_PSP_BLOOPER_BATCH=1 -DMKW_PSP_TRIPLE_BANANA_BATCH=1
+        -DMKW_PSP_CLOUD_BATCH=1)
+  extra_sources+=("$source_dir/item-actors/native-item-contact.cpp")
+  item_audio_lib=-lpspaudio
+  item_resources=(audio-item-{envelopes,instruments,sequences,spatial,stream,waves}.psp
+                  audio-roulette-{instruments,waves}.psp
+                  banana.psp blooper-ink.psp bomb.psp bombCore.psp gesso.psp
+                  item-sine.bin itemBoxNise.psp itembox-{distant,high}.psp kart_killer.psp
+                  koura_{green,red}.psp kumo.psp pickup-textures.psp pickup.ef togezo_koura.psp)
+  for resource in "${item_resources[@]}"; do
+    cp "$PSP_ITEMS_RESOURCES/$resource" "$dest/$resource"
+    if [[ " ${manifest[*]} " != *" $resource "* ]]; then manifest+=("$resource"); fi
+  done
+fi
 objects=()
 for unit in "$source_dir/"{drive-main,preview}.cpp "$physics" "${extra_sources[@]}" "$source_dir/../native-menu/native-boot.cpp" \
             "$platform/"{psp_native_cup_state,psp_native_cup_page}.cpp; do
@@ -176,5 +201,5 @@ for unit in "$source_dir/"{drive-main,preview}.cpp "$physics" "${extra_sources[@
 done
 make -C "$dest" -f "$root/projects/psp/Makefile" TARGET=luigi-drive "OBJS=${objects[*]}" \
   "PSP_EBOOT_TITLE=${PSP_EBOOT_TITLE:-WiiCompiled PSP - Luigi Driving}" \
-  "LIBS=$extra_libs -lpspdebug -lpspgum -lpspgu -lpspvfpu -lpspdisplay -lpspge -lpspctrl -lpsppower -lstdc++ -lm"
+  "LIBS=$extra_libs -lpspdebug -lpspgum -lpspgu -lpspvfpu -lpspdisplay -lpspge -lpspctrl $item_audio_lib -lpsppower -lstdc++ -lm"
 (cd "$dest" && shasum -a 256 "${manifest[@]}" > package.sha256)

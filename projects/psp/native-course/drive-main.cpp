@@ -13,8 +13,10 @@
 
 PSP_MODULE_INFO(WiiCompiledDrive, PSP_MODULE_USER, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
+PSP_MAIN_THREAD_STACK_SIZE_KB(384);
 
 extern "C" int PspMenuBoot();
+extern "C" void __psp_free_heap();
 
 namespace {
 std::atomic<bool> homeExitRequested{false};
@@ -104,15 +106,10 @@ int main(int argc, char* argv[])
         pspDebugScreenInit();
         pspDebugScreenSetTextColor(0xffffffff);
         pspDebugScreenPrintf("WiiCompiled PSP\n\nGame closed. PSPLINK is ready.\n");
-        // PSPLINK hooks ExitGame and resets its whole session. Unload this module alone.
-        const auto unloaded = sceKernelStopUnloadSelfModule(0, nullptr, nullptr, nullptr);
-        if (unloaded < 0) {
-            if (auto* log = std::fopen("home-exit.log", "a")) {
-                std::fprintf(log, "Host module unload returned 0x%08x\n", unsigned(unloaded));
-                std::fclose(log);
-            }
-        }
-        // Returning through the SDK startup code can call ExitGame again.
+        // Self-unload bypasses the SDK exit handlers. Release newlib's
+        // partition block after the final stdio call and before unloading.
+        __psp_free_heap();
+        sceKernelStopUnloadSelfModule(0, nullptr, nullptr, nullptr);
         sceKernelExitDeleteThread(result);
         return result;
     }
