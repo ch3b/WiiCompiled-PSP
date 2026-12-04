@@ -24,11 +24,13 @@ def pack(ui, output, *, read_archive):
                                        tuple(f"Button{i}".encode() for i in range(8))))
     courses = list(menu["controls"](single["control/ctrl/CupSelectCourse.brctr"],
                                     tuple(f"Course{i}".encode() for i in range(4))))
+    movie_anchor, _ = menu["controls"](single["control/ctrl/CourseSelectMovie.brctr"],
+                                       (b"RaceCupMovie", b"BattleCupMovie"))
     page = new_page()
     back = page.layout(single, "bg/blyt/bg.brlyt", menu["IDENTITY"], (b"black_parts", b"line0"))
     back.extend(menu["_licence"]["chrome"](title, canvas, image))
     background = menu["raster"](back, page.bounds, menu["WIDTH"], menu["HEIGHT"], opaque=True)
-    header = struct.pack("<8sI", b"WCCUPV02", len(CUPS)).ljust(menu["HEADER"], b"\0")
+    header = struct.pack("<8sI", b"WCCUPV03", len(CUPS)).ljust(menu["HEADER"], b"\0")
 
     def on_canvas(anchor, local):
         x, y, sx, sy = menu["compose"](anchor, local)
@@ -43,6 +45,9 @@ def pack(ui, output, *, read_archive):
             title_pane = menu["first_control"](title, "bg/ctrl/MenuObiTitleText.brctr",
                                              b"MenuObiTitleText", page)
             page.text(title, "bg/blyt/obi_top_text.brlyt", title_pane, b"text", labels[3404])
+            film = menu["compose"](cup_root, movie_anchor)
+            page.movie(single, "control/blyt/common_w089_course_big_movie.brlyt",
+                       page.on_canvas(film), b"black_base", (0, 0, 1, 1))
             icons = []
             for index, position in enumerate(cup_buttons):
                 style = "common_w010_cup"
@@ -54,14 +59,15 @@ def pack(ui, output, *, read_archive):
                 page.frame(single, path, transform, inner[0])
                 icon, = page.layout(single, path, transform, (b"icon",))
                 icons.append(page.pixels(icon[0], 480, 272))
+                if index == focus:
+                    for pane in (b"text_shadow", b"text"):
+                        page.text(single, path, transform, pane, labels[9200 + index])
             path = "control/blyt/common_w137_course_movie_text_only.brlyt"
             for track, position in zip(tracks, courses, strict=True):
                 transform = on_canvas(course_root, position)
-                page.layers.extend(page.layout(single, path, transform,
-                                  (b"black_base", b"fuchi_black", b"fuchi_pattern")))
                 for pane in (b"text_shadow", b"text"):
                     page.text(single, path, transform, pane, labels[9300 + track])
             state = bytearray(page.state())
             for index, icon in enumerate(icons):
-                struct.pack_into("<4f", state, 4 + 16 * index, *icon)
+                struct.pack_into("<4f", state, 128 + 16 * index, *icon)
             stream.write(state)

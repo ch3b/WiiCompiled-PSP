@@ -459,7 +459,7 @@ def pack_drift(ui, output, *, read_archive):
             stream.write(page.state())
 
 
-def pack_grand_prix_views(ui, output, guest_portraits=None, decoder=None):
+def pack_grand_prix_views(ui, output, guest_portraits=None, decoder=None, course_movies=False):
     read_archive = cache(extract)
     pack_driver = runpy.run_path(str(_here / "pack-driver-page.py"))["pack"]
     pages = (
@@ -478,6 +478,9 @@ def pack_grand_prix_views(ui, output, guest_portraits=None, decoder=None):
         pack_kart(ui, stage / "kart-frames.view", read_archive=read_archive)
         pack_course = runpy.run_path(str(_here / "pack-course-page.py"))["pack"]
         pack_course(ui, stage / "cup.view", read_archive=read_archive)
+        if course_movies:
+            pack_cup_movie = runpy.run_path(str(_here / "pack-cup-movie.py"))["pack"]
+            pack_cup_movie(ui.parent.parent / "thp/course/cup_select.thp", stage)
         with TemporaryDirectory() as intermediate:
             icons = Path(intermediate) / "cup.atlas"
             subprocess.run(["sh", _here / "build-cup-atlas.sh", ui / "MenuSingle.szs", icons],
@@ -506,11 +509,14 @@ if __name__ == "__main__":
     mode.add_argument("--batch", action="store_true", help="cook Grand Prix views into an output directory")
     parser.add_argument("--guest-portraits", type=Path, help="WiiCompiled guest capture directory")
     parser.add_argument("--decode-texture", type=Path, help="native host texture decoder")
+    parser.add_argument("--course-movies", action="store_true", help="include all eight course preview videos")
     args = parser.parse_args()
+    if args.course_movies and not args.batch:
+        parser.error("--course-movies requires --batch")
     if (args.guest_portraits or args.decode_texture) and not (
             args.batch and args.guest_portraits and args.decode_texture):
         parser.error("guest portraits require --batch, --guest-portraits and --decode-texture")
     if args.batch:
-        pack_grand_prix_views(args.ui, args.output, args.guest_portraits, args.decode_texture)
+        pack_grand_prix_views(args.ui, args.output, args.guest_portraits, args.decode_texture, args.course_movies)
     else:
         pack(args.ui, args.output, args.single_player, args.class_rows)

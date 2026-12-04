@@ -817,13 +817,14 @@ bool DrawAuthoredCourses(Batch& batch, std::span<const uint8_t> ui,
 {
     const auto* background = extras.modeView.data() + kModeViewHeader;
     const auto* state = ModeState(extras.modeView, page.Focus());
-    for (const auto* layer : {background, state + kModeStateHeader}) {
-        batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
-        if (!batch.Draw(layer, kLicenceViewWidth, kLicenceViewHeight, true)) return false;
-    }
+    batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
+    if (!batch.Draw(background, kLicenceViewWidth, kLicenceViewHeight, true) ||
+        (ModeWord(state) && !DrawModeFilm(state, extras.movieFrame))) return false;
+    batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
+    if (!batch.Draw(state + kModeStateHeader, kLicenceViewWidth, kLicenceViewHeight, true)) return false;
     for (unsigned cup = 0; cup < 8; ++cup) {
         LicencePaneLayout icon;
-        std::memcpy(&icon, state + 4 + cup * sizeof(icon), sizeof(icon));
+        std::memcpy(&icon, state + (ModeWord(state) ? 128 : 4) + cup * sizeof(icon), sizeof(icon));
         const bool unlocked = page.Unlocked() & (1u << cup);
         batch.Sprite(icon.x, icon.y, icon.width, icon.height,
                      unlocked ? 256 + 32 * cup : 448, unlocked ? 96 : 48, 32, 32);
@@ -950,13 +951,15 @@ bool ValidateDriftView(std::span<const uint8_t> view)
 bool ValidateCourseView(std::span<const uint8_t> view)
 {
     if (view.size() != kCourseViewBytes || (reinterpret_cast<uintptr_t>(view.data()) & 15) ||
-        std::memcmp(view.data(), "WCCUPV02", 8) || ModeWord(view.data() + 8) != 8) return false;
+        ModeWord(view.data() + 8) != 8) return false;
+    const bool withMovie = !std::memcmp(view.data(), "WCCUPV03", 8);
+    if (!withMovie && std::memcmp(view.data(), "WCCUPV02", 8)) return false;
     for (unsigned focus = 0; focus < 8; ++focus) {
         const auto* state = ModeState(view, focus);
-        if (ModeWord(state)) return false;
+        if (!ValidateModeState(state, withMovie ? 1 : 0)) return false;
         for (unsigned cup = 0; cup < 8; ++cup) {
             LicencePaneLayout icon;
-            std::memcpy(&icon, state + 4 + cup * sizeof(icon), sizeof(icon));
+            std::memcpy(&icon, state + (withMovie ? 128 : 4) + cup * sizeof(icon), sizeof(icon));
             if (!(icon.x >= 0 && icon.y >= 0 && icon.width > 0 && icon.height > 0 &&
                   icon.x + icon.width <= 480 && icon.y + icon.height <= 272)) return false;
         }

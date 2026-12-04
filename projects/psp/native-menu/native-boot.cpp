@@ -473,6 +473,8 @@ public:
             const bool movie = movie_.Open("class-selection.movie");
             Log("class-movie", movie);
             if (movie) extras_.modeView = classView_.Data();
+        } else if (screen == MenuScreen::Cup && !extras_.modeView.empty()) {
+            OpenCupMovie(sceKernelGetSystemTimeLow());
         } else {
             movie_.Close();
         }
@@ -485,7 +487,7 @@ public:
     bool Draw(uint32_t now)
     {
         const auto elapsed = now - enteredAt_;
-        extras_.movieFrame = movie_.Frame(elapsed);
+        extras_.movieFrame = movie_.Frame(screen_ == MenuScreen::Cup ? now - cupMovieAt_ : elapsed);
         sceGuStart(GU_DIRECT, commands);
         sceGuClearColor(0xff000000u);
         sceGuClear(GU_COLOR_BUFFER_BIT);
@@ -503,7 +505,8 @@ public:
             Log("page-90-frame-us", sceKernelGetSystemTimeLow() - firstFrameAt_);
             if (!extras_.movieFrame.empty())
                 Log(IsModePage(screen_) ? "mode-movie-frame" :
-                        screen_ == MenuScreen::Class ? "class-movie-frame" : "drift-movie-frame", movie_.Index());
+                        screen_ == MenuScreen::Class ? "class-movie-frame" :
+                        screen_ == MenuScreen::Cup ? "cup-movie-frame" : "drift-movie-frame", movie_.Index());
         }
         return true;
     }
@@ -512,7 +515,10 @@ public:
     {
         const auto old = page_.Focus();
         const auto action = Navigate(buttons, now);
-        if (old != page_.Focus()) Log("focus", page_.Focus());
+        if (old != page_.Focus()) {
+            Log("focus", page_.Focus());
+            if (screen_ == MenuScreen::Cup && !extras_.modeView.empty()) OpenCupMovie(now);
+        }
         if (action == CupAction::Back) return Back();
         if (action == CupAction::Confirm) return Confirm();
         return true;
@@ -526,6 +532,14 @@ public:
     }
 
 private:
+    void OpenCupMovie(uint32_t now)
+    {
+        char path[16];
+        std::snprintf(path, sizeof(path), "cup-%u.movie", page_.Focus());
+        cupMovieAt_ = now;
+        Log("cup-movie", movie_.Open(path));
+    }
+
     const Licence& Profile() const { return licences_[licenceSlot_]; }
 
     void UseLicence(unsigned slot)
@@ -941,6 +955,7 @@ private:
     CourseRoster roster_;
     MenuExtras extras_;
     MenuMovie movie_;
+    uint32_t cupMovieAt_ = 0;
     ModeView mainView_, singleView_, classView_, driverView_, kartFrames_, courseView_, driftView_, miiPicker_;
     unsigned classRows_ = 0;
     bool modeChecked_ = false, driverViewChecked_ = false, kartFramesChecked_ = false, courseViewChecked_ = false, driftViewChecked_ = false, miiPickerChecked_ = false;
