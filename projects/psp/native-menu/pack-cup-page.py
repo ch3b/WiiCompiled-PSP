@@ -54,7 +54,7 @@ def sections(data, start, count):
         start += size
 
 
-def messages(data, *, keep_scales=False):
+def messages(data, *, keep_scales=False, keep_cup_status=False):
     if bytes(data[:8]) != b"MESGbmg1" or data[16] != 2:
         raise ValueError("expected UTF-16 BMG")
     chunks = dict(sections(data, 32, struct.unpack_from(">I", data, 12)[0]))
@@ -71,11 +71,18 @@ def messages(data, *, keep_scales=False):
                     raise ValueError("invalid BMG control")
                 if keep_scales and size == 8 and bytes(dat[at + 3:at + 6]) == b"\0\0\0":
                     text.append(struct.unpack_from(">H", dat, at + 6)[0] / 100)
+                elif keep_cup_status and size == 8:
+                    kind = bytes(dat[at + 3:at + 6])
+                    operand = struct.unpack_from(">H", dat, at + 6)[0]
+                    if kind == b"\x01\x00\x00":
+                        text.append(chr(operand))
+                    elif kind == b"\x02\x00\x11":
+                        text.append(("message", operand))
                 at += size
             else:
                 text.append(chr(code))
                 at += 2
-        if keep_scales:
+        if keep_scales or keep_cup_status:
             yield ident, text
         else:
             yield ident, "".join(text)

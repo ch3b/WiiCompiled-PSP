@@ -122,11 +122,22 @@ def raster(layers, rect, width, height, opaque=False):
     return result
 
 
-def bake_label(font, label, font_size, material, art, x, y, atlas_width, atlas_height):
+def bake_label(font, label, font_size, material, art, x, y, atlas_width, atlas_height, *, extension_font=None):
     """Evaluate the source BRFNT glyphs and pane material at PSP pixel size."""
     if not 0 <= x < atlas_width or not 0 <= y < atlas_height or len(art) != atlas_width * atlas_height:
         raise ValueError("invalid target for the menu label")
     resource = dict(chunks(font))
+    if extension_font is not None:
+        extension = dict(chunks(extension_font))
+        ecw, ech, _, _, sheet_bytes_ext, sheets_ext, efmt, ecols, erows, ewidth, _, ebase = struct.unpack_from(
+            ">4BI6HI", extension[b"TGLP"])
+        if efmt != 5 or ech != struct.unpack_from(">B", resource[b"TGLP"], 1)[0]:
+            raise ValueError("unexpected menu extension font sheet")
+        ecmap = extension[b"CMAP"]
+        entries = struct.unpack_from(">H", ecmap, 12)[0]
+        extension_indices = dict(struct.iter_unpack(">HH", ecmap[14:14 + 4 * entries]))
+        extension_metrics = extension[b"CWDH"]
+        extension_first, extension_last = struct.unpack_from(">HH", extension_metrics)
     cw, ch, _, _, sheet_bytes, sheets, fmt, cols, rows, sheet_w, _, sheet = struct.unpack_from(
         ">4BI6HI", resource[b"TGLP"])
     if fmt != 2:
@@ -139,6 +150,9 @@ def bake_label(font, label, font_size, material, art, x, y, atlas_width, atlas_h
         if method == 0:
             start = struct.unpack_from(">H", cmap, 12)[0]
             indices.update((c, start + c - first) for c in range(first, last + 1))
+        elif method == 1:
+            entries = struct.unpack_from(f">{last - first + 1}H", cmap, 12)
+            indices.update((first + i, glyph) for i, glyph in enumerate(entries) if glyph != 0xffff)
         elif method == 2:
             n = struct.unpack_from(">H", cmap, 12)[0]
             indices.update(struct.iter_unpack(">HH", cmap[14:14 + 4 * n]))
@@ -151,7 +165,34 @@ def bake_label(font, label, font_size, material, art, x, y, atlas_width, atlas_h
     cursor = 0.0
     width = 0
     for letter in label:
-        glyph = indices[ord(letter)]
+        code = ord(letter)
+        if extension_font is not None and code in extension_indices:
+            glyph = extension_indices[code]
+            if not extension_first <= glyph <= extension_last:
+                raise ValueError("no extension glyph metrics")
+            left, inner, advance = struct.unpack_from(">bBB", extension_metrics, 8 + 3 * (glyph - extension_first))
+            ext_scale = font_size[0] / ecw
+            sheet_index, cell = divmod(glyph, ecols * erows)
+            if sheet_index >= sheets_ext:
+                raise ValueError("missing extension glyph sheet")
+            source_x = (ecw + 1) * (cell % ecols) + 1
+            source_y = (ech + 1) * (cell // ecols) + 1
+            start = max(0, math.ceil(cursor + left * ext_scale - 0.5))
+            end = math.ceil(cursor + (left + inner) * ext_scale - 0.5)
+            if x + end > atlas_width:
+                raise ValueError("menu extension glyph exceeds its atlas")
+            for iy in range(height):
+                py = min(ech - 1, int((iy + 0.5) / sy))
+                for ix in range(start, end):
+                    px = min(inner - 1, max(0, int((ix + 0.5 - cursor) / ext_scale) - left))
+                    at = texel(extension_font, ebase + sheet_index * sheet_bytes_ext, ewidth,
+                               source_x + px, source_y + py, 4, 4, 2)
+                    color = _cup["rgb5a3_to_4444"](struct.unpack_from(">H", extension_font, at)[0])
+                    art[(y + iy) * atlas_width + x + ix] = color
+            width = max(width, end)
+            cursor += advance * ext_scale
+            continue
+        glyph = indices[code]
         if not first <= glyph <= last:
             raise ValueError(f"no BRFNT metrics for {letter!r}")
         left, inner, advance = struct.unpack_from(">bBB", cwdh, 8 + 3 * (glyph - first))

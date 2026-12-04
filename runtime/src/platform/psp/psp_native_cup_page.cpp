@@ -815,6 +815,22 @@ bool DrawMode(Batch& batch, std::span<const uint8_t> ui, const MenuExtras& extra
     return DrawDetailsBack(batch, ui, extras.licenceView);
 }
 
+bool DrawCupStatus(Batch& batch, const MenuExtras& extras, unsigned cup)
+{
+    if (extras.cupStatus.empty() || extras.cupEngine >= 4) return true;
+    const auto result = extras.cupResults[cup];
+    const unsigned state = result.played && result.trophy < 4 && result.rank < 9
+        ? 1 + 9 * result.trophy + result.rank : 0;
+    const auto* at = extras.cupStatus.data() + kCupStatusHeader +
+                     (extras.cupEngine * kCupStatusStates + state) * kCupStatusEntryBytes;
+    std::array<uint16_t, 4> rect;
+    std::memcpy(rect.data(), at, sizeof(rect));
+    const auto [x, y, w, h] = rect;
+    constexpr float sx = 480.0f / kLicenceViewWidth, sy = 272.0f / kLicenceViewHeight;
+    batch.Sprite(x * sx, y * sy, w * sx, h * sy, 0, 0, w, h);
+    return batch.Draw(at + kCupStatusHeader, kCupStatusWidth, kCupStatusHeight, true);
+}
+
 bool DrawAuthoredCourses(Batch& batch, std::span<const uint8_t> ui,
                          const MenuExtras& extras, const CupPage& page)
 {
@@ -836,7 +852,8 @@ bool DrawAuthoredCourses(Batch& batch, std::span<const uint8_t> ui,
         batch.Sprite(icon.x, icon.y, icon.width, icon.height,
                      unlocked ? 256 + 32 * cup : 448, unlocked ? 96 : 48, 32, 32);
     }
-    return batch.Draw(ui.data() + kCupUiTextureOffset) && DrawDetailsBack(batch, ui, extras.licenceView);
+    return batch.Draw(ui.data() + kCupUiTextureOffset) && DrawCupStatus(batch, extras, page.Focus()) &&
+           DrawDetailsBack(batch, ui, extras.licenceView);
 }
 
 bool ValidateModeState(const uint8_t* state, unsigned count)
@@ -953,6 +970,20 @@ bool ValidateDriftView(std::span<const uint8_t> view)
     return view.size() == kDriftViewBytes && !(reinterpret_cast<uintptr_t>(view.data()) & 15) &&
            !std::memcmp(view.data(), "WCDRFT01", 8) && ModeWord(view.data() + 8) == 2 &&
            ValidateModeState(ModeState(view, 0), 2) && ValidateModeState(ModeState(view, 1), 2);
+}
+
+bool ValidateCupStatus(std::span<const uint8_t> view)
+{
+    if (view.size() != kCupStatusBytes || std::memcmp(view.data(), "WCCSTS01", 8) ||
+        ModeWord(view.data() + 8) != 4 * kCupStatusStates) return false;
+    for (unsigned i = 0; i < 4 * kCupStatusStates; ++i) {
+        std::array<uint16_t, 4> rect;
+        std::memcpy(rect.data(), view.data() + kCupStatusHeader + i * kCupStatusEntryBytes, sizeof(rect));
+        const auto [x, y, w, h] = rect;
+        if (!w || !h || w > kCupStatusWidth || h > kCupStatusHeight ||
+            x + w > kLicenceViewWidth || y + h > kLicenceViewHeight) return false;
+    }
+    return true;
 }
 
 bool ValidateCourseView(std::span<const uint8_t> view)

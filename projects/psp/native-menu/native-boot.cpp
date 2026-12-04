@@ -231,6 +231,11 @@ public:
         return Load("cup.view", kCourseViewBytes, ValidateCourseView);
     }
 
+    bool LoadCupStatus()
+    {
+        return Load("cup-status.view", kCupStatusBytes, ValidateCupStatus);
+    }
+
     bool LoadKartFrames()
     {
         return Load("kart-frames.view", kKartFrameBytes, ValidateKartFrames);
@@ -457,11 +462,13 @@ public:
             if (!courseViewChecked_) {
                 courseViewChecked_ = true;
                 Log("course-view", courseView_.LoadCourse());
+                Log("cup-status", cupStatus_.LoadCupStatus());
 #if MKW_PSP_NATIVE_DRIVE
                 Log("course-trophy", trophy_.Load("trophy.mesh", "trophy.pose", "trophy.refl"));
 #endif
             }
             extras_.modeView = courseView_.Data();
+            extras_.cupStatus = cupStatus_.Data();
         }
         if (screen == MenuScreen::Drift) {
             if (!driftViewChecked_) {
@@ -496,6 +503,7 @@ public:
         extras_.trophyTicks = frame_;
         extras_.drawBuffer = drawBuffer_;
 #endif
+        extras_.cupEngine = request_.engine;
         extras_.movieFrame = movie_.Frame(screen_ == MenuScreen::Cup ? now - cupMovieAt_ : elapsed);
         sceGuStart(GU_DIRECT, commands);
         sceGuClearColor(0xff000000u);
@@ -973,7 +981,7 @@ private:
     MenuExtras extras_;
     MenuMovie movie_;
     uint32_t cupMovieAt_ = 0;
-    ModeView mainView_, singleView_, classView_, driverView_, kartFrames_, courseView_, driftView_, miiPicker_;
+    ModeView mainView_, singleView_, classView_, driverView_, kartFrames_, courseView_, cupStatus_, driftView_, miiPicker_;
     unsigned classRows_ = 0;
     bool modeChecked_ = false, driverViewChecked_ = false, kartFramesChecked_ = false, courseViewChecked_ = false, driftViewChecked_ = false, miiPickerChecked_ = false;
     CupPage page_;

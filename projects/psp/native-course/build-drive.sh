@@ -34,7 +34,7 @@ extra_libs=
 extra_sources=()
 art_options=()
 manifest=(EBOOT.PBP course.psp {cup,driver,kart,licence,mii,start}.ui)
-for optional in licence.view drift.view drift.movie mii.view guest.view ui-name.font driver.view kart-frames.view cup.view cup-{0,1,2,3,4,5,6,7}.movie \
+for optional in licence.view drift.view drift.movie mii.view guest.view ui-name.font driver.view kart-frames.view cup.view cup-status.view cup-{0,1,2,3,4,5,6,7}.movie \
     {main-menu,single-player}.{view,movie} class-{3,4}.view class-selection.movie; do
   if [[ -f "$4/$optional" ]]; then
     cp "$4/$optional" "$dest/$optional"

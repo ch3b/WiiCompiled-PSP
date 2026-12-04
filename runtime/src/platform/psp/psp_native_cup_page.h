@@ -56,6 +56,12 @@ struct LicenceNameView {
 };
 bool PrepareLicenceNames(std::FILE& font,
                          const std::array<std::array<char16_t, 11>, 4>& names, LicenceNameView& view);
+inline constexpr unsigned kCupStatusHeader = 64, kCupStatusWidth = 256, kCupStatusHeight = 16;
+inline constexpr unsigned kCupStatusStates = 1 + 4 * 9;
+inline constexpr unsigned kCupStatusEntryBytes = kCupStatusHeader + 2 * kCupStatusWidth * kCupStatusHeight;
+inline constexpr unsigned kCupStatusBytes = kCupStatusHeader + 4 * kCupStatusStates * kCupStatusEntryBytes;
+bool ValidateCupStatus(std::span<const uint8_t> view);
+
 struct MenuExtras {
     std::array<CupResult, 8> cupResults;
     KartView kart;
@@ -66,7 +72,8 @@ struct MenuExtras {
     std::span<const uint8_t> guestView{};
     std::span<const uint8_t> movieFrame{};
     std::span<const uint8_t> modeView{};
-    std::span<const uint8_t> driverView{}, kartFrames{};
+    std::span<const uint8_t> driverView{}, kartFrames{}, cupStatus{};
+    unsigned cupEngine = 0;
     const PspMenuPreview::TrophyPreview* trophy = nullptr;
     void* drawBuffer = nullptr;
     unsigned trophyTicks = 0;

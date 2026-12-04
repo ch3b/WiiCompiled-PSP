@@ -72,3 +72,53 @@ def pack(ui, output, *, read_archive):
             for index, icon in enumerate(icons):
                 struct.pack_into("<4f", state, 128 + 16 * index, *icon)
             stream.write(state)
+
+
+def pack_status(ui, output, *, read_archive):
+    title, title_en, single, single_en, fonts = (
+        read_archive(ui / f"{name}.szs")
+        for name in ("Title", "Title_E", "MenuSingle", "MenuSingle_E", "Font"))
+    geometry = menu["_licence"]["backdrop"](title_en, title)
+    page = menu["Page"](*geometry[:3], fonts)
+    path = "bg/blyt/obi_bottom_message.brlyt"
+    layout = single[path]
+    anchor = menu["first_control"](single, "bg/ctrl/MenuObiInstructionText.brctr",
+                                  b"MenuObiInstructionText", page)
+    position = menu["compose"](anchor, menu["pane_transforms"](layout)[b"text"])
+    messages = dict(menu["messages"](single_en["message/Menu.bmg"], keep_cup_status=True))
+    kanji = fonts["kart_kanji_font.brfnt"]
+    extension = fonts["tt_kart_extension_font.brfnt"]
+    width, height = menu["WIDTH"], menu["HEIGHT"]
+    # CupSelect::UpdateText uses 3382 for unplayed entries and for trophy value 3.
+    # Each engine stores an unplayed row followed by the 4 trophy x 9 rank rows.
+    crops = []
+    for engine in range(4):
+        states = [(3382, 3382), *((trophy, rank) for trophy in (3370, 3371, 3372, 3382)
+                                 for rank in range(3373, 3382))]
+        for trophy, rank in states:
+            args = (3411 + engine, trophy, rank)
+            line = []
+            for token in messages[3360]:
+                if isinstance(token, tuple):
+                    line.extend(messages[args[token[1]]])
+                else:
+                    line.append(token)
+            art = [0] * (width * height)
+            page.draw_text(art, layout, b"text", position, line, None, 1,
+                           font_override=kanji, extension_font=extension)
+            used = [(i % width, i // width) for i, texel in enumerate(art) if texel >> 12]
+            xs, ys = zip(*used)
+            x0, x1, y0, y1 = min(xs), max(xs) + 1, min(ys), max(ys) + 1
+            crops.append((x0, y0, x1 - x0, y1 - y0,
+                          [art[y * width + x0:y * width + x1] for y in range(y0, y1)]))
+
+    with output.open("wb") as stream:
+        stream.write(struct.pack("<8sI", b"WCCSTS01", len(crops)).ljust(64, b"\0"))
+        # One 256x16 GE texture per state. Each entry starts on a cache line.
+        for x, y, w, h, rows in crops:
+            if w > 256 or h > 16:
+                raise ValueError(f"Course status {w}x{h} exceeds texture")
+            stream.write(struct.pack("<4H", x, y, w, h).ljust(64, b"\0"))
+            for row in rows:
+                stream.write(struct.pack(f"<{len(row)}H", *row).ljust(512, b"\0"))
+            stream.write(bytes((16 - h) * 512))

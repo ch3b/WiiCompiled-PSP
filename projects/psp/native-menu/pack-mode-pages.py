@@ -135,7 +135,7 @@ class Page:
             location = compose(transform, pane_transforms(layout)[name])
             self.labels.append((layout, name, location, label, style, 1))
 
-    def draw_text(self, output, layout, name, location, label, style, opacity):
+    def draw_text(self, output, layout, name, location, label, style, opacity, *, font_override=None, extension_font=None):
         record, (_, _, _, _, pane_w, pane_h) = pane(layout, name)
         x, y, sx, sy = location
         x, y, _, _ = self.pixels((x, y, 0, 0))
@@ -147,6 +147,8 @@ class Page:
         idx = struct.unpack_from(">H", record, 74)[0]
         at = 4 + struct.unpack_from(">I", fonts, 4 + 8 * idx)[0]
         font = self.fonts[bytes(fonts[at:]).split(b"\0", 1)[0].decode("ascii")]
+        if font_override is not None:
+            font = font_override
         material = list(text_material(layout, record))
         if style:
             for channel, value in style.items():
@@ -174,7 +176,8 @@ class Page:
             target = [0] * (WIDTH * math.ceil(size[1]))
             try:
                 line_w, line_h = bake_label(font, line, size, material, target,
-                                            0, 0, WIDTH, len(target) // WIDTH)
+                                            0, 0, WIDTH, len(target) // WIDTH,
+                                            extension_font=extension_font)
             except KeyError:
                 # The supplied English UI has the common font for the extended alphabet.
                 target = [0] * len(target)
@@ -476,8 +479,9 @@ def pack_grand_prix_views(ui, output, guest_portraits=None, decoder=None, course
         pack_driver(ui, stage / "driver.view", read_archive=read_archive)
         pack_kart = runpy.run_path(str(_here / "kart-ui-source.py"))["pack_frames"]
         pack_kart(ui, stage / "kart-frames.view", read_archive=read_archive)
-        pack_course = runpy.run_path(str(_here / "pack-course-page.py"))["pack"]
-        pack_course(ui, stage / "cup.view", read_archive=read_archive)
+        course_page = runpy.run_path(str(_here / "pack-course-page.py"))
+        course_page["pack"](ui, stage / "cup.view", read_archive=read_archive)
+        course_page["pack_status"](ui, stage / "cup-status.view", read_archive=read_archive)
         if course_movies:
             pack_cup_movie = runpy.run_path(str(_here / "pack-cup-movie.py"))["pack"]
             pack_cup_movie(ui.parent.parent / "thp/course/cup_select.thp", stage)
