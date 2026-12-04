@@ -101,6 +101,160 @@ def nameplate_tiles(page, single, messages):
 
 
 
+STAT_LAYOUT = "control/blyt/common_w099_machine_ability.brlyt"
+
+
+def stat_rows(page, single):
+    root, _ = menu["controls"](single["control/ctrl/MachineAbilityNULL.brctr"],
+                               (b"MachineAbilityNULL", b"MachineAbilityNULL2"))
+    rows = menu["controls"](single["control/ctrl/MachineAbility.brctr"],
+                            (b"Speed", b"Weight", b"Accel", b"Handling", b"Drift", b"Dirt", b"Miniturbo"))
+    layout = single[STAT_LAYOUT]
+    compose = menu["compose"]
+    parent = (0, 0, 1, 1)
+    for name in (b"RootPane", b"ability_null"):
+        _, transform = menu["pane"](layout, name)
+        parent = compose(parent, transform[:4])
+    return [compose(compose(page.on_canvas(root), row), parent) for row in rows]
+
+
+def stat_graph_tiles(page, single):
+    """Cook the graph quad at full scale and return the seven authored placements."""
+    layout = single[STAT_LAYOUT]
+    pane = b"ability_graph"
+    _, graph = menu["pane"](layout, pane)
+    layers = []
+    for row in stat_rows(page, single):
+        transform = menu["compose"](row, graph[:4])
+        rect, uv, tev, _, texture, wrap, opacity = menu["picture"](
+            layout, single, "control/timg/", pane, transform)
+        # MachineAbility::InitSelf modulates vertices 1–3 by the HUD slot 0
+        # average; vertex 0 is explicitly white.
+        colors = (255, 255, 255, 255) + (232, 212, 0, 255) * 3
+        layers.append((rect, uv, tev, colors, texture, wrap, opacity))
+    rect = layers[0][0]
+    draws = [page.pixels(layer[0], 480, 272) for layer in layers]
+    width, height = (math.ceil(draws[0][i]) for i in (2, 3))
+    return draws, width, height, menu["raster"](layers[:1], rect, width, height)
+
+
+def stat_label_pixels(page, single, messages):
+    """Raster the authored ability text, then project its local XY rotation."""
+    layout = single[STAT_LAYOUT]
+    name = b"ability_text"
+    record, transform = menu["pane"](layout, name, allow_rotation=True)
+    rx, ry, rz = map(math.radians, struct.unpack_from(">3f", record, 40))
+    if rz or not (abs(rx) < math.pi / 2 and abs(ry) < math.pi / 2):
+        raise ValueError("unsupported Vehicle Select stat text rotation")
+    xx, yy = math.cos(ry), math.cos(rx)
+    width, height = menu["WIDTH"], menu["HEIGHT"]
+    output = [0] * (width * height)
+    for index, row in enumerate(stat_rows(page, single)):
+        location = menu["compose"](row, transform[:4])
+        flat = [0] * len(output)
+        page.draw_text(flat, layout, name, location, messages[3311 + index], None, 1,
+                       allow_rotation=True)
+        x, y, _, _ = page.pixels((*location[:2], 0, 0))
+        _, _, px, py = page.pixels((0, 0, row[2], row[3]))
+        xy = -math.sin(rx) * math.sin(ry) * px / py
+        used = [at for at, pixel in enumerate(flat) if pixel >> 12]
+        if not used:
+            raise ValueError("empty Vehicle Select stat label")
+        xs, ys = zip(*((at % width, at // width) for at in used))
+        left, right = min(xs), max(xs) + 1
+        top, bottom = min(ys), max(ys) + 1
+        for dest_y in range(max(0, math.floor(y + yy * (top - y))),
+                            min(height, math.ceil(y + yy * (bottom - y)))):
+            local_y = (dest_y + .5 - y) / yy
+            source_y = math.floor(y + local_y)
+            shift = xy * local_y
+            for dest_x in range(max(0, math.floor(x + xx * (left - x) + shift)),
+                                min(width, math.ceil(x + xx * (right - x) + shift))):
+                source_x = math.floor(x + (dest_x + .5 - x - shift) / xx)
+                if left <= source_x < right and top <= source_y < bottom:
+                    pixel = flat[source_y * width + source_x]
+                    at = dest_y * width + dest_x
+                    output[at] = menu["over"](output[at], pixel)
+    return output
+
+
+def stat_window(layout, single, name, row):
+    window = next(data for kind, data in menu["chunks"](layout)
+                  if kind == b"wnd1" and bytes(data[4:20]).split(b"\0", 1)[0] == name)
+    x, y, _, rx, ry, rz, sx, sy, w, h = struct.unpack_from(">10f", window, 28)
+    if rx or ry or rz or window[84] != 1:
+        raise ValueError("expected an unrotated one-material Vehicle Select window")
+    x, y, sx, sy = menu["compose"](row, (x, y, sx, sy))
+    ox, oy = window[1] % 3, window[1] // 3
+    x, y = x - ox * w * sx / 2, y + oy * h * sy / 2
+    content, frames = struct.unpack_from(">2I", window, 88)
+    colors = struct.unpack_from(">16B", window, content - 8)
+    content_material, uv_sets = struct.unpack_from(">HB", window, content + 8)
+    frame = struct.unpack_from(">I", window, frames - 8)[0] - 8
+    frame_material, flip = struct.unpack_from(">HB", window, frame)
+    if uv_sets or flip:
+        raise ValueError("unsupported Vehicle Select window content")
+    resources = dict(menu["chunks"](layout))
+    materials = resources[b"mat1"]
+
+    def material(index):
+        offset = struct.unpack_from(">I", materials, 4 + index * 4)[0] - 8
+        return materials[offset:]
+
+    texmat = material(frame_material)
+    texture_index, wrap_x, wrap_y = struct.unpack_from(">HBB", texmat, 64)
+    textures = resources[b"txl1"]
+    at = struct.unpack_from(">I", textures, 4 + 8 * texture_index)[0] + 4
+    texture_name = bytes(textures[at:]).split(b"\0", 1)[0].decode("ascii")
+    tw, th, sample = menu["_cup"]["texture"](single["control/timg/" + texture_name])
+    tex = (tw, th, sample)
+    tev = struct.unpack_from(">8h", texmat, 20)
+    color_tev = struct.unpack_from(">8h", material(content_material), 20)
+    white = (255,) * 16
+    unity = (0, 0, 1, 0, 0, 1, 1, 1)
+
+    def bounds(left, top, width, height):
+        return (x + left * sx, y - top * sy, width * sx, height * sy)
+
+    opacity = window[2] / 255
+    layers = [(bounds(tw, th, w - 2 * tw, h - 2 * th), unity, color_tev, colors,
+               (1, 1, lambda _x, _y: 0xffff), (0, 0), opacity)]
+    # Window::DrawFrame uses one corner texture for clockwise edge quads.
+    # Each strip extends from its corner to the next corner's inner edge.
+    horizontal, vertical = (w - tw) / tw, (h - th) / th
+    edges = (
+        (bounds(0, 0, w - tw, th), (0, 0, horizontal, 0, 0, 1, horizontal, 1)),
+        (bounds(w - tw, 0, tw, h - th), (0, 1, 0, 0, vertical, 1, vertical, 0)),
+        (bounds(tw, h - th, w - tw, th), (horizontal, 1, 0, 1, horizontal, 0, 0, 0)),
+        (bounds(0, th, tw, h - th), (vertical, 0, vertical, 1, 0, 0, 0, 1)),
+    )
+    layers.extend((rect, uv, tev, white, tex, (wrap_x, wrap_y), opacity) for rect, uv in edges)
+    return layers
+
+
+def stat_panel_tiles(page, single, messages):
+    layout = single[STAT_LAYOUT]
+    layers = [layer for row in stat_rows(page, single)
+              for name in (b"ability_base_s", b"ability_base")
+              for layer in stat_window(layout, single, name, row)]
+    text = stat_label_pixels(page, single, messages)
+    width, height = menu["WIDTH"], menu["HEIGHT"]
+    used = [at for at, pixel in enumerate(text) if pixel >> 12]
+    xs, ys = zip(*((at % width, at // width) for at in used))
+    rects = [page.pixels(layer[0]) for layer in layers]
+    x0 = min(min(xs), math.floor(min(x for x, y, w, h in rects)))
+    y0 = min(min(ys), math.floor(min(y for x, y, w, h in rects)))
+    x1 = max(max(xs) + 1, math.ceil(max(x + w for x, y, w, h in rects)))
+    y1 = max(max(ys) + 1, math.ceil(max(y + h for x, y, w, h in rects)))
+    left, top, canvas_w, canvas_h = page.bounds
+    panel = (left + x0 * canvas_w / width, top - y0 * canvas_h / height,
+             (x1 - x0) * canvas_w / width, (y1 - y0) * canvas_h / height)
+    w, h = x1 - x0, y1 - y0
+    base = menu["raster"](layers, panel, w, h)
+    labels = [pixel for row in range(y0, y1) for pixel in text[row * width + x0:row * width + x1]]
+    return page.pixels(panel, 480, 272), w, h, [menu["over"](*pair) for pair in zip(base, labels, strict=True)]
+
+
 def pack_frames(ui, output, *, read_archive):
     """Cook the original vehicle card frames and their placement into one GU atlas."""
     title, english, single, single_en, fonts = (
@@ -110,7 +264,7 @@ def pack_frames(ui, output, *, read_archive):
     page = menu["Page"](width, height, image, fonts)
     size = 512
     pixels = [0] * (size * size)
-    header = bytearray(b"WCKRTF02")
+    header = bytearray(b"WCKRTF03")
     tiles = []
     for rows in range(3, 7):
         for columns in (1, 2):
@@ -161,7 +315,7 @@ def pack_frames(ui, output, *, read_archive):
         *draw_bounds, w, h = bounds
         header.extend(struct.pack("<4f2H", *draw_bounds, w, h))
         for image in images:
-            if x + w > size:
+            if x + w > 416:
                 x, y, shelf = 0, y + shelf, 0
             if w > size or y + h > 256:
                 raise ValueError("Vehicle Select names exceed the GU atlas")
@@ -171,5 +325,18 @@ def pack_frames(ui, output, *, read_archive):
                 names[offset:offset + w] = image[row * w:(row + 1) * w]
             x += w
             shelf = max(shelf, h)
+    draws, gw, gh, graph = stat_graph_tiles(page, single)
+    graph_x, graph_y, graph_w, graph_h = draws[0]
+    spacing = draws[1][1] - graph_y
+    panel, pw, ph, plate = stat_panel_tiles(page, single, messages)
+    for u, v, w, h, pixels_to_copy in ((416, 0, gw, gh, graph), (416, 4, pw, ph, plate)):
+        if u + w > size or v + h > 256:
+            raise ValueError("Vehicle Select stat panel exceeds the GU atlas")
+        for row in range(h):
+            offset = (v + row) * size + u
+            names[offset:offset + w] = pixels_to_copy[row * w:(row + 1) * w]
+        bounds = (graph_x, graph_y, graph_w, graph_h) if v == 0 else panel
+        header.extend(struct.pack("<4f4H", *bounds, w, h, u, v))
+    header.extend(struct.pack("<f", spacing))
     output.write_bytes(header.ljust(1024, b"\0") + struct.pack(f"<{len(pixels)}H", *pixels)
                        + struct.pack(f"<{len(names)}H", *names))

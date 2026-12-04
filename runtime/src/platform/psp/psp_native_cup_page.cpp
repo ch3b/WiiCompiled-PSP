@@ -306,9 +306,15 @@ struct KartNameplate {
 };
 static_assert(sizeof(KartNameplate) == 20);
 
+bool HasKartStatPanel(std::span<const uint8_t> view)
+{
+    return view.size() == kKartNamedFrameBytes && !std::memcmp(view.data(), "WCKRTF03", 8);
+}
+
 bool HasKartNameplates(std::span<const uint8_t> view)
 {
-    return !view.empty() && !std::memcmp(view.data(), "WCKRTF02", 8);
+    return HasKartStatPanel(view) ||
+           (view.size() == kKartNamedFrameBytes && !std::memcmp(view.data(), "WCKRTF02", 8));
 }
 
 constexpr unsigned kKartNameTextOffset = kKartNameOffset + sizeof(KartNameplate) + 4;
@@ -334,6 +340,32 @@ void DrawKartNameplate(Batch& batch, std::span<const uint8_t> view, unsigned off
     const auto [u, v] = KartNameCoords(view, offset, id);
     batch.Sprite(plate.x, plate.y, plate.width, plate.height, u, v,
                  plate.textureWidth, plate.textureHeight);
+}
+
+constexpr unsigned kKartStatGraphOffset = kKartNameTextOffset + sizeof(KartNameplate) + 36 * 4;
+constexpr unsigned kKartStatPanelOffset = kKartStatGraphOffset + sizeof(KartNameplate) + 4;
+constexpr unsigned kKartStatSpacingOffset = kKartStatPanelOffset + sizeof(KartNameplate) + 4;
+static_assert(kKartStatSpacingOffset + sizeof(float) <= kKartFrameHeader);
+
+float KartStatRowSpacing(std::span<const uint8_t> view)
+{
+    float spacing;
+    std::memcpy(&spacing, view.data() + kKartStatSpacingOffset, sizeof(spacing));
+    return spacing;
+}
+
+void DrawKartStats(Batch& batch, std::span<const uint8_t> view, const KartTile& tile)
+{
+    DrawKartNameplate(batch, view, kKartStatPanelOffset, 0);
+    const auto graph = ReadKartNameplate(view, kKartStatGraphOffset);
+    const auto [u, v] = KartNameCoords(view, kKartStatGraphOffset, 0);
+    const float spacing = KartStatRowSpacing(view);
+    for (unsigned i = 0; i < tile.bars.size(); ++i) {
+        const auto scale = tile.bars[i];
+        if (scale > 0)
+            batch.Sprite(graph.x, graph.y + i * spacing, graph.width * scale, graph.height,
+                         u, v, graph.textureWidth, graph.textureHeight);
+    }
 }
 
 bool DrawKartFrames(Batch& batch, const CupPage& page, const MenuExtras& extras, uint32_t now)
@@ -369,7 +401,9 @@ bool DrawKartFrames(Batch& batch, const CupPage& page, const MenuExtras& extras,
         DrawKartNameplate(batch, extras.kartFrames, kKartNameOffset, 0);
         DrawKartNameplate(batch, extras.kartFrames, kKartNameTextOffset, id);
     }
-    if (!HasKartNameplates(extras.kartFrames) || id >= 36) return true;
+    if (HasKartStatPanel(extras.kartFrames))
+        DrawKartStats(batch, extras.kartFrames, kart.tiles[page.Focus()]);
+    if (!HasKartNameplates(extras.kartFrames)) return true;
     return batch.Draw(extras.kartFrames.data() + kKartFrameBytes, kKartFrameSize, kKartNameAtlasHeight);
 }
 
@@ -379,12 +413,14 @@ void DrawKart(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
     const auto& kart = extras.kart;
     const auto* layout = KartFrameLayout(extras.kartFrames, kart.columns, kart.rows);
     const auto& selected = kart.tiles[page.Focus()];
-    for (unsigned stat = 0; stat < selected.bars.size(); ++stat) {
-        const float y = 53 + 18 * stat;
-        Text(batch, ui, Label(ui, 2 + stat), 12, y, 0.85f, kWhite);
-        batch.Sprite(12, y + 11, 94, 6, 266, 80, 96, 8);
-        const float filled = 94 * selected.bars[stat];
-        if (filled > 0) batch.Sprite(13, y + 13, filled * 0.97f, 3, 368, 80, 8, 8, 0xff65d9ff);
+    if (!HasKartStatPanel(extras.kartFrames)) {
+        for (unsigned stat = 0; stat < selected.bars.size(); ++stat) {
+            const float y = 53 + 18 * stat;
+            Text(batch, ui, Label(ui, 2 + stat), 12, y, 0.85f, kWhite);
+            batch.Sprite(12, y + 11, 94, 6, 266, 80, 96, 8);
+            const float filled = 94 * selected.bars[stat];
+            if (filled > 0) batch.Sprite(13, y + 13, filled * 0.97f, 3, 368, 80, 8, 8, 0xff65d9ff);
+        }
     }
     if (!HasKartNameplates(extras.kartFrames) || selected.id >= 36) {
         batch.Sprite(13, 195, 172, 24, 152, 91, 96, 1, 0xffaaaaaa);
@@ -1076,19 +1112,25 @@ bool ValidateKartFrames(std::span<const uint8_t> view)
     } else if (!HasKartNameplates(view)) {
         return false;
     }
-    if (HasKartNameplates(view)) {
-        for (const unsigned offset : {kKartNameOffset, kKartNameTextOffset}) {
-            const auto plate = ReadKartNameplate(view, offset);
-            if (!(plate.x >= 0 && plate.y >= 0 && plate.width > 0 && plate.height > 0 &&
-                  plate.x + plate.width <= 480 && plate.y + plate.height <= 272 &&
-                  plate.textureWidth && plate.textureHeight)) return false;
-            const unsigned count = offset == kKartNameOffset ? 1 : 36;
-            for (unsigned id = 0; id < count; ++id) {
-                const auto [u, v] = KartNameCoords(view, offset, id);
-                if (u + plate.textureWidth > kKartFrameSize || v + plate.textureHeight > kKartNameAtlasHeight)
-                    return false;
-            }
+    const auto validTiles = [&](unsigned offset, unsigned count) {
+        const auto pane = ReadKartNameplate(view, offset);
+        if (!(pane.x >= 0 && pane.y >= 0 && pane.width > 0 && pane.height > 0 &&
+              pane.x + pane.width <= 480 && pane.y + pane.height <= 272 &&
+              pane.textureWidth && pane.textureHeight)) return false;
+        for (unsigned id = 0; id < count; ++id) {
+            const auto [u, v] = KartNameCoords(view, offset, id);
+            if (u + pane.textureWidth > kKartFrameSize || v + pane.textureHeight > kKartNameAtlasHeight)
+                return false;
         }
+        return true;
+    };
+    if (HasKartNameplates(view) &&
+        (!validTiles(kKartNameOffset, 1) || !validTiles(kKartNameTextOffset, 36))) return false;
+    if (HasKartStatPanel(view)) {
+        if (!validTiles(kKartStatGraphOffset, 1) || !validTiles(kKartStatPanelOffset, 1)) return false;
+        const auto graph = ReadKartNameplate(view, kKartStatGraphOffset);
+        const float spacing = KartStatRowSpacing(view);
+        if (!(spacing > 0 && graph.y + 6 * spacing + graph.height <= 272)) return false;
     }
     for (unsigned rows = 3; rows <= 6; ++rows) {
         for (unsigned columns = 1; columns <= 2; ++columns) {

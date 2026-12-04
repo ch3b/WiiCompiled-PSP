@@ -135,8 +135,8 @@ class Page:
             location = compose(transform, pane_transforms(layout)[name])
             self.labels.append((layout, name, location, label, style, 1))
 
-    def draw_text(self, output, layout, name, location, label, style, opacity, *, font_override=None, extension_font=None):
-        record, (_, _, _, _, pane_w, pane_h) = pane(layout, name)
+    def draw_text(self, output, layout, name, location, label, style, opacity, *, font_override=None, extension_font=None, allow_rotation=False):
+        record, (_, _, _, _, pane_w, pane_h) = pane(layout, name, allow_rotation=allow_rotation)
         x, y, sx, sy = location
         x, y, _, _ = self.pixels((x, y, 0, 0))
         fw, fh, _, spacing = struct.unpack_from(">4f", record, 92)

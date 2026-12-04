@@ -12,11 +12,11 @@ def chunks(data):
     return list(sections(data, *struct.unpack_from(">HH", data, 12)))
 
 
-def pane(data, name):
+def pane(data, name, *, allow_rotation=False):
     record = next(p for kind, p in chunks(data)
                   if kind in (b"pan1", b"pic1", b"txt1", b"bnd1") and bytes(p[4:20]).split(b"\0", 1)[0] == name)
     x, y, _, rx, ry, rz, sx, sy, width, height = struct.unpack_from(">10f", record, 28)
-    if rx or ry or rz:
+    if (rx or ry or rz) and not allow_rotation:
         raise ValueError(f"rotated menu pane {name!r}")
     return record, (x, y, sx, sy, width, height)
 
