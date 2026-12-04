@@ -122,16 +122,6 @@ static_assert(OpeningTimerActive(1200, 1200) && !OpeningTimerActive(1201, 1200))
 static_assert(OpeningTimerActive(1800, 1800) && !OpeningTimerActive(1801, 1800));
 
 
-const System::MapdataAreaBase* FindItemArea(const Vector3f& position)
-{
-    const auto* map = System::CourseMap::Instance();
-    for (unsigned index = 0; index < map->getAreaCount(); ++index) {
-        const auto* area = map->getAreaSorted(index);
-        if (unsigned(area->type()) == 4 && area->test(position)) return area;
-    }
-    return nullptr;
-}
-
 struct PickupSweepBounds {
     float left = std::numeric_limits<float>::infinity();
     float right = -std::numeric_limits<float>::infinity();
@@ -265,6 +255,14 @@ bool GrandPrixItems::Load()
     return true;
 }
 
+const System::MapdataAreaBase* GrandPrixItems::FindItemArea(const Vector3f& position) const
+{
+    for (const auto* area : sortedItemAreas_) {
+        if (area->test(position)) return area;
+    }
+    return nullptr;
+}
+
 void GrandPrixItems::LoadItemRoute()
 {
     const auto* map = System::CourseMap::Instance();
@@ -273,6 +271,13 @@ void GrandPrixItems::LoadItemRoute()
         "course.kmp", &bytes, System::ArchiveId::Course));
     itemRouteLoaded_ = raw && itemRoute_.Load({raw, bytes});
     if (!itemRouteLoaded_) return;
+    sortedItemAreas_.clear();
+    // CourseMap has already sorted AREA entries by source priority.
+    // Retain that order when filtering the static item-route entries.
+    for (unsigned index = 0; index < map->getAreaCount(); ++index) {
+        const auto* area = map->getAreaSorted(index);
+        if (unsigned(area->type()) == 4) sortedItemAreas_.push_back(area);
+    }
     areaItemPoints_.resize(map->getAreaCount());
     itemRouteLoaded_ = itemRouteAreas_.Initialize(itemRoute_, areaItemPoints_,
         [&](Banana::Vector p) -> std::optional<KartItem::RouteArea> {

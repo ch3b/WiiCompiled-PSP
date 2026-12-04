@@ -35,6 +35,9 @@
 #include <span>
 #include <vector>
 
+namespace Kinoko::System { class MapdataAreaBase; }
+namespace Kinoko::EGG { struct Vector3f; }
+
 namespace Kinoko::Kart {
 class KartObject;
 }
@@ -175,6 +178,7 @@ private:
     };
 
     void AdvanceBoxes();
+    const Kinoko::System::MapdataAreaBase* FindItemArea(const Kinoko::EGG::Vector3f& position) const;
     void LoadItemRoute();
 #if MKW_PSP_SHELL_BATCH
     void UpdateShells(std::span<Kinoko::Kart::KartObject* const> racers, unsigned raceMs);
@@ -273,6 +277,7 @@ private:
     KartItem::RouteData itemRoute_;
     KartItem::RacerRouteState<PositionCount> racerRoutes_;
     KartItem::RacerRouteAreas itemRouteAreas_;
+    std::vector<const Kinoko::System::MapdataAreaBase*> sortedItemAreas_;
     std::vector<uint8_t> areaItemPoints_;
     std::array<uint8_t, 256> respawnItemPoints_{};
     std::array<bool, PositionCount> itemRouteRespawning_{};
