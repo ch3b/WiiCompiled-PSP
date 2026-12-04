@@ -2,6 +2,9 @@
 
 #include "../menu-trophy/trophy-assets.h"
 
+#include <bit>
+#include <cmath>
+
 namespace PspMenuPreview {
 struct VehicleLayer {
     TrophyBytes sampler, uv;
@@ -20,16 +23,29 @@ struct VehicleAssets {
     };
     std::array<Texture, 64> textures;
     std::array<VehiclePart, 32> parts;
+    struct Placement {
+        float seatY{}, seatZ{}, scale{};
+    } placement;
     unsigned textureCount{}, partCount{};
+    bool hasPlacement{};
 
     bool Read(TrophyBytes bytes)
     {
         TrophyReader mesh(bytes);
-        if (!mesh.Magic("WCMKART1")) return false;
+        const bool v2 = bytes.size() >= 8 && !std::memcmp(bytes.data(), "WCMKART2", 8);
+        if (!mesh.Magic(v2 ? "WCMKART2" : "WCMKART1")) return false;
+        hasPlacement = v2;
         textureCount = mesh.U16();
         partCount = mesh.U16();
         if (mesh.U32() != 0 || !textureCount || textureCount > textures.size() ||
             !partCount || partCount > parts.size()) return false;
+        if (v2) {
+            placement = {std::bit_cast<float>(mesh.U32()), std::bit_cast<float>(mesh.U32()),
+                         std::bit_cast<float>(mesh.U32())};
+            if (!std::isfinite(placement.seatY) || !std::isfinite(placement.seatZ) ||
+                !(placement.scale > 0.0f && placement.scale <= 2.0f))
+                return false;
+        }
         for (auto& texture : std::span(textures).first(textureCount)) {
             texture.width = mesh.U16();
             texture.height = mesh.U16();

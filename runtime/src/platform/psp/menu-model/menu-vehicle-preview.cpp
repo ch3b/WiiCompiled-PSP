@@ -47,6 +47,8 @@ bool VehiclePreview::Select(unsigned driver, unsigned vehicle)
     if (driver == driver_) next.pose_ = std::move(pose_);
     next.driver_ = driver;
     next.vehicle_ = vehicle;
+    next.placement_ = mesh.placement;
+    next.hasPlacement_ = mesh.hasPlacement;
     *this = std::move(next);
     return true;
 }

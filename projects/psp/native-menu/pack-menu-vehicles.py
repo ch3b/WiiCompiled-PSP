@@ -23,6 +23,23 @@ def names(address, count):
 drivers = names(0x808b3a90, 48)
 vehicles = names(0x808b3b50, 36)
 driver_archive = extract(scene / "Driver.szs")
+single = extract(scene.parent / "UI/MenuSingle.szs")
+seat_table = single["parameter/kartDriverDispParam.bin"]
+vehicle_count, driver_count = struct.unpack_from(">2I", seat_table)
+if (vehicle_count, driver_count) != (36, 48) or len(seat_table) != 8 + vehicle_count * driver_count * 56:
+    raise ValueError("unexpected menu KartDriverDisp table")
+height_offsets = struct.unpack_from(">24f", data, 0x808D8BA8 - base)
+model_values = struct.unpack_from(">41f", data, 0x808AC9F8 - base)
+
+
+def menu_pose(driver, vehicle):
+    y, z = struct.unpack_from(">2f", seat_table, 8 + (vehicle * driver_count + driver) * 56)
+    # MenuKartModel::Update applies the same weight-based scale to the
+    # vehicle, rider and rotated seat offset. Vehicle ID 5 overrides it.
+    scale_index = 40 if vehicle == 5 else 37 + vehicle % 3
+    return y + height_offsets[driver], z, model_values[scale_index]
+
+
 output.mkdir(parents=True, exist_ok=True)
 
 with TemporaryDirectory() as scratch:
@@ -33,7 +50,7 @@ with TemporaryDirectory() as scratch:
         raw.write_bytes(blob)
         return brres(str(raw))
 
-    def pack_mesh(resource, model, filename):
+    def pack_mesh(resource, model, filename, placement):
         textures = {texture.name: index for index, texture in enumerate(resource.textures)}
         parts = []
         for polygon in model.objects:
@@ -74,7 +91,7 @@ with TemporaryDirectory() as scratch:
                     "texture_swap_sel", "raster_swap_sel")))
             parts.append(part)
         with filename.open("wb") as out:
-            out.write(struct.pack("<8sHHI", b"WCMKART1", len(textures), len(parts), 0))
+            out.write(struct.pack("<8sHHI3f", b"WCMKART2", len(textures), len(parts), 0, *placement))
             for texture in resource.textures:
                 image = course["decode"](texture, decoder, scratch)
                 w, h = image.size
@@ -109,7 +126,7 @@ with TemporaryDirectory() as scratch:
                 continue
             resource = load(name, kart_archive[name])
             model = next(model for model in resource.models if model.name == "menu")
-            baked["triangles"] += pack_mesh(resource, model, output / f"{ident:02}-{vehicle:02}.kart")
+            baked["triangles"] += pack_mesh(resource, model, output / f"{ident:02}-{vehicle:02}.kart", menu_pose(ident, vehicle))
             baked["models"] += 1
     if baked["models"] != 288:
         raise ValueError(f"unexpected menu model roster {baked}")

@@ -113,18 +113,24 @@ bool DriverPreview::DrawSeated(VehiclePreview& vehicle, unsigned ticks, bool lef
     const auto* clip = vehicle.WaitClip();
     if (!clip) return true;
     constexpr float pi = 3.14159265358979323846f;
-    const float yaw = (90.0f + float(ticks % 720)) * 2.0f * pi / 720.0f;
+    const auto* placement = vehicle.Placement();
+    // MenuKartModel::Update advances the yaw counter by frameDelta/12 and
+    // transforms the scaled driver seat through the vehicle's rotation.
+    const float turn = placement ? float(ticks % 8640) / 12.0f : float(ticks % 720);
+    const float yaw = (90.0f + turn) * 2.0f * pi / 720.0f;
     const float sine = std::sin(yaw), cosine = std::cos(yaw);
-    constexpr float seatScale[] = {1.3f, 1.2f, 1.1f};
-    const float scale = seatScale[vehicle.Vehicle() % 3];
-    constexpr float vehicleScale = .6f;
-    const auto kartRoot = ConvertWiiView({vehicleScale * cosine, 0, vehicleScale * sine, 0,
-                                         0, vehicleScale, 0, -35,
-                                         -vehicleScale * sine, 0, vehicleScale * cosine, -1000});
-    const float rider = vehicleScale * scale;
-    const auto riderRoot = ConvertWiiView({rider * cosine, 0, rider * sine, 0,
-                                          0, rider, 0, -35,
-                                          -rider * sine, 0, rider * cosine, -1000});
+    constexpr float legacyRiderScale[] = {1.3f, 1.2f, 1.1f};
+    const float standY = placement ? -185.0f : -35.0f;
+    const float kart = placement ? placement->scale : .6f;
+    const float rider = placement ? kart : .6f * legacyRiderScale[vehicle.Vehicle() % 3];
+    const float seatY = placement ? placement->seatY * kart : 0.0f;
+    const float seatZ = placement ? placement->seatZ * kart : 0.0f;
+    const auto kartRoot = ConvertWiiView({kart * cosine, 0, kart * sine, 0,
+                                         0, kart, 0, standY,
+                                         -kart * sine, 0, kart * cosine, -1000});
+    const auto riderRoot = ConvertWiiView({rider * cosine, 0, rider * sine, sine * seatZ,
+                                          0, rider, 0, standY + seatY,
+                                          -rider * sine, 0, rider * cosine, -1000 + cosine * seatZ});
     const GuMatrix normalToUv{{.5f * cosine, 0, 0, 0, 0, -.5f, 0, 0,
                                .5f * sine, 0, 0, 0, .5f, .5f, 1, 1}};
     constexpr auto view = ConvertWiiView({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -15});
