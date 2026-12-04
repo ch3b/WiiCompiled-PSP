@@ -255,6 +255,28 @@ def stat_panel_tiles(page, single, messages):
     return page.pixels(panel, 480, 272), w, h, [menu["over"](*pair) for pair in zip(base, labels, strict=True)]
 
 
+def stock_vehicle_portraits(single):
+    """Decode the supplied card textures at their native sample dimensions."""
+    atlas_size, columns = 512, 5
+    width, height = 96, 50
+    # Add a one-pixel transparent gutter before and after each tile for filtering.
+    pitch_x, pitch_y = width + 2, height + 2
+    pixels = [0] * (atlas_size * atlas_size)
+    for kind_index, kind in enumerate(("kart", "bike")):
+        for tier_index, tier in enumerate(("df", "a", "b", "c", "d", "e")):
+            for weight_index, weight in enumerate("sml"):
+                name = f"control/timg/st_{weight}{tier}_{kind}.tpl"
+                tw, th, texel = menu["_cup"]["texture"](single[name])
+                if (tw, th) != (width, height):
+                    raise ValueError(f"unexpected Vehicle Select card texture size for {name}")
+                index = kind_index * 18 + tier_index * 3 + weight_index
+                u, v = 1 + pitch_x * (index % columns), 1 + pitch_y * (index // columns)
+                for row in range(height):
+                    start = (v + row) * atlas_size + u
+                    pixels[start:start + width] = [texel(x, row) for x in range(width)]
+    return pixels
+
+
 def pack_frames(ui, output, *, read_archive):
     """Cook the supplied Vehicle Select chrome and panes for the PSP GU."""
     title, english, single, single_en, fonts = (
@@ -264,7 +286,8 @@ def pack_frames(ui, output, *, read_archive):
     page = menu["Page"](canvas_w, canvas_h, image_w, fonts)
     size = 512
     pixels = [0] * (size * size)
-    header = bytearray(b"WCKRTF04")
+    header = bytearray(b"WCKRTF05")
+    portraits = bytearray()
     tiles = []
     for rows in range(3, 7):
         for columns in (1, 2):
@@ -279,6 +302,13 @@ def pack_frames(ui, output, *, read_archive):
                 scale = menu["_licence"]["authored_scale"](clip, target=b"pause_w_null")
                 _, (_, _, sx, sy, _, _) = menu["pane"](single[path], b"pause_w_null")
                 transform = (0, 0, scale * page.control_scale[0] / sx, scale / sy)
+                if state == "Select":
+                    portrait, = page.layout(single, path, transform, (b"chara",))
+                    px, py, pw, ph = portrait[0]
+                    if not (math.isclose(px, -pw / 2) and math.isclose(py, ph / 2)):
+                        raise ValueError("unexpected Vehicle Select portrait anchor")
+                    _, _, width, height = page.pixels(portrait[0], 480, 272)
+                    portraits.extend(struct.pack("<2H", round(width * 256), round(height * 256)))
                 inner, = page.layout(single, path, transform, (b"color_base",))
                 layers = [inner]
                 for layer in page.layout(single, path, transform, (b"shadow", b"fuchi_black", b"fuchi_pattern")):
@@ -306,7 +336,10 @@ def pack_frames(ui, output, *, read_archive):
             pixels[offset:offset + w] = art[row * w:(row + 1) * w]
         x += w
         shelf = max(shelf, h)
-    header.extend(bytes(768 - len(header)))
+    header.extend(bytes(736 - len(header)))
+    header.extend(portraits)
+    if len(header) != 768:
+        raise ValueError("unexpected Vehicle Select portrait layout count")
     messages = dict(menu["messages"](single_en["message/Common.bmg"]))
     messages.update(menu["messages"](single_en["message/Menu.bmg"]))
     names = [0] * (size * 256)
@@ -344,5 +377,6 @@ def pack_frames(ui, output, *, read_archive):
     title_pane = menu["first_control"](title, "bg/ctrl/MenuObiTitleText.brctr", b"MenuObiTitleText", page)
     page.text(title, "bg/blyt/obi_top_text.brlyt", title_pane, b"text", messages[3403])
     page.draw_text(chrome, *page.labels[0])
-    output.write_bytes(header.ljust(1024, b"\0") + struct.pack(f"<{len(pixels)}H", *pixels)
-                       + struct.pack(f"<{len(names)}H", *names) + struct.pack(f"<{len(chrome)}H", *chrome))
+    stock = stock_vehicle_portraits(single)
+    output.write_bytes(header.ljust(1024, b"\0") + b"".join(
+        struct.pack(f"<{len(layer)}H", *layer) for layer in (pixels, names, chrome, stock)))

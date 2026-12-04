@@ -306,9 +306,24 @@ struct KartNameplate {
 };
 static_assert(sizeof(KartNameplate) == 20);
 
+bool HasKartPortraitPanes(std::span<const uint8_t> view)
+{
+    return view.size() == kKartPortraitFrameBytes && !std::memcmp(view.data(), "WCKRTF05", 8);
+}
+
 bool HasKartChrome(std::span<const uint8_t> view)
 {
-    return view.size() == kKartChromeFrameBytes && !std::memcmp(view.data(), "WCKRTF04", 8);
+    return HasKartPortraitPanes(view) ||
+           (view.size() == kKartChromeFrameBytes && !std::memcmp(view.data(), "WCKRTF04", 8));
+}
+
+std::array<float, 2> KartPortraitSize(std::span<const uint8_t> view, unsigned columns, unsigned rows)
+{
+    constexpr unsigned kPortraitSizesOffset = 736;
+    std::array<uint16_t, 2> size;
+    const unsigned index = 2 * (rows - 3) + columns - 1;
+    std::memcpy(size.data(), view.data() + kPortraitSizesOffset + index * sizeof(size), sizeof(size));
+    return {size[0] / 256.0f, size[1] / 256.0f};
 }
 
 bool HasKartStatPanel(std::span<const uint8_t> view)
@@ -374,6 +389,17 @@ void DrawKartStats(Batch& batch, std::span<const uint8_t> view, const KartTile& 
     }
 }
 
+float KartCardScale(const uint8_t* layout, const CupPage& page, unsigned index, uint32_t now)
+{
+    const bool focused = index == page.Focus();
+    if (page.PreviousFocus() == page.Focus() || (!focused && index != page.PreviousFocus()))
+        return focused ? 1.0f : 0.9f;
+    const float lastFrame = (focused ? layout[2] : layout[3]) - 1;
+    const float t = std::min(page.FocusAge(now) * (60.0f / 1000000.0f) / lastFrame, 1.0f);
+    // The supplied RLPA Hermite tracks start at 0.9 and 1.0.
+    return focused ? 0.9f + 0.1f * (t + t*t*(1 - t)) : 1.0f - 0.1f * (t*t*(2 - t));
+}
+
 bool DrawKartFrames(Batch& batch, const CupPage& page, const MenuExtras& extras, uint32_t now)
 {
     const auto& kart = extras.kart;
@@ -385,16 +411,7 @@ bool DrawKartFrames(Batch& batch, const CupPage& page, const MenuExtras& extras,
         KartFrameCenter(layout, index, x, y);
         const bool focused = index == page.Focus();
         const auto frame = ReadKartFrame(layout, count, focused);
-        float zoom = 1.0f;
-        if (page.PreviousFocus() != page.Focus() && (focused || index == page.PreviousFocus())) {
-            const float lastFrame = (focused ? layout[2] : layout[3]) - 1;
-            const float t = std::min(page.FocusAge(now) * (60.0f / 1000000.0f) / lastFrame, 1.0f);
-            // The supplied RLPA Hermite tracks run from 0.9 to 1.0 with an
-            // incoming slope of 0.1/3, then from 1.0 to 0.9 with slope -0.1/5.
-            const float scale = focused ? 0.9f + 0.1f * (t + t*t*(1 - t))
-                                        : 1.0f - 0.1f * (t*t*(2 - t));
-            zoom = scale / (focused ? 1.0f : 0.9f);
-        }
+        const float zoom = KartCardScale(layout, page, index, now) / (focused ? 1.0f : 0.9f);
         const auto color = page.Unlocked() & (1u << index) ? kWhite : kDisabled;
         batch.Sprite(x + frame.left * zoom, y + frame.top * zoom,
                      frame.width * zoom, frame.height * zoom,
@@ -411,6 +428,30 @@ bool DrawKartFrames(Batch& batch, const CupPage& page, const MenuExtras& extras,
         DrawKartStats(batch, extras.kartFrames, kart.tiles[page.Focus()]);
     if (!HasKartNameplates(extras.kartFrames)) return true;
     return batch.Draw(extras.kartFrames.data() + kKartFrameBytes, kKartFrameSize, kKartNameAtlasHeight);
+}
+
+bool DrawKartPortraits(Batch& batch, const CupPage& page, const MenuExtras& extras, uint32_t now)
+{
+    const auto& view = extras.kartFrames;
+    if (!HasKartPortraitPanes(view)) return true;
+    const auto& kart = extras.kart;
+    const auto* layout = KartFrameLayout(view, kart.columns, kart.rows);
+    if (!layout) return true;
+    const auto [width, height] = KartPortraitSize(view, kart.columns, kart.rows);
+    constexpr unsigned tileWidth = 96, tileHeight = 50, columns = 5;
+    const unsigned count = kart.rows * kart.columns;
+    for (unsigned index = 0; index < count; ++index) {
+        const unsigned id = kart.tiles[index].id;
+        if (id >= 36) continue;
+        float x, y;
+        KartFrameCenter(layout, index, x, y);
+        const float scale = KartCardScale(layout, page, index, now);
+        batch.Sprite(x - width * scale * .5f, y - height * scale * .5f,
+                     width * scale, height * scale, 1 + (tileWidth + 2) * (id % columns),
+                     1 + (tileHeight + 2) * (id / columns), tileWidth, tileHeight,
+                     page.Unlocked() & (1u << index) ? kWhite : kDisabled);
+    }
+    return batch.Draw(view.data() + kKartChromeFrameBytes, kKartFrameSize, kKartFrameSize, true);
 }
 
 void DrawKart(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
@@ -457,6 +498,7 @@ void DrawKart(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
                 continue;
             }
 
+            if (HasKartPortraitPanes(extras.kartFrames)) continue;
             const float iconW = visible <= 3 ? 78 : 45;
             const float iconH = visible <= 3 ? 37 : 21;
             batch.Sprite(x - 0.5f * iconW, top + 1, iconW, iconH,
@@ -1113,7 +1155,7 @@ bool ValidateCourseView(std::span<const uint8_t> view)
 bool ValidateKartFrames(std::span<const uint8_t> view)
 {
     if ((view.size() != kKartFrameBytes && view.size() != kKartNamedFrameBytes &&
-         view.size() != kKartChromeFrameBytes) ||
+         view.size() != kKartChromeFrameBytes && view.size() != kKartPortraitFrameBytes) ||
         (reinterpret_cast<uintptr_t>(view.data()) & 15)) return false;
     if (view.size() == kKartFrameBytes) {
         if (std::memcmp(view.data(), "WCKRTF01", 8)) return false;
@@ -1142,6 +1184,10 @@ bool ValidateKartFrames(std::span<const uint8_t> view)
     }
     for (unsigned rows = 3; rows <= 6; ++rows) {
         for (unsigned columns = 1; columns <= 2; ++columns) {
+            if (HasKartPortraitPanes(view)) {
+                const auto [width, height] = KartPortraitSize(view, columns, rows);
+                if (!(width > 0 && width <= 480 && height > 0 && height <= 272)) return false;
+            }
             const auto* layout = KartFrameLayout(view, columns, rows);
             if (layout[0] != columns || layout[1] != rows || layout[2] < 2 || layout[3] < 2) return false;
             const unsigned count = columns * rows;
@@ -1350,7 +1396,7 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
 #endif
         if (!DrawKartFrames(batch, page, extras, now)) return false;
         DrawKart(batch, ui, page, extras, now);
-        if (!batch.Draw(pixels)) return false;
+        if (!batch.Draw(pixels) || !DrawKartPortraits(batch, page, extras, now)) return false;
         return !authored || DrawDetailsBack(batch, ui, extras.licenceView);
     }
     if (screen == MenuScreen::Driver) {

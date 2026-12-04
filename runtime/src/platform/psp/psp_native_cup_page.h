@@ -167,6 +167,7 @@ inline constexpr unsigned kKartFrameBytes = kKartFrameHeader + 2 * kKartFrameSiz
 inline constexpr unsigned kKartNameAtlasHeight = 256;
 inline constexpr unsigned kKartNamedFrameBytes = kKartFrameBytes + 2 * kKartFrameSize * kKartNameAtlasHeight;
 inline constexpr unsigned kKartChromeFrameBytes = kKartNamedFrameBytes + 2 * kKartFrameSize * kKartNameAtlasHeight;
+inline constexpr unsigned kKartPortraitFrameBytes = kKartChromeFrameBytes + 2 * kKartFrameSize * kKartFrameSize;
 bool ValidateKartFrames(std::span<const uint8_t> view);
 inline constexpr unsigned kDriverViewHeader = 1024, kDriverViewArtBytes = 512 * 512 * 2;
 inline constexpr unsigned kDriverViewBytes = kDriverViewHeader + kLicenceTextureBytes + kDriverViewArtBytes;

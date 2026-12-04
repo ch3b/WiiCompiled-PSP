@@ -242,7 +242,7 @@ public:
     bool LoadKartFrames()
     {
         return Load("kart-frames.view", kKartFrameBytes, ValidateKartFrames,
-                    {kKartNamedFrameBytes, kKartChromeFrameBytes});
+                    {kKartNamedFrameBytes, kKartChromeFrameBytes, kKartPortraitFrameBytes});
     }
 
     std::span<const uint8_t> Data() const { return view_; }
@@ -476,6 +476,8 @@ public:
                 classRows_ = 0;
                 driverView_ = {};
                 driverViewChecked_ = false;
+                kartFrames_ = {};
+                kartFramesChecked_ = false;
                 miiPicker_ = {};
                 miiPickerChecked_ = false;
 #endif
