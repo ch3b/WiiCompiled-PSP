@@ -45,13 +45,21 @@ public:
         for (auto& cue : rendered_) cue.store(0, std::memory_order_relaxed);
         channel_ = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, Frames, PSP_AUDIO_FORMAT_STEREO);
         if (channel_ < 0) return false;
+        wake_ = sceKernelCreateSema("item audio events", 0, 0, 1, nullptr);
+        if (wake_ < 0) {
+            sceAudioChRelease(channel_);
+            channel_ = -1;
+            return false;
+        }
+        sleeping_.store(false, std::memory_order_relaxed);
         SceKernelThreadInfo caller{};
         caller.size = sizeof(caller);
         const int audioPriority = sceKernelReferThreadStatus(sceKernelGetThreadId(), &caller) >= 0
             ? std::clamp(caller.currentPriority, 0x18, 0x24) : 0x20;
-        thread_ = sceKernelCreateThread("item audio", ThreadMain, audioPriority, 0x8000,
+        thread_ = sceKernelCreateThread("item audio", ThreadMain, audioPriority - 1, 0x8000,
                                         PSP_THREAD_ATTR_USER, nullptr);
         if (thread_ < 0) {
+            DeleteWake();
             sceAudioChRelease(channel_);
             channel_ = -1;
             return false;
@@ -61,6 +69,7 @@ public:
         if (sceKernelStartThread(thread_, sizeof(self), &self) < 0) {
             running_.store(false, std::memory_order_release);
             sceKernelDeleteThread(thread_);
+            DeleteWake();
             sceAudioChRelease(channel_);
             thread_ = channel_ = -1;
             return false;
@@ -116,13 +125,21 @@ public:
     {
         if (thread_ < 0) return;
         running_.store(false, std::memory_order_release);
+        sceKernelSignalSema(wake_, 1);
         sceKernelWaitThreadEnd(thread_, nullptr);
+        DeleteWake();
         sceKernelDeleteThread(thread_);
         sceAudioChRelease(channel_);
         thread_ = channel_ = -1;
     }
 
 private:
+    void DeleteWake()
+    {
+        sceKernelDeleteSema(wake_);
+        wake_ = -1;
+    }
+
     static constexpr unsigned NoOwner = 0xffffffffu;
     enum class Operation { Play, PlayNew, Hold, Release, Update };
     struct Event { unsigned cue, owner; float gain, pan; Operation operation; };
@@ -149,6 +166,8 @@ private:
         }
         pending_[write % pending_.size()] = event;
         write_.store(write + 1, std::memory_order_release);
+        if (sleeping_.exchange(false, std::memory_order_acq_rel))
+            sceKernelSignalSema(wake_, 1);
         return true;
     }
 
@@ -237,8 +256,6 @@ private:
     int Output()
     {
         alignas(64) std::array<std::array<int16_t, Frames * 2>, 2> buffers{};
-        alignas(64) std::array<int16_t, Frames * 2> silence{};
-        sceKernelDcacheWritebackRange(silence.data(), sizeof(silence));
         std::array<int16_t, Frames * 2> voice{};
         unsigned bufferIndex = 0, peak = 0;
         std::array<int, Frames * 2> sum{};
@@ -257,11 +274,14 @@ private:
             for (unsigned i = 0; i < boxes.size(); ++i)
                 if (boxMask_[i].load(std::memory_order_relaxed) != boxes[i])
                     boxMask_[i].store(boxes[i], std::memory_order_relaxed);
-            // Submit the same immutable zero block while the mixer is idle.
-            // Events are still drained at the beginning of every output block.
             if (std::none_of(players_.begin(), players_.end(),
                              [](const Slot& slot) { return slot.active; })) {
-                if (const int result = Submit(silence.data()); result < 0) return result;
+                // Recheck after publishing the wait to close the queue/wake race.
+                sleeping_.exchange(true, std::memory_order_acq_rel);
+                if (read == write_.load(std::memory_order_acquire) &&
+                    running_.load(std::memory_order_acquire))
+                    sceKernelWaitSema(wake_, 1, nullptr);
+                sleeping_.store(false, std::memory_order_release);
                 continue;
             }
             sum.fill(0);
@@ -322,7 +342,8 @@ private:
     std::atomic<int> outputError_{0};
     std::atomic<bool> running_{false};
     unsigned age_ = 0;
-    int thread_ = -1, channel_ = -1;
+    std::atomic<bool> sleeping_{false};
+    int thread_ = -1, channel_ = -1, wake_ = -1;
 };
 
 }
