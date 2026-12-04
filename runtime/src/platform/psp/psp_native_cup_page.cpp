@@ -299,6 +299,43 @@ void KartFrameCenter(const uint8_t* layout, unsigned index, float& x, float& y)
     std::memcpy(&y, layout + 8 + 8 * index, sizeof(y));
 }
 
+constexpr unsigned kKartNameOffset = 768;
+struct KartNameplate {
+    float x, y, width, height;
+    uint16_t textureWidth, textureHeight;
+};
+static_assert(sizeof(KartNameplate) == 20);
+
+bool HasKartNameplates(std::span<const uint8_t> view)
+{
+    return !view.empty() && !std::memcmp(view.data(), "WCKRTF02", 8);
+}
+
+constexpr unsigned kKartNameTextOffset = kKartNameOffset + sizeof(KartNameplate) + 4;
+
+KartNameplate ReadKartNameplate(std::span<const uint8_t> view, unsigned offset)
+{
+    KartNameplate plate;
+    std::memcpy(&plate, view.data() + offset, sizeof(plate));
+    return plate;
+}
+
+std::array<uint16_t, 2> KartNameCoords(std::span<const uint8_t> view, unsigned offset, unsigned id)
+{
+    std::array<uint16_t, 2> coords;
+    std::memcpy(coords.data(), view.data() + offset + sizeof(KartNameplate)
+                + id * sizeof(coords), sizeof(coords));
+    return coords;
+}
+
+void DrawKartNameplate(Batch& batch, std::span<const uint8_t> view, unsigned offset, unsigned id)
+{
+    const auto plate = ReadKartNameplate(view, offset);
+    const auto [u, v] = KartNameCoords(view, offset, id);
+    batch.Sprite(plate.x, plate.y, plate.width, plate.height, u, v,
+                 plate.textureWidth, plate.textureHeight);
+}
+
 bool DrawKartFrames(Batch& batch, const CupPage& page, const MenuExtras& extras, uint32_t now)
 {
     const auto& kart = extras.kart;
@@ -325,7 +362,15 @@ bool DrawKartFrames(Batch& batch, const CupPage& page, const MenuExtras& extras,
                      frame.width * zoom, frame.height * zoom,
                      frame.u, frame.v, frame.width, frame.height, color);
     }
-    return batch.Draw(extras.kartFrames.data() + kKartFrameHeader, kKartFrameSize, kKartFrameSize);
+    if (!batch.Draw(extras.kartFrames.data() + kKartFrameHeader, kKartFrameSize, kKartFrameSize))
+        return false;
+    const unsigned id = kart.tiles[page.Focus()].id;
+    if (HasKartNameplates(extras.kartFrames) && id < 36) {
+        DrawKartNameplate(batch, extras.kartFrames, kKartNameOffset, 0);
+        DrawKartNameplate(batch, extras.kartFrames, kKartNameTextOffset, id);
+    }
+    if (!HasKartNameplates(extras.kartFrames) || id >= 36) return true;
+    return batch.Draw(extras.kartFrames.data() + kKartFrameBytes, kKartFrameSize, kKartNameAtlasHeight);
 }
 
 void DrawKart(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
@@ -341,8 +386,10 @@ void DrawKart(Batch& batch, std::span<const uint8_t> ui, const CupPage& page,
         const float filled = 94 * selected.bars[stat];
         if (filled > 0) batch.Sprite(13, y + 13, filled * 0.97f, 3, 368, 80, 8, 8, 0xff65d9ff);
     }
-    batch.Sprite(13, 195, 172, 24, 152, 91, 96, 1, 0xffaaaaaa);
-    Text(batch, ui, Label(ui, 9 + selected.id), 99, 199, 0.95f, kWhite, true);
+    if (!HasKartNameplates(extras.kartFrames) || selected.id >= 36) {
+        batch.Sprite(13, 195, 172, 24, 152, 91, 96, 1, 0xffaaaaaa);
+        Text(batch, ui, Label(ui, 9 + selected.id), 99, 199, 0.95f, kWhite, true);
+    }
     const unsigned visible = kart.rows;
     const float tileHeight = visible <= 3 ? 53 : 29;
     const float center = kart.columns == 1 ? 351 : 294;
@@ -1022,8 +1069,27 @@ bool ValidateCourseView(std::span<const uint8_t> view)
 
 bool ValidateKartFrames(std::span<const uint8_t> view)
 {
-    if (view.size() != kKartFrameBytes || (reinterpret_cast<uintptr_t>(view.data()) & 15) ||
-        std::memcmp(view.data(), "WCKRTF01", 8)) return false;
+    if ((view.size() != kKartFrameBytes && view.size() != kKartNamedFrameBytes) ||
+        (reinterpret_cast<uintptr_t>(view.data()) & 15)) return false;
+    if (view.size() == kKartFrameBytes) {
+        if (std::memcmp(view.data(), "WCKRTF01", 8)) return false;
+    } else if (!HasKartNameplates(view)) {
+        return false;
+    }
+    if (HasKartNameplates(view)) {
+        for (const unsigned offset : {kKartNameOffset, kKartNameTextOffset}) {
+            const auto plate = ReadKartNameplate(view, offset);
+            if (!(plate.x >= 0 && plate.y >= 0 && plate.width > 0 && plate.height > 0 &&
+                  plate.x + plate.width <= 480 && plate.y + plate.height <= 272 &&
+                  plate.textureWidth && plate.textureHeight)) return false;
+            const unsigned count = offset == kKartNameOffset ? 1 : 36;
+            for (unsigned id = 0; id < count; ++id) {
+                const auto [u, v] = KartNameCoords(view, offset, id);
+                if (u + plate.textureWidth > kKartFrameSize || v + plate.textureHeight > kKartNameAtlasHeight)
+                    return false;
+            }
+        }
+    }
     for (unsigned rows = 3; rows <= 6; ++rows) {
         for (unsigned columns = 1; columns <= 2; ++columns) {
             const auto* layout = KartFrameLayout(view, columns, rows);

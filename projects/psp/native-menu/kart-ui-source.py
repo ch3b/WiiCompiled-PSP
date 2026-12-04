@@ -1,6 +1,7 @@
 """Read the supplied Vehicle Select button layouts and bound animation clips."""
 
 from pathlib import Path
+import math
 import runpy
 import struct
 
@@ -54,17 +55,62 @@ def button_layout(archive, columns, rows):
     return f"button/blyt/{layout}.brlyt", clips, positions
 
 
+def nameplate_tiles(page, single, messages):
+    name = b"MachineSelectName"
+    control = "control/ctrl/MachineSelectName.brctr"
+    path = "control/blyt/common_w028_machine_name.brlyt"
+    source = single[path]
+    anchor = menu["first_control"](single, control, name, page)
+    panes = tuple(bytes(data[4:20]).split(b"\0", 1)[0]
+                  for kind, data in menu["chunks"](source) if kind == b"pic1" and data[0] & 1)
+    layers = page.layout(single, path, anchor, panes)
+    left = min(layer[0][0] for layer in layers)
+    top = max(layer[0][1] for layer in layers)
+    right = max(layer[0][0] + layer[0][2] for layer in layers)
+    bottom = min(layer[0][1] - layer[0][3] for layer in layers)
+    x, y, w, h = page.pixels((left, top, right - left, top - bottom))
+    x0, y0, x1, y1 = math.floor(x), math.floor(y), math.ceil(x + w), math.ceil(y + h)
+    left, top, canvas_w, canvas_h = page.bounds
+    width, height = menu["WIDTH"], menu["HEIGHT"]
+    panel = (left + x0 * canvas_w / width, top - y0 * canvas_h / height,
+             (x1 - x0) * canvas_w / width, (y1 - y0) * canvas_h / height)
+    w, h = x1 - x0, y1 - y0
+    base = menu["raster"](layers, panel, w, h)
+    transforms = menu["pane_transforms"](source)
+    labels = []
+    for vehicle in range(36):
+        label = messages[(9100 if vehicle < 18 else 9132) + vehicle]
+        output = [0] * (width * height)
+        for pane in (b"shadow", b"mii_name"):
+            location = menu["compose"](anchor, transforms[pane])
+            page.draw_text(output, source, pane, location, label, None, 1)
+        labels.append(output)
+    present = [index for index in range(width * height)
+               if any(label[index] >> 12 for label in labels)]
+    label_x0 = min(index % width for index in present)
+    label_y0 = min(index // width for index in present)
+    label_x1 = max(index % width for index in present) + 1
+    label_y1 = max(index // width for index in present) + 1
+    text = (left + label_x0 * canvas_w / width, top - label_y0 * canvas_h / height,
+            (label_x1 - label_x0) * canvas_w / width, (label_y1 - label_y0) * canvas_h / height)
+    tiles = [[pixel for row in range(label_y0, label_y1)
+              for pixel in label[row * width + label_x0:row * width + label_x1]]
+             for label in labels]
+    return ((*page.pixels(panel, 480, 272), w, h), [base]), (
+        (*page.pixels(text, 480, 272), label_x1 - label_x0, label_y1 - label_y0), tiles)
+
+
+
 def pack_frames(ui, output, *, read_archive):
     """Cook the original vehicle card frames and their placement into one GU atlas."""
-    import math
-
-    title, english, single = (
-        read_archive(ui / f"{name}.szs") for name in ("Title", "Title_E", "MenuSingle"))
+    title, english, single, single_en, fonts = (
+        read_archive(ui / f"{name}.szs")
+        for name in ("Title", "Title_E", "MenuSingle", "MenuSingle_E", "Font"))
     width, height, image, _ = menu["_licence"]["backdrop"](english, title)
-    page = menu["Page"](width, height, image, {})
+    page = menu["Page"](width, height, image, fonts)
     size = 512
     pixels = [0] * (size * size)
-    header = bytearray(b"WCKRTF01")
+    header = bytearray(b"WCKRTF02")
     tiles = []
     for rows in range(3, 7):
         for columns in (1, 2):
@@ -106,4 +152,24 @@ def pack_frames(ui, output, *, read_archive):
             pixels[offset:offset + w] = art[row * w:(row + 1) * w]
         x += w
         shelf = max(shelf, h)
-    output.write_bytes(header.ljust(1024, b"\0") + struct.pack(f"<{len(pixels)}H", *pixels))
+    header.extend(bytes(768 - len(header)))
+    messages = dict(menu["messages"](single_en["message/Common.bmg"]))
+    messages.update(menu["messages"](single_en["message/Menu.bmg"]))
+    names = [0] * (size * 256)
+    x = y = shelf = 0
+    for bounds, images in nameplate_tiles(page, single, messages):
+        *draw_bounds, w, h = bounds
+        header.extend(struct.pack("<4f2H", *draw_bounds, w, h))
+        for image in images:
+            if x + w > size:
+                x, y, shelf = 0, y + shelf, 0
+            if w > size or y + h > 256:
+                raise ValueError("Vehicle Select names exceed the GU atlas")
+            header.extend(struct.pack("<2H", x, y))
+            for row in range(h):
+                offset = (y + row) * size + x
+                names[offset:offset + w] = image[row * w:(row + 1) * w]
+            x += w
+            shelf = max(shelf, h)
+    output.write_bytes(header.ljust(1024, b"\0") + struct.pack(f"<{len(pixels)}H", *pixels)
+                       + struct.pack(f"<{len(names)}H", *names))

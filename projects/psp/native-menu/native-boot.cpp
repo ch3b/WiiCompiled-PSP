@@ -240,17 +240,19 @@ public:
 
     bool LoadKartFrames()
     {
-        return Load("kart-frames.view", kKartFrameBytes, ValidateKartFrames);
+        return Load("kart-frames.view", kKartFrameBytes, ValidateKartFrames, kKartNamedFrameBytes);
     }
 
     std::span<const uint8_t> Data() const { return view_; }
 
 private:
     template<class Validator>
-    bool Load(const char* path, unsigned size, Validator validate)
+    bool Load(const char* path, unsigned size, Validator validate, unsigned alternateSize = 0)
     {
         SceIoStat stat{};
-        if (sceIoGetstat(path, &stat) < 0 || stat.st_size != size) return false;
+        if (sceIoGetstat(path, &stat) < 0) return false;
+        if (alternateSize && stat.st_size == alternateSize) size = alternateSize;
+        if (stat.st_size != size) return false;
         auto data = std::unique_ptr<Block[]>(new (std::nothrow) Block[size / sizeof(Block)]);
         if (!data) return false;
         auto* pixels = reinterpret_cast<uint8_t*>(data.get());
