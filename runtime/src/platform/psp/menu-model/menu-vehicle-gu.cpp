@@ -291,19 +291,27 @@ void DrawReflection(const VehicleDraw::Part& part, const VehicleDraw::Reflection
         target.BeginScratch(y, rows, false);
         CullVehiclePart(part.cull);
 
-        // White on both inputs to GU_TFX_BLEND isolates the authored base texture alpha.
-        sceGuEnable(GU_BLEND);
-        sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_FIX, 0, 0);
         sceGuColor(0xffffffff);
-        sceGuTexEnvColor(rgb);
-        sceGuTexFunc(GU_TFX_BLEND, GU_TCC_RGBA);
-        sceGuTexFilter(GU_LINEAR, GU_LINEAR);
-        sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 0);
-        BindTexture(part.pixels, part.width, part.height, part.format, part.uWrap, part.vWrap, part.mipCount);
+        if (reflection.material.constantStrength) {
+            // White in the scratch target leaves the environment RGB
+            // unmodulated until the authored constant is applied below.
+            sceGuDisable(GU_TEXTURE_2D);
+            sceGuDisable(GU_BLEND);
+        } else {
+            // White on both inputs to GU_TFX_BLEND isolates base texture alpha.
+            sceGuEnable(GU_BLEND);
+            sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_FIX, 0, 0);
+            sceGuTexEnvColor(rgb);
+            sceGuTexFunc(GU_TFX_BLEND, GU_TCC_RGBA);
+            sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+            sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 0);
+            BindTexture(part.pixels, part.width, part.height, part.format, part.uWrap, part.vWrap, part.mipCount);
+        }
         DrawTriangles(vertices);
 
         sceGuDepthMask(GU_TRUE);
         sceGuDepthFunc(GU_EQUAL);
+        sceGuEnable(GU_BLEND);
         sceGuBlendFunc(GU_ADD, GU_OTHER_COLOR, GU_FIX, 0, 0);
         sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
         sceGuTexFilter(GU_LINEAR, GU_LINEAR);

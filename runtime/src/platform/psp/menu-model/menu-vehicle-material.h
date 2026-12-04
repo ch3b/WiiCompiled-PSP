@@ -9,6 +9,7 @@ struct VehicleReflectionMaterial {
     uint8_t maskScale{};
     uint8_t finalAlpha{};
     VehicleFinalAlpha finalAlphaSource{};
+    bool constantStrength{};
 };
 
 // The authored material keeps stage 0 alpha as the mask for additive stage 1.
@@ -31,18 +32,27 @@ inline bool DecodeVehicleReflection(const VehiclePart& part, VehicleReflectionMa
         !same(base.subspan(4, 9), std::to_array<uint8_t>({15,8,10,4,0,0,1,0,0})) ||
         !same(base.subspan(14, 9), std::to_array<uint8_t>({7,4,6,7,0,0,1,0,0})))
         return false;
-    bool lerpUsesMask = environment[5] == 8 && environment[6] == 1;
-    bool lerpUsesTexture = environment[5] == 1 && environment[6] == 8;
-    if ((!lerpUsesMask && !lerpUsesTexture) || environment[4] != 15 ||
-        !same(environment.subspan(7, 6), std::to_array<uint8_t>({0,0,0,1,0,0})) ||
-        !same(environment.subspan(15, 8), std::to_array<uint8_t>({7,7,7,0,0,1,0,0})))
-        return false;
     auto constantAlpha = [&](unsigned selector, uint8_t& alpha) {
         if (selector < 28 || selector > 31) return false;
         alpha = part.registers[27 + 4 * (selector - 28)];
         return true;
     };
-    if (!constantAlpha(base[13], material.maskScale)) return false;
+
+    // Opaque GX materials that add TEXC × replicated Konst alpha to CPREV.
+    // The authored vertex/constant base color is already in the raster stream.
+    if (!part.blend && !part.raster.empty() &&
+        same(environment.subspan(4, 9), std::to_array<uint8_t>({15,8,14,0,0,0,1,0,0}))) {
+        material.constantStrength = true;
+        return constantAlpha(environment[3], material.maskScale);
+    }
+
+    const bool lerpUsesMask = environment[5] == 8 && environment[6] == 1;
+    const bool lerpUsesTexture = environment[5] == 1 && environment[6] == 8;
+    if ((!lerpUsesMask && !lerpUsesTexture) || environment[4] != 15 ||
+        !same(environment.subspan(7, 6), std::to_array<uint8_t>({0,0,0,1,0,0})) ||
+        !same(environment.subspan(15, 8), std::to_array<uint8_t>({7,7,7,0,0,1,0,0})) ||
+        !constantAlpha(base[13], material.maskScale))
+        return false;
     switch (environment[14]) {
     case 0:
         material.finalAlphaSource = VehicleFinalAlpha::BaseMask;
