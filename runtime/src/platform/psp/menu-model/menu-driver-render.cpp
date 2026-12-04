@@ -16,7 +16,7 @@ float Float(std::span<const uint8_t> bytes)
 
 // GE does not expose GX's mirror-repeat mode. Duplicate that dimension with
 // reversed pixels and halve its UVs when binding the resulting repeat texture.
-bool PrepareDriverTextures(const DriverBuffers& model, std::span<uint16_t> storage,
+bool PrepareDriverTextures(const DriverBuffers& model, std::span<uint8_t> storage,
                            DriverGuDraw& draw)
 {
     if ((reinterpret_cast<uintptr_t>(storage.data()) & 63u) ||
@@ -29,20 +29,21 @@ bool PrepareDriverTextures(const DriverBuffers& model, std::span<uint16_t> stora
         const unsigned width = image.width * (part.wrapU == 2 ? 2 : 1);
         const unsigned height = image.height * (part.wrapV == 2 ? 2 : 1);
         if (width > 512 || height > 512) return false;
-        const size_t words = (width * height + 31u) & ~size_t(31);
-        if (words > storage.size()) return false;
+        const unsigned pixelBytes = image.PixelBytes();
+        const size_t bytes = (width * height * pixelBytes + 63u) & ~size_t(63);
+        if (bytes > storage.size()) return false;
 
         for (unsigned y = 0; y < height; ++y) {
             const unsigned row = y < image.height ? y : height - 1 - y;
-            for (unsigned x = 0; x < width; ++x) {
-                const unsigned column = x < image.width ? x : width - 1 - x;
-                const unsigned source = (row * image.width + column) * 2;
-                storage[y * width + x] = Short(image.pixels.subspan(source));
-            }
+            auto* output = storage.data() + y * width * pixelBytes;
+            const unsigned rowBytes = image.width * pixelBytes;
+            std::memcpy(output, image.pixels.data() + row * rowBytes, rowBytes);
+            for (unsigned x = image.width; x < width; ++x)
+                std::memcpy(output + x * pixelBytes, output + (width - 1 - x) * pixelBytes, pixelBytes);
         }
         draw.textures[i] = {storage.data(), width, height};
-        sceKernelDcacheWritebackRange(storage.data(), words * sizeof(uint16_t));
-        storage = storage.subspan(words);
+        sceKernelDcacheWritebackRange(storage.data(), bytes);
+        storage = storage.subspan(bytes);
     }
     return true;
 }
@@ -73,7 +74,9 @@ bool DrawDriverBase(const DriverBuffers& model, DriverGuDraw& draw, unsigned cli
         }
         sceKernelDcacheWritebackRange(vertices.data(), part.corners * sizeof(DriverGuVertex));
         sceGuEnable(GU_TEXTURE_2D);
-        sceGuTexMode(image.format ? GU_PSM_4444 : GU_PSM_5650, 0, 0, GU_FALSE);
+        const int format = image.format == DriverRgba8888 ? GU_PSM_8888 :
+                           image.format == DriverRgba4444 ? GU_PSM_4444 : GU_PSM_5650;
+        sceGuTexMode(format, 0, 0, GU_FALSE);
         sceGuTexImage(0, texture.width, texture.height, texture.width, texture.pixels);
         sceGuTexWrap(part.wrapU ? GU_REPEAT : GU_CLAMP, part.wrapV ? GU_REPEAT : GU_CLAMP);
         sceGuTexFilter(GU_LINEAR, GU_LINEAR);

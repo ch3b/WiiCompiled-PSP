@@ -23,7 +23,7 @@ private:
     };
 
     std::unique_ptr<uint8_t, Free> mesh_, skin_;
-    std::unique_ptr<uint16_t, Free> textureStorage_;
+    std::unique_ptr<uint8_t, Free> textureStorage_;
     std::unique_ptr<DriverGuVertex, Free> vertices_;
     std::unique_ptr<std::array<float, 3>, Free> points_;
     DriverBuffers model_;

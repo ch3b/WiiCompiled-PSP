@@ -3,9 +3,13 @@
 #include "menu-preview-mesh.h"
 
 namespace PspMenuPreview {
+enum DriverTextureFormat : unsigned { DriverRgb565, DriverRgba4444, DriverRgba8888 };
+
 struct DriverTexture {
     std::span<const uint8_t> pixels;
-    unsigned width{}, height{}, format{};
+    unsigned width{}, height{};
+    DriverTextureFormat format{};
+    unsigned PixelBytes() const { return format == DriverRgba8888 ? 4 : 2; }
 };
 
 struct DriverPart {
@@ -28,12 +32,14 @@ struct DriverBuffers {
         partCount = skin.meshes;
         if (textureCount > textures.size() || partCount > parts.size()) return false;
         corners = maxVertices = 0;
+        const unsigned pixelBytes = DriverMeshPixelBytes(mesh);
         mesh = mesh.subspan(12);
         for (auto& texture : std::span(textures).first(textureCount)) {
             texture.width = Short(mesh);
             texture.height = Short(mesh.subspan(2));
-            texture.format = mesh[4];
-            const size_t bytes = texture.width * texture.height * 2u;
+            texture.format = pixelBytes == 4 ? DriverRgba8888 :
+                             mesh[4] ? DriverRgba4444 : DriverRgb565;
+            const size_t bytes = texture.width * texture.height * pixelBytes;
             texture.pixels = mesh.subspan(8, bytes);
             mesh = mesh.subspan(8 + bytes);
         }

@@ -14,9 +14,17 @@ inline bool PowerOfTwo(unsigned size)
     return size && !(size & (size - 1));
 }
 
+inline unsigned DriverMeshPixelBytes(std::span<const uint8_t> bytes)
+{
+    if (bytes.size() < 12) return 0;
+    if (!std::memcmp(bytes.data(), "WCMMESH2", 8)) return 4;
+    return !std::memcmp(bytes.data(), "WCMMESH1", 8) ? 2 : 0;
+}
+
 inline bool ReadMesh(std::span<const uint8_t> bytes, unsigned driver, const Skin& skin)
 {
-    if (bytes.size() < 12 || std::memcmp(bytes.data(), "WCMMESH1", 8) ||
+    const unsigned pixelBytes = DriverMeshPixelBytes(bytes);
+    if (!pixelBytes ||
         bytes[8] != driver || bytes[10] != skin.meshes || bytes[11] != skin.bones) return false;
     const unsigned textures = bytes[9];
     bytes = bytes.subspan(12);
@@ -26,7 +34,7 @@ inline bool ReadMesh(std::span<const uint8_t> bytes, unsigned driver, const Skin
         if (!PowerOfTwo(width) || !PowerOfTwo(height) || width > 512 || height > 512 ||
             bytes[4] > 1) return false;
         bytes = bytes.subspan(8);
-        const unsigned size = width * height * sizeof(uint16_t);
+        const unsigned size = width * height * pixelBytes;
         if (size > bytes.size()) return false;
         bytes = bytes.subspan(size);
     }

@@ -23,18 +23,18 @@ bool DriverPreview::Select(unsigned id)
 
     // Hold the currently bound preview until the replacement is fully staged.
     DriverPreview next;
-    const auto mesh = read("mesh", 384 * 1024, next.mesh_);
+    const auto mesh = read("mesh", 768 * 1024, next.mesh_);
     const auto skin = read("skin", 512 * 1024, next.skin_);
     if (!next.model_.Prepare(mesh, skin, id)) return false;
 
-    size_t textureWords = 0;
+    size_t textureBytes = 0;
     for (const auto& part : std::span(next.model_.parts).first(next.model_.partCount)) {
         const auto& image = next.model_.textures[part.texture];
         const size_t width = image.width * (part.wrapU == 2 ? 2 : 1);
         const size_t height = image.height * (part.wrapV == 2 ? 2 : 1);
-        textureWords += (width * height + 31u) & ~size_t(31);
+        textureBytes += (width * height * image.PixelBytes() + 63u) & ~size_t(63);
     }
-    next.textureStorage_.reset(static_cast<uint16_t*>(memalign(64, textureWords * sizeof(uint16_t))));
+    next.textureStorage_.reset(static_cast<uint8_t*>(memalign(64, textureBytes)));
     next.vertices_.reset(static_cast<DriverGuVertex*>(memalign(64, next.model_.corners * sizeof(DriverGuVertex))));
     next.points_.reset(static_cast<std::array<float, 3>*>(
         memalign(64, next.model_.maxVertices * sizeof(std::array<float, 3>))));
@@ -42,7 +42,7 @@ bool DriverPreview::Select(unsigned id)
 
     next.draw_.vertices = {next.vertices_.get(), next.model_.corners};
     next.draw_.points = {next.points_.get(), next.model_.maxVertices};
-    if (!PrepareDriverTextures(next.model_, {next.textureStorage_.get(), textureWords}, next.draw_))
+    if (!PrepareDriverTextures(next.model_, {next.textureStorage_.get(), textureBytes}, next.draw_))
         return false;
 
     next.id_ = id;

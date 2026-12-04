@@ -27,15 +27,14 @@ def pack(source, decoder, output):
             resource = tools["Brres"](str(path))
             model = resource.models[0]
             texture_ids = {tex.name: i for i, tex in enumerate(resource.textures)}
-            body = bytearray(struct.pack("<8s4B", b"WCMMESH1", ident, len(resource.textures),
+            body = bytearray(struct.pack("<8s4B", b"WCMMESH2", ident, len(resource.textures),
                                          len(model.objects), len(model.bones)))
             for texture in resource.textures:
                 image = tools["decode"](texture, decoder, work)
                 width, height = image.size
                 flags = int(np.asarray(image)[..., 3].min() < 255)
-                texels = tools["texture_pixels"](image, bool(flags)).astype("<u2", copy=False)
                 body.extend(struct.pack("<HHB3x", width, height, flags))
-                body.extend(texels.tobytes())
+                body.extend(image.tobytes())
             for polygon in model.objects:
                 geom = polygon.get_decoded()
                 indices = geom.vertices.face_indices

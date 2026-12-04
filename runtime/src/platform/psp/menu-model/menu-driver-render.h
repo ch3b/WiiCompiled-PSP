@@ -17,6 +17,6 @@ struct DriverGuDraw {
     std::span<DriverGuVertex> vertices;
     std::span<std::array<float, 3>> points;
 };
-bool PrepareDriverTextures(const DriverBuffers& model, std::span<uint16_t> storage, DriverGuDraw& draw);
+bool PrepareDriverTextures(const DriverBuffers& model, std::span<uint8_t> storage, DriverGuDraw& draw);
 bool DrawDriverBase(const DriverBuffers& model, DriverGuDraw& draw, unsigned clip, unsigned frame);
 } // namespace PspMenuPreview
