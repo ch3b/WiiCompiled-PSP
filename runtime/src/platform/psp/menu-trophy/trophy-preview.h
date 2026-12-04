@@ -19,6 +19,7 @@ class TrophyPreview {
 public:
     bool Load(const char* meshPath, const char* posePath, const char* reflectionPath);
     bool Draw(unsigned ticks, void* drawBuffer) const;
+    unsigned LoadStage() const { return loadStage_; }
     bool Ready() const { return vertices_ != nullptr; }
 
 private:
@@ -30,6 +31,8 @@ private:
     std::unique_ptr<TrophyVertex, Free> vertices_;
     std::array<const void*, 16> texturePixels_{};
     TrophyAssets assets_;
+    std::array<std::array<uint8_t, 28>, 16> reflectionSamplers_{};
+    unsigned loadStage_ = 0;
     TrophyReflections reflections_;
     std::unique_ptr<uint8_t, Free> reflectionTexels_;
     std::unique_ptr<TrophyNormalVertex, Free> normals_;

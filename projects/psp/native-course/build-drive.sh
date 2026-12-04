@@ -125,9 +125,20 @@ if [[ -f "$4/cup.view" ]] && [[ $(head -c 8 "$4/cup.view") == WCCUPV04 ]]; then
     "$back_model" "$dest/decode-texture" "$dest"
   manifest+=(trophy.mesh trophy.pose trophy.refl)
 fi
+if [[ -f "$4/driver.view" ]]; then
+  menu_source=$(cd "$(dirname "$1")/../../../../.." && pwd)
+  "${PYTHON:-python3}" "$source_dir/../native-menu/pack-menu-drivers.py" \
+    "$menu_source" "$dest/decode-texture" "$dest/menu-drivers"
+  "${PYTHON:-python3}" "$source_dir/../native-menu/pack-menu-vehicles.py" \
+    "$menu_source" "$dest/decode-texture" "$dest/menu-vehicles"
+  for asset in "$dest"/menu-drivers/*.{mesh,skin} "$dest"/menu-vehicles/*.{kart,kpose}; do
+    manifest+=("${asset#"$dest/"}")
+  done
+fi
 objects=()
 for unit in "$source_dir/"{drive-main,preview}.cpp "$physics" "${extra_sources[@]}" "$source_dir/../native-menu/native-boot.cpp" \
-            "$platform/"{psp_native_cup_state,psp_native_cup_page}.cpp "$platform/menu-trophy/trophy-gu.cpp"; do
+            "$platform/"{psp_native_cup_state,psp_native_cup_page}.cpp "$platform/menu-trophy/trophy-gu.cpp" \
+            "$platform/menu-model/"{menu-driver-preview,menu-driver-render,menu-driver-surface,menu-vehicle-preview,menu-vehicle-gu}.cpp; do
   name=$(basename "${unit%.cpp}").o
   "${cxx[@]}" -c "$unit" -o "$dest/$name"
   objects+=("$name")

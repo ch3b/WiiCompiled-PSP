@@ -1,0 +1,116 @@
+"""Cook the supplied per-driver menu MDL0s and CHR0 driver-on-vehicle poses."""
+from collections import Counter
+from pathlib import Path
+import runpy
+import struct
+import sys
+from tempfile import TemporaryDirectory
+
+source, decoder, output = map(Path, sys.argv[1:])
+scene = source / "Assets/DATA/files/Scene/Model"
+course = runpy.run_path(str(Path(__file__).resolve().parents[1] / "native-course" / "pack-course.py"))
+extract, brres, np = (course[key] for key in ("EXTRACT", "Brres", "np"))
+pose = course["driver_pose"]
+data = (source / "generated/data_sections_init_blobs/StaticR.bin").read_bytes()
+base = 0x805102e0
+
+
+def names(address, count):
+    return [data[at:data.index(0, at)].decode("ascii") for pointer in
+            struct.unpack_from(f">{count}I", data, address - base) for at in (pointer - base,)]
+
+
+drivers = names(0x808b3a90, 48)
+vehicles = names(0x808b3b50, 36)
+driver_archive = extract(scene / "Driver.szs")
+output.mkdir(parents=True, exist_ok=True)
+
+with TemporaryDirectory() as scratch:
+    scratch = Path(scratch)
+
+    def load(name, blob):
+        raw = scratch / name
+        raw.write_bytes(blob)
+        return brres(str(raw))
+
+    def pack_mesh(resource, model, filename):
+        textures = {texture.name: index for index, texture in enumerate(resource.textures)}
+        parts = []
+        for polygon in model.objects:
+            geometry = polygon.get_decoded()
+            material = polygon.material
+            stages = [stage for stage in material.shader.stages if stage.enabled]
+            indices = geometry.vertices.face_indices
+            vertices = geometry.vertices.points
+            normals = geometry.normals.points[geometry.normals.face_indices]
+            assert 0 < len(vertices) < 65536 and (0 <= indices).all() and indices.max() < len(vertices)
+            assert np.isfinite(vertices).all() and np.isfinite(normals).all()
+            assert normals.shape == (*indices.shape, 3)
+            layers = []
+            for layer in material.layers:
+                assert layer.map_mode in (0, 1), (model.name, polygon.name, layer.map_mode)
+                layer_data = struct.pack("<8B5f", textures[layer.name], layer.map_mode,
+                                         layer.uwrap, layer.vwrap, layer.coordinates,
+                                         bool(layer.normalize), layer.projection, 0,
+                                         *layer.scale, *layer.translation, layer.rotation)
+                if layer.map_mode == 0:
+                    uv = course["uv_for"](geometry, layer)
+                    assert uv.shape == (*indices.shape, 2) and np.isfinite(uv).all()
+                    layer_data += uv.astype("<f4").tobytes()
+                layers.append(layer_data)
+            part = bytearray(struct.pack("<HHBBBB", len(vertices), len(indices), len(layers), len(stages),
+                                         material.cullmode, bool(material.blend_enabled)))
+            part.extend(struct.pack("<12h16B", *(c for color in material.colors for c in color),
+                                    *(c for color in material.constant_colors for c in color)))
+            part.extend(vertices.astype("<f4").tobytes())
+            part.extend(indices.astype("<u2").tobytes())
+            part.extend(normals.astype("<f4").tobytes())
+            part.extend(b"".join(layers))
+            for stage in stages:
+                part.extend(bytes(getattr(stage, field) for field in (
+                    "coord_id", "map_id", "raster_color", "constant", "sel_a", "sel_b", "sel_c", "sel_d",
+                    "bias", "oper", "clamp", "scale", "dest", "constant_a", "sel_a_a", "sel_b_a",
+                    "sel_c_a", "sel_d_a", "bias_a", "oper_a", "clamp_a", "scale_a", "dest_a",
+                    "texture_swap_sel", "raster_swap_sel")))
+            parts.append(part)
+        with filename.open("wb") as out:
+            out.write(struct.pack("<8sHHI", b"WCMKART1", len(textures), len(parts), 0))
+            for texture in resource.textures:
+                image = course["decode"](texture, decoder, scratch)
+                w, h = image.size
+                assert w <= 512 and h <= 512
+                alpha = int(np.asarray(image)[..., 3].min() < 255)
+                out.write(struct.pack("<HHB3x", w, h, alpha))
+                out.write(course["texture_pixels"](image, bool(alpha)).astype("<u2").tobytes())
+            for part in parts:
+                out.write(part)
+        return sum(struct.unpack_from("<H", part, 2)[0] for part in parts)
+
+    baked = Counter()
+    for ident, stem in enumerate(drivers[:24]):
+        driver_name = drivers[{15: 46, 16: 45, 23: 47}.get(ident, ident)]
+        name = driver_name + ".brres"
+        driver_model = load(name, driver_archive[name]).models[0]
+        kart_archive = extract(scene / "Kart" / f"{stem}-allkart.szs")
+        animations = bytes(kart_archive["driver_anim.brres"])
+        clips = load("driver_anim.brres", animations).chr0
+        with (output / f"{ident:02}.kpose").open("wb") as stream:
+            stream.write(struct.pack("<8sBBH", b"WCMKP001", ident, len(driver_model.bones), len(clips)))
+            for clip in clips:
+                stream.write(struct.pack("<32sHBx", clip.name.encode("ascii"), clip.framecount, clip.loop))
+                for frame in range(clip.framecount):
+                    matrices = pose(clip, driver_model, animations, frame)
+                    stream.write(np.array([matrices[bone.name][:3, :] for bone in driver_model.bones],
+                                          dtype="<f4").tobytes())
+                baked["clips"] += 1
+        for vehicle, stem in enumerate(vehicles):
+            name = stem + ".brres"
+            if name not in kart_archive:
+                continue
+            resource = load(name, kart_archive[name])
+            model = next(model for model in resource.models if model.name == "menu")
+            baked["triangles"] += pack_mesh(resource, model, output / f"{ident:02}-{vehicle:02}.kart")
+            baked["models"] += 1
+    if baked["models"] != 288:
+        raise ValueError(f"unexpected menu model roster {baked}")
+    print(baked)

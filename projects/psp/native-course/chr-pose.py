@@ -7,6 +7,16 @@ import numpy as np
 
 
 def _keyframes(data, offset, encoding, frame):
+    if encoding == 6:
+        # Wii 0x80054C9C: rotation keys are raw float32 samples and the
+        # interval between adjacent frames is linear.
+        low = int(frame)
+        first, = struct.unpack_from(">f", data, offset + 4 * low)
+        if low == frame:
+            return first
+        second, = struct.unpack_from(">f", data, offset + 4 * (low + 1))
+        return first + (second - first) * (frame - low)
+
     if encoding == 4:
         step, base = struct.unpack_from(">2f", data, offset)
         low = int(frame)

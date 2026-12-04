@@ -179,22 +179,30 @@ bool TrophyPreview::Load(const char* meshPath, const char* posePath, const char*
         if (!storage || std::fread(storage.get(), 1, size, file.get()) != size_t(size)) return {};
         return {storage.get(), size_t(size)};
     };
+    loadStage_ = 1;
     const auto mesh = read(meshPath, 640 * 1024, mesh_);
+    if (mesh.empty()) return false;
+    loadStage_ = 2;
     const auto pose = read(posePath, 16 * 1024, pose_);
     if (!assets_.Read(mesh, pose)) return false;
 
+    loadStage_ = 3;
     const size_t count = TrophyVertexCount(assets_);
     const size_t vertexBytes = count * sizeof(TrophyVertex);
     std::unique_ptr<TrophyVertex, Free> vertices(static_cast<TrophyVertex*>(memalign(64, vertexBytes)));
     if (!vertices || !BuildTrophyBase(assets_, {vertices.get(), count})) return false;
 
+    loadStage_ = 4;
     const size_t normalBytes = count * sizeof(TrophyNormalVertex);
     normals_.reset(static_cast<TrophyNormalVertex*>(memalign(64, normalBytes)));
-    if (!normals_ || !BuildTrophyNormals(assets_, {vertices.get(), count}, {normals_.get(), count}))
-        return false;
+    if (!normals_) return false;
+    loadStage_ = 8;
+    if (!BuildTrophyNormals(assets_, {vertices.get(), count}, {normals_.get(), count})) return false;
 
+    loadStage_ = 5;
     std::unique_ptr<uint8_t, Free> reflectionFile;
-    TrophyReader reflection(read(reflectionPath, 512 * 1024, reflectionFile));
+    const auto reflectionData = read(reflectionPath, 512 * 1024, reflectionFile);
+    TrophyReader reflection(reflectionData);
     if (!reflection.Magic("WCTRE001") || reflection.U32() != assets_.partCount) return false;
     const unsigned maps = reflection.U32();
     if (!maps || maps > reflections_.maps.size()) return false;
@@ -203,7 +211,9 @@ bool TrophyPreview::Load(const char* meshPath, const char* posePath, const char*
         if (assets_.parts[i].stages > 1 ? id >= maps : id != 255) return false;
         reflections_.parts[i] = id;
     }
-    reflectionTexels_.reset(static_cast<uint8_t*>(memalign(64, 512 * 1024)));
+    loadStage_ = 6;
+    const size_t reflectionCapacity = reflectionData.size() + 2 * maps * 63;
+    reflectionTexels_.reset(static_cast<uint8_t*>(memalign(64, reflectionCapacity)));
     if (!reflectionTexels_) return false;
     size_t reflectionOffset = 0;
     for (auto& map : std::span(reflections_.maps).first(maps)) {
@@ -215,7 +225,7 @@ bool TrophyPreview::Load(const char* meshPath, const char* posePath, const char*
         const size_t size = map.width * map.height * 4u;
         for (auto& target : map.pixels) {
             const auto pixels = reflection.Take(size);
-            if (pixels.empty() || reflectionOffset + size > 512 * 1024) return false;
+            if (pixels.empty() || reflectionOffset + ((size + 63) & ~size_t(63)) > reflectionCapacity) return false;
             auto* destination = reflectionTexels_.get() + reflectionOffset;
             std::memcpy(destination, pixels.data(), size);
             target = destination;
@@ -223,9 +233,11 @@ bool TrophyPreview::Load(const char* meshPath, const char* posePath, const char*
         }
     }
     if (!reflection.Done()) return false;
+    reflectionFile.reset();
     sceKernelDcacheWritebackRange(reflectionTexels_.get(), reflectionOffset);
     sceKernelDcacheWritebackRange(normals_.get(), normalBytes);
 
+    loadStage_ = 7;
     const auto textures = std::span(assets_.textures).first(assets_.textureCount);
     size_t textureBytes = 0;
     for (const auto& texture : textures)
@@ -243,7 +255,19 @@ bool TrophyPreview::Load(const char* meshPath, const char* posePath, const char*
     }
     sceKernelDcacheWritebackRange(textures_.get(), textureBytes);
     sceKernelDcacheWritebackRange(vertices.get(), vertexBytes);
+    for (unsigned i = 0; i < assets_.partCount; ++i) {
+        auto& part = assets_.parts[i];
+        if (part.stages > 1) {
+            auto& sampler = reflectionSamplers_[i];
+            std::memcpy(sampler.data(), part.layer[1].sampler.data(), sampler.size());
+            part.layer[1].sampler = sampler;
+        }
+        part.positions = part.indices = part.normals = part.registers = part.tev = {};
+    }
+    for (auto& texture : std::span(assets_.textures).first(assets_.textureCount)) texture.pixels = {};
+    mesh_.reset();
     vertices_ = std::move(vertices);
+    loadStage_ = 0;
     return true;
 }
 

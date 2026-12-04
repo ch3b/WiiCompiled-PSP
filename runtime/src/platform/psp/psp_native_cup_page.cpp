@@ -1,4 +1,5 @@
 #if MKW_PSP_NATIVE_DRIVE
+#include "menu-model/menu-driver-preview.h"
 #include "menu-trophy/trophy-preview.h"
 #endif
 #include "psp_native_cup_page.h"
@@ -457,6 +458,11 @@ bool DrawAuthoredDriver(Batch& batch, std::span<const uint8_t> ui, const CupPage
     batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
     if (!batch.Draw(background, kLicenceViewWidth, kLicenceViewHeight, true)) return false;
 
+#if MKW_PSP_NATIVE_DRIVE
+    if (extras.driverPreview && !extras.driverPreview->DrawCharacter(
+            extras.driverTicks, extras.driverConfirmed, extras.drawBuffer)) return false;
+#endif
+
     const unsigned columns = extras.driver.columns;
     if (columns < 2 || columns > 4) return false;
     const unsigned style = columns - 2;
@@ -810,6 +816,10 @@ bool DrawMode(Batch& batch, std::span<const uint8_t> ui, const MenuExtras& extra
         return batch.Draw(pixels, kLicenceViewWidth, kLicenceViewHeight, true);
     };
     if (!drawLayer(extras.modeView.data() + kModeViewHeader) ||
+#if MKW_PSP_NATIVE_DRIVE
+        (extras.vehiclePreview &&
+         !extras.driverPreview->DrawSeated(*extras.vehiclePreview, extras.vehicleTicks, true, extras.drawBuffer)) ||
+#endif
         !DrawModeFilm(state, extras.movieFrame) ||
         !drawLayer(state + kModeStateHeader)) return false;
     return DrawDetailsBack(batch, ui, extras.licenceView);
@@ -841,6 +851,10 @@ bool DrawAuthoredCourses(Batch& batch, std::span<const uint8_t> ui,
 #if MKW_PSP_NATIVE_DRIVE
         (extras.trophy && !std::memcmp(extras.modeView.data(), "WCCUPV04", 8) &&
          !extras.trophy->Draw(extras.trophyTicks, extras.drawBuffer)) ||
+#endif
+#if MKW_PSP_NATIVE_DRIVE
+        (extras.vehiclePreview &&
+         !extras.driverPreview->DrawSeated(*extras.vehiclePreview, extras.vehicleTicks, true, extras.drawBuffer)) ||
 #endif
         (ModeWord(state) && !DrawModeFilm(state, extras.movieFrame))) return false;
     batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
@@ -1205,7 +1219,12 @@ bool DrawNativeMenu(std::span<const uint8_t> ui, MenuScreen screen,
     }
     if (screen == MenuScreen::Kart) {
         DrawChrome(batch, ui, 0);
-        if (!batch.Draw(pixels) || !DrawKartFrames(batch, page, extras, now)) return false;
+        if (!batch.Draw(pixels) ||
+#if MKW_PSP_NATIVE_DRIVE
+            (extras.vehiclePreview &&
+             !extras.driverPreview->DrawSeated(*extras.vehiclePreview, extras.vehicleTicks, false, extras.drawBuffer)) ||
+#endif
+            !DrawKartFrames(batch, page, extras, now)) return false;
         DrawKart(batch, ui, page, extras, now);
         return batch.Draw(pixels);
     }

@@ -1,0 +1,100 @@
+#pragma once
+
+#include "../menu-trophy/trophy-assets.h"
+
+namespace PspMenuPreview {
+struct VehicleLayer {
+    TrophyBytes sampler, uv;
+};
+
+struct VehiclePart {
+    unsigned vertices{}, triangles{}, layerCount{}, stageCount{}, cull{}, blend{};
+    TrophyBytes registers, positions, indices, normals, tev;
+    std::array<VehicleLayer, 8> layers;
+};
+
+struct VehicleAssets {
+    struct Texture {
+        unsigned width{}, height{}, alpha{};
+        TrophyBytes pixels;
+    };
+    std::array<Texture, 64> textures;
+    std::array<VehiclePart, 32> parts;
+    unsigned textureCount{}, partCount{};
+
+    bool Read(TrophyBytes bytes)
+    {
+        TrophyReader mesh(bytes);
+        if (!mesh.Magic("WCMKART1")) return false;
+        textureCount = mesh.U16();
+        partCount = mesh.U16();
+        if (mesh.U32() != 0 || !textureCount || textureCount > textures.size() ||
+            !partCount || partCount > parts.size()) return false;
+        for (auto& texture : std::span(textures).first(textureCount)) {
+            texture.width = mesh.U16();
+            texture.height = mesh.U16();
+            texture.alpha = mesh.U8();
+            const auto padding = mesh.Take(3);
+            if (padding.size() != 3 || !texture.width || texture.width > 512 ||
+                !texture.height || texture.height > 512 || texture.alpha > 1) return false;
+            texture.pixels = mesh.Take(texture.width * texture.height * 2u);
+        }
+        for (auto& part : std::span(parts).first(partCount)) {
+            part.vertices = mesh.U16();
+            part.triangles = mesh.U16();
+            part.layerCount = mesh.U8();
+            part.stageCount = mesh.U8();
+            part.cull = mesh.U8();
+            part.blend = mesh.U8();
+            if (!part.vertices || !part.triangles || part.layerCount > part.layers.size() ||
+                !part.stageCount || part.stageCount > 16 || part.cull > 3 || part.blend > 1)
+                return false;
+            part.registers = mesh.Take(40);
+            part.positions = mesh.Take(part.vertices * 12u);
+            const unsigned corners = part.triangles * 3u;
+            part.indices = mesh.Take(corners * 2u);
+            part.normals = mesh.Take(corners * 12u);
+            TrophyReader indices(part.indices);
+            for (unsigned corner = 0; corner < corners; ++corner) {
+                if (indices.U16() >= part.vertices) return false;
+            }
+            if (!indices.Done()) return false;
+            for (auto& layer : std::span(part.layers).first(part.layerCount)) {
+                layer.sampler = mesh.Take(28);
+                if (layer.sampler.empty() || layer.sampler[0] >= textureCount || layer.sampler[1] > 1 ||
+                    layer.sampler[2] > 2 || layer.sampler[3] > 2) return false;
+                layer.uv = layer.sampler[1] == 0 ? mesh.Take(corners * 8u) : TrophyBytes{};
+            }
+            part.tev = mesh.Take(25 * part.stageCount);
+        }
+        return mesh.Done();
+    }
+};
+
+struct VehicleClips {
+    struct Clip {
+        TrophyBytes name, matrices;
+        unsigned frames{}, loop{};
+    };
+    std::array<Clip, 16> clips;
+    unsigned bones{}, count{};
+
+    bool Read(TrophyBytes bytes, unsigned driver)
+    {
+        TrophyReader reader(bytes);
+        if (!reader.Magic("WCMKP001") || reader.U8() != driver) return false;
+        bones = reader.U8();
+        count = reader.U16();
+        if (!bones || !count || count > clips.size()) return false;
+        for (auto& clip : std::span(clips).first(count)) {
+            clip.name = reader.Take(32);
+            clip.frames = reader.U16();
+            clip.loop = reader.U8();
+            if (reader.U8() != 0 || clip.name.empty() || clip.name[31] != 0 ||
+                !clip.frames || clip.frames > 1024 || clip.loop > 1) return false;
+            clip.matrices = reader.Take(clip.frames * bones * 48u);
+        }
+        return reader.Done();
+    }
+};
+} // namespace PspMenuPreview

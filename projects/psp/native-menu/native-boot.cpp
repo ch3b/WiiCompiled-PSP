@@ -1,4 +1,6 @@
 #if MKW_PSP_NATIVE_DRIVE
+#include "menu-model/menu-vehicle-preview.h"
+#include "menu-model/menu-driver-preview.h"
 #include "menu-trophy/trophy-preview.h"
 #endif
 #if MKW_PSP_KART_BANK
@@ -461,10 +463,22 @@ public:
         if (screen == MenuScreen::Cup) {
             if (!courseViewChecked_) {
                 courseViewChecked_ = true;
+#if MKW_PSP_NATIVE_DRIVE
+                // The model and course atlases are loaded together on this
+                // page. Earlier pages reacquire their views when revisited.
+                classView_ = {};
+                classRows_ = 0;
+                driverView_ = {};
+                driverViewChecked_ = false;
+                miiPicker_ = {};
+                miiPickerChecked_ = false;
+#endif
                 Log("course-view", courseView_.LoadCourse());
                 Log("cup-status", cupStatus_.LoadCupStatus());
 #if MKW_PSP_NATIVE_DRIVE
-                Log("course-trophy", trophy_.Load("trophy.mesh", "trophy.pose", "trophy.refl"));
+                const bool loadedTrophy = trophy_.Load("trophy.mesh", "trophy.pose", "trophy.refl");
+                Log("course-trophy", loadedTrophy);
+                if (!loadedTrophy) Log("course-trophy-stage", trophy_.LoadStage());
 #endif
             }
             extras_.modeView = courseView_.Data();
@@ -491,6 +505,11 @@ public:
         }
         enteredAt_ = sceKernelGetSystemTimeLow();
         frame_ = 0;
+#if MKW_PSP_NATIVE_DRIVE
+        lastDriverPreview_ = 0xff;
+        lastVehicleDriver_ = 0xff;
+        driverConfirmAt_ = 0;
+#endif
         Log("page", unsigned(screen));
         return true;
     }
@@ -501,6 +520,37 @@ public:
 #if MKW_PSP_NATIVE_DRIVE
         extras_.trophy = screen_ == MenuScreen::Cup && trophy_.Ready() ? &trophy_ : nullptr;
         extras_.trophyTicks = frame_;
+        extras_.driverPreview = nullptr;
+        extras_.vehiclePreview = nullptr;
+        if (screen_ == MenuScreen::Kart || screen_ == MenuScreen::Drift || screen_ == MenuScreen::Cup) {
+            const unsigned kart = screen_ == MenuScreen::Kart ? extras_.kart.tiles[page_.Focus()].id : request_.vehicle;
+            if (request_.driver != lastVehicleDriver_ || kart != lastVehicle_) {
+                lastVehicleDriver_ = request_.driver;
+                lastVehicle_ = kart;
+                vehiclePreviewReady_ = driverPreview_.Select(request_.driver) &&
+                                       vehiclePreview_.Select(request_.driver, kart);
+                Log("vehicle-preview", vehiclePreviewReady_ ? kart : 255);
+            }
+            if (vehiclePreviewReady_) {
+                extras_.driverPreview = &driverPreview_;
+                extras_.vehiclePreview = &vehiclePreview_;
+                extras_.vehicleTicks = frame_;
+            }
+        }
+        if (screen_ == MenuScreen::Driver && !extras_.driverView.empty()) {
+            const unsigned id = extras_.driver.ids[page_.Focus()];
+            if (id != lastDriverPreview_) {
+                lastDriverPreview_ = id;
+                driverPreviewSince_ = frame_;
+                driverPreviewReady_ = driverPreview_.Select(id);
+                Log("driver-preview", driverPreviewReady_ ? id : 255);
+            }
+            if (driverPreviewReady_) {
+                extras_.driverPreview = &driverPreview_;
+                extras_.driverConfirmed = driverConfirmAt_ != 0;
+                extras_.driverTicks = frame_ - (extras_.driverConfirmed ? driverConfirmAt_ : driverPreviewSince_);
+            }
+        }
         extras_.drawBuffer = drawBuffer_;
 #endif
         extras_.cupEngine = request_.engine;
@@ -534,6 +584,12 @@ public:
 
     bool Update(unsigned buttons, uint32_t now)
     {
+#if MKW_PSP_NATIVE_DRIVE
+        if (screen_ == MenuScreen::Driver && driverConfirmAt_) {
+            if (frame_ - driverConfirmAt_ >= kDriverConfirmFrames) return EnterKart();
+            return true;
+        }
+#endif
         const auto old = page_.Focus();
         const auto action = Navigate(buttons, now);
         if (old != page_.Focus()) {
@@ -952,6 +1008,13 @@ private:
         case MenuScreen::Driver:
             driverFocus_ = focus;
             request_.driver = extras_.driver.ids[focus];
+#if MKW_PSP_NATIVE_DRIVE
+            if (driverPreviewReady_) {
+                driverConfirmAt_ = frame_;
+                Log("driver-confirm", request_.driver);
+                return true;
+            }
+#endif
             return EnterKart();
         case MenuScreen::Kart:
             request_.vehicle = extras_.kart.tiles[focus].id;
@@ -974,6 +1037,16 @@ private:
     uint8_t* pixels_;
 #if MKW_PSP_NATIVE_DRIVE
     PspMenuPreview::TrophyPreview trophy_;
+    PspMenuPreview::DriverPreview driverPreview_;
+    PspMenuPreview::VehiclePreview vehiclePreview_;
+    bool vehiclePreviewReady_ = false;
+    unsigned lastVehicleDriver_ = 0xff, lastVehicle_ = 0xff;
+    // CharacterSelect::OnButtonDriverClick uses the greater of the OK BRLAN
+    // and the manager's longest sel_gut clip. The stock pack is 31 vs 78.
+    static constexpr unsigned kDriverConfirmFrames = 78;
+    bool driverPreviewReady_ = false;
+    unsigned driverConfirmAt_ = 0;
+    unsigned lastDriverPreview_ = 0xff, driverPreviewSince_ = 0;
     void* drawBuffer_ = nullptr;
 #endif
     const std::array<Licence, 4>& licences_;

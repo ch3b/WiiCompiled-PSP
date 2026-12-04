@@ -5,7 +5,11 @@
 #include <cstdio>
 #include <span>
 
-namespace PspMenuPreview { class TrophyPreview; }
+namespace PspMenuPreview {
+class TrophyPreview;
+class DriverPreview;
+class VehiclePreview;
+}
 
 namespace PspNativeMenu {
 
@@ -77,6 +81,11 @@ struct MenuExtras {
     const PspMenuPreview::TrophyPreview* trophy = nullptr;
     void* drawBuffer = nullptr;
     unsigned trophyTicks = 0;
+    PspMenuPreview::DriverPreview* driverPreview = nullptr;
+    unsigned driverTicks = 0;
+    PspMenuPreview::VehiclePreview* vehiclePreview = nullptr;
+    unsigned vehicleTicks = 0;
+    bool driverConfirmed = false;
     const LicenceNameView* licenceNames = nullptr;
     unsigned miiCount = 0, miiTab = 0;
     unsigned miiPortraits = 0;
