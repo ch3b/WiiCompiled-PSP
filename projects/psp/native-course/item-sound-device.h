@@ -41,7 +41,12 @@ public:
         for (auto& cue : rendered_) cue.store(0, std::memory_order_relaxed);
         channel_ = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, Frames, PSP_AUDIO_FORMAT_STEREO);
         if (channel_ < 0) return false;
-        thread_ = sceKernelCreateThread("item audio", ThreadMain, 0x24, 0x8000, PSP_THREAD_ATTR_USER, nullptr);
+        SceKernelThreadInfo caller{};
+        caller.size = sizeof(caller);
+        const int audioPriority = sceKernelReferThreadStatus(sceKernelGetThreadId(), &caller) >= 0
+            ? std::clamp(caller.currentPriority, 0x18, 0x24) : 0x20;
+        thread_ = sceKernelCreateThread("item audio", ThreadMain, audioPriority, 0x8000,
+                                        PSP_THREAD_ATTR_USER, nullptr);
         if (thread_ < 0) {
             sceAudioChRelease(channel_);
             channel_ = -1;
