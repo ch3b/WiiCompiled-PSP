@@ -169,11 +169,15 @@ public:
         sceGuPixelMask(0x00ffffffu);
         sceGuDisable(GU_BLEND);
         sceGuDisable(GU_TEXTURE_2D);
+        sceGuStencilFunc(GU_ALWAYS, alpha_, 255);
+        sceGuStencilOp(GU_KEEP, GU_KEEP, GU_REPLACE);
+        sceGuEnable(GU_STENCIL_TEST);
         for (const auto& instance:instances) {
             SetModel(instance);
             Emit(diffuse_.data());
         }
         sceGuPixelMask(0);
+        sceGuDisable(GU_STENCIL_TEST);
         sceGuDrawBufferList(GU_PSM_5650,const_cast<void*>(target),ScratchStride);
         sceGuTexFlush();
         sceGuDepthFunc(GU_GEQUAL);
