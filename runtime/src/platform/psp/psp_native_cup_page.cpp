@@ -1,3 +1,6 @@
+#if MKW_PSP_NATIVE_DRIVE
+#include "menu-trophy/trophy-preview.h"
+#endif
 #include "psp_native_cup_page.h"
 #include "psp_native_ui_font.h"
 
@@ -819,6 +822,10 @@ bool DrawAuthoredCourses(Batch& batch, std::span<const uint8_t> ui,
     const auto* state = ModeState(extras.modeView, page.Focus());
     batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
     if (!batch.Draw(background, kLicenceViewWidth, kLicenceViewHeight, true) ||
+#if MKW_PSP_NATIVE_DRIVE
+        (extras.trophy && !std::memcmp(extras.modeView.data(), "WCCUPV04", 8) &&
+         !extras.trophy->Draw(extras.trophyTicks, extras.drawBuffer)) ||
+#endif
         (ModeWord(state) && !DrawModeFilm(state, extras.movieFrame))) return false;
     batch.Sprite(0, 0, 480, 272, 0, 0, kLicenceViewWidth, kLicenceViewHeight);
     if (!batch.Draw(state + kModeStateHeader, kLicenceViewWidth, kLicenceViewHeight, true)) return false;
@@ -952,7 +959,8 @@ bool ValidateCourseView(std::span<const uint8_t> view)
 {
     if (view.size() != kCourseViewBytes || (reinterpret_cast<uintptr_t>(view.data()) & 15) ||
         ModeWord(view.data() + 8) != 8) return false;
-    const bool withMovie = !std::memcmp(view.data(), "WCCUPV03", 8);
+    const bool withMovie = !std::memcmp(view.data(), "WCCUPV03", 8) ||
+                           !std::memcmp(view.data(), "WCCUPV04", 8);
     if (!withMovie && std::memcmp(view.data(), "WCCUPV02", 8)) return false;
     for (unsigned focus = 0; focus < 8; ++focus) {
         const auto* state = ModeState(view, focus);

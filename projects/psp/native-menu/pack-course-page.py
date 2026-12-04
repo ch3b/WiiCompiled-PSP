@@ -28,9 +28,9 @@ def pack(ui, output, *, read_archive):
                                        (b"RaceCupMovie", b"BattleCupMovie"))
     page = new_page()
     back = page.layout(single, "bg/blyt/bg.brlyt", menu["IDENTITY"], (b"black_parts", b"line0"))
-    back.extend(menu["_licence"]["chrome"](title, canvas, image))
+    chrome = menu["_licence"]["chrome"](title, canvas, image)
     background = menu["raster"](back, page.bounds, menu["WIDTH"], menu["HEIGHT"], opaque=True)
-    header = struct.pack("<8sI", b"WCCUPV03", len(CUPS)).ljust(menu["HEADER"], b"\0")
+    header = struct.pack("<8sI", b"WCCUPV04", len(CUPS)).ljust(menu["HEADER"], b"\0")
 
     def on_canvas(anchor, local):
         x, y, sx, sy = menu["compose"](anchor, local)
@@ -42,6 +42,7 @@ def pack(ui, output, *, read_archive):
         stream.write(page.background(background))
         for focus, tracks in enumerate(menu["_cup"]["TRACKS"]):
             page = new_page()
+            page.layers.extend(chrome)
             title_pane = menu["first_control"](title, "bg/ctrl/MenuObiTitleText.brctr",
                                              b"MenuObiTitleText", page)
             page.text(title, "bg/blyt/obi_top_text.brlyt", title_pane, b"text", labels[3404])

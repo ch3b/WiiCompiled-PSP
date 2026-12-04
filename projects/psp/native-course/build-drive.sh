@@ -119,9 +119,15 @@ if [[ -n ${KINOKO_SOURCE:-} && ${PSP_GRAND_PRIX_CUP:-1} == 1 ]]; then
     manifest+=("Race/Course/${track}_course.szs" "courses/$track/"{course.psp,race.ui,rival.route})
   done
 fi
+if [[ -f "$4/cup.view" ]] && [[ $(head -c 8 "$4/cup.view") == WCCUPV04 ]]; then
+  back_model="$(dirname "$1")/../../Scene/Model/BackModel.szs"
+  "${PYTHON:-python3}" "$source_dir/../native-menu/pack-trophy.py" \
+    "$back_model" "$dest/decode-texture" "$dest"
+  manifest+=(trophy.mesh trophy.pose trophy.refl)
+fi
 objects=()
 for unit in "$source_dir/"{drive-main,preview}.cpp "$physics" "${extra_sources[@]}" "$source_dir/../native-menu/native-boot.cpp" \
-            "$platform/"{psp_native_cup_state,psp_native_cup_page}.cpp; do
+            "$platform/"{psp_native_cup_state,psp_native_cup_page}.cpp "$platform/menu-trophy/trophy-gu.cpp"; do
   name=$(basename "${unit%.cpp}").o
   "${cxx[@]}" -c "$unit" -o "$dest/$name"
   objects+=("$name")

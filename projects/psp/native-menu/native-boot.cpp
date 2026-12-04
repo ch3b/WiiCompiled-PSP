@@ -1,3 +1,6 @@
+#if MKW_PSP_NATIVE_DRIVE
+#include "menu-trophy/trophy-preview.h"
+#endif
 #if MKW_PSP_KART_BANK
 #include "../native-course/kart-bank.h"
 #endif
@@ -35,12 +38,7 @@ bool racePending = false;
 #if MKW_PSP_NATIVE_BOOT
 constexpr unsigned kWidth = 480, kHeight = 272, kStride = 512;
 constexpr unsigned kSurfaceBytes = kStride * kHeight * sizeof(uint32_t);
-// The standalone 2D front end uses only its two scanout buffers.
-#if MKW_PSP_NATIVE_DRIVE
-constexpr unsigned kAssetOffset = 2 * kSurfaceBytes;
-constexpr unsigned kLicenceViewOffset = (kAssetOffset + kCupUiBytes + 63) & ~63u;
-static_assert(kLicenceViewOffset + kLicencePortraitViewBytes + kLicenceMedalBytes <= 2 * 1024 * 1024);
-#else
+#if !MKW_PSP_NATIVE_DRIVE
 constexpr unsigned kAssetOffset = 3 * kSurfaceBytes + kStride * kHeight * sizeof(uint16_t);
 #endif
 constexpr auto kDirections = PSP_CTRL_LEFT | PSP_CTRL_RIGHT | PSP_CTRL_UP | PSP_CTRL_DOWN;
@@ -437,6 +435,9 @@ public:
             Log("missing-pack", unsigned(pack));
             return false;
         }
+#if MKW_PSP_NATIVE_DRIVE
+        if (!loaded_ || pack != pack_) sceKernelDcacheWritebackRange(pixels_, kCupUiBytes);
+#endif
         loaded_ = true;
         pack_ = pack;
         screen_ = screen;
@@ -456,6 +457,9 @@ public:
             if (!courseViewChecked_) {
                 courseViewChecked_ = true;
                 Log("course-view", courseView_.LoadCourse());
+#if MKW_PSP_NATIVE_DRIVE
+                Log("course-trophy", trophy_.Load("trophy.mesh", "trophy.pose", "trophy.refl"));
+#endif
             }
             extras_.modeView = courseView_.Data();
         }
@@ -487,6 +491,11 @@ public:
     bool Draw(uint32_t now)
     {
         const auto elapsed = now - enteredAt_;
+#if MKW_PSP_NATIVE_DRIVE
+        extras_.trophy = screen_ == MenuScreen::Cup && trophy_.Ready() ? &trophy_ : nullptr;
+        extras_.trophyTicks = frame_;
+        extras_.drawBuffer = drawBuffer_;
+#endif
         extras_.movieFrame = movie_.Frame(screen_ == MenuScreen::Cup ? now - cupMovieAt_ : elapsed);
         sceGuStart(GU_DIRECT, commands);
         sceGuClearColor(0xff000000u);
@@ -499,7 +508,11 @@ public:
         sceGuFinish();
         if (!drawn || sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE) < 0) return false;
         sceDisplayWaitVblankStart();
+#if MKW_PSP_NATIVE_DRIVE
+        drawBuffer_ = sceGuSwapBuffers();
+#else
         sceGuSwapBuffers();
+#endif
         if (frame_++ == 0) firstFrameAt_ = sceKernelGetSystemTimeLow();
         if (frame_ == 91) {
             Log("page-90-frame-us", sceKernelGetSystemTimeLow() - firstFrameAt_);
@@ -951,6 +964,10 @@ private:
     }
 
     uint8_t* pixels_;
+#if MKW_PSP_NATIVE_DRIVE
+    PspMenuPreview::TrophyPreview trophy_;
+    void* drawBuffer_ = nullptr;
+#endif
     const std::array<Licence, 4>& licences_;
     CourseRoster roster_;
     MenuExtras extras_;
@@ -974,23 +991,39 @@ private:
 bool RunNativeMenu(bool firstFrameOnly = false)
 {
     const auto started = sceKernelGetSystemTimeLow();
+#if MKW_PSP_NATIVE_DRIVE
+    struct alignas(64) MenuPixels { std::array<uint8_t, kCupUiBytes> data; };
+    std::unique_ptr<MenuPixels> pixels(new (std::nothrow) MenuPixels);
+    if (!pixels) return false;
+    auto* menuPixels = pixels->data.data();
+#else
     if (sceGeEdramGetSize() < kAssetOffset + kCupUiBytes) return false;
     const auto base = reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()) | 0x40000000u;
+    auto* menuPixels = reinterpret_cast<uint8_t*>(base + kAssetOffset);
+#endif
     const auto licences = ReadLicences();
     std::span<const uint8_t> licenceView, guestView;
     std::unique_ptr<LicenceNameView> licenceNames;
     struct alignas(64) GuestView { std::array<uint8_t, kGuestViewBytes> data; };
     std::unique_ptr<GuestView> guest;
 #if MKW_PSP_NATIVE_DRIVE
+    struct alignas(64) LicencePixels {
+        std::array<uint8_t, kLicencePortraitViewBytes + kLicenceMedalBytes> data;
+    };
+    std::unique_ptr<LicencePixels> licencePixels;
     SceIoStat stat{};
     if (sceIoGetstat("licence.view", &stat) >= 0 &&
         stat.st_size > 0 && stat.st_size <= kLicencePortraitViewBytes + kLicenceMedalBytes &&
-        IsLicenceViewSize(unsigned(stat.st_size)) &&
-        sceGeEdramGetSize() >= kLicenceViewOffset + stat.st_size) {
+        IsLicenceViewSize(unsigned(stat.st_size))) {
         const auto bytes = size_t(stat.st_size);
-        auto* view = reinterpret_cast<uint8_t*>(base + kLicenceViewOffset);
-        if (ReadAsset(view, "licence.view", bytes) && ValidateLicenceView({view, bytes}))
-            licenceView = {view, bytes};
+        licencePixels.reset(new (std::nothrow) LicencePixels);
+        if (licencePixels) {
+            auto* view = licencePixels->data.data();
+            if (ReadAsset(view, "licence.view", bytes) && ValidateLicenceView({view, bytes})) {
+                licenceView = {view, bytes};
+                sceKernelDcacheWritebackRange(view, bytes);
+            }
+        }
     }
     if (sceIoGetstat("guest.view", &stat) >= 0 && stat.st_size == kGuestViewBytes) {
         const auto file = sceIoOpen("guest.view", PSP_O_RDONLY, 0);
@@ -1032,7 +1065,7 @@ bool RunNativeMenu(bool firstFrameOnly = false)
         }
     }
 #endif
-    Frontend menu(reinterpret_cast<uint8_t*>(base + kAssetOffset), licenceView, guestView, licences, licenceNames.get());
+    Frontend menu(menuPixels, licenceView, guestView, licences, licenceNames.get());
     if (!menu.ShowLicence()) return false;
     if (sceDisplaySetMode(0, kWidth, kHeight) < 0 || sceGuInit() < 0) return false;
 

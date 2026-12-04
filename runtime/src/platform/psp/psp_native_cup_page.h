@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <span>
 
+namespace PspMenuPreview { class TrophyPreview; }
+
 namespace PspNativeMenu {
 
 enum class MenuScreen { Cup, Drift, Class, Driver, Start, Kart, Licence, Mii, Records, Loading, Main, SinglePlayer };
@@ -65,6 +67,9 @@ struct MenuExtras {
     std::span<const uint8_t> movieFrame{};
     std::span<const uint8_t> modeView{};
     std::span<const uint8_t> driverView{}, kartFrames{};
+    const PspMenuPreview::TrophyPreview* trophy = nullptr;
+    void* drawBuffer = nullptr;
+    unsigned trophyTicks = 0;
     const LicenceNameView* licenceNames = nullptr;
     unsigned miiCount = 0, miiTab = 0;
     unsigned miiPortraits = 0;
