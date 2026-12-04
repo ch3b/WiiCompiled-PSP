@@ -55,7 +55,6 @@ struct Licence {
     std::array<char16_t, 11> miiName{};
     std::array<uint32_t, 4> flags{};
     std::array<std::array<CupResult, 8>, 4> cups{};
-    unsigned engine = 0;
     // RKSYS::ResetRKPD starts new licences in Manual.
     unsigned drift = 1;
 
@@ -353,7 +352,6 @@ Licence ReadLicence(std::span<const uint8_t> slot)
     card.mirror = licence.Unlocked(52);
     for (unsigned engine = 0; engine < card.completed.size(); ++engine)
         card.cupUnlocks |= licence.CupUnlocks(engine);
-    licence.engine = (Read16(data + 0x88) >> 14) & 3;
     // DriftSelect::OnActivate highlights Automatic only for RKSYS value 1.
     licence.drift = (Read16(data + 0xf2) >> 14) == 1 ? 0 : 1;
     for (unsigned engine = 0; engine < card.completed.size(); ++engine) {
@@ -839,8 +837,8 @@ private:
     {
         licenceSlot_ = slot;
         extras_.licence = Profile().card;
+        // The original GP Class page starts at 50cc for a newly selected Licence.
         request_ = {};
-        request_.engine = Profile().engine;
         request_.drift = Profile().drift;
         request_.mixedVehicles = Profile().Unlocked(30) || Profile().Unlocked(31);
         request_.localMiiName = Profile().miiName;
