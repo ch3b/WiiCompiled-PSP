@@ -1,6 +1,7 @@
 #pragma once
 
 #include "race-driver-curve.h"
+#include "item-actors/shell-direction.h"
 #include "egg/math/Matrix.hh"
 
 #include <array>
@@ -105,7 +106,13 @@ public:
 
     unsigned BoneCount() const { return count_; }
 
-    bool Sample(ClipId id, float frame, std::span<Matrix> skin, std::span<Matrix> joints = {}) const
+    struct Blend {
+        ClipId outgoing;
+        float frame, weight;
+    };
+
+    bool Sample(ClipId id, float frame, std::span<Matrix> skin, std::span<Matrix> joints = {},
+                const Blend* blend = nullptr) const
     {
         const auto index = unsigned(id);
         if (!bytes_ || index >= unsigned(ClipId::Count) || !std::isfinite(frame) || (skin.size() < count_ || (!joints.empty() && joints.size() < count_)))
@@ -116,6 +123,17 @@ public:
         frame = std::clamp(frame, 0.0f, float(clip.finalFrame));
         const auto* raw = bytes_ + clip.offset;
         const auto* nodes = entry + sizeof(Clip);
+        const std::uint8_t* outgoingNodes = nullptr;
+        Clip outgoing{};
+        float outgoingFrame = 0.f;
+        if (blend && blend->weight > 0.f) {
+            if (!maya_ || unsigned(blend->outgoing) >= unsigned(ClipId::Count) ||
+                !std::isfinite(blend->frame) || blend->weight > 1.f) return false;
+            const auto* outgoingEntry = clips_ + unsigned(blend->outgoing) * clipStride_;
+            outgoing = Read<Clip>(outgoingEntry);
+            outgoingNodes = outgoingEntry + sizeof(Clip);
+            outgoingFrame = std::clamp(blend->frame, 0.f, float(outgoing.finalFrame));
+        }
         std::array<Matrix, MaxBones> world;
         std::array<Vector, MaxBones> scale;
         for (unsigned i = 0; i < count_; ++i) {
@@ -124,6 +142,39 @@ public:
             scale[i] = bone.scale;
             auto local = offset ? SampleNode(bone, raw + offset, clip.finalFrame, frame, maya_ ? &scale[i] : nullptr)
                                 : bone.local;
+            if (outgoingNodes) {
+                const auto outgoingOffset = Read<std::uint32_t>(outgoingNodes + i * sizeof(std::uint32_t));
+                auto outgoingScale = bone.scale;
+                const auto outgoingLocal = outgoingOffset ?
+                    SampleNode(bone, bytes_ + outgoing.offset + outgoingOffset, outgoing.finalFrame,
+                               outgoingFrame, &outgoingScale) : bone.local;
+                if (blend->weight == 1.f) {
+                    local = outgoingLocal;
+                    scale[i] = outgoingScale;
+                } else {
+                    const float weight = blend->weight;
+                    const auto column = [](const Matrix& m, unsigned col) {
+                        return Banana::Vector{m[0, col], m[1, col], m[2, col]};
+                    };
+                    const auto rotation = [&](const Matrix& m) {
+                        return KartItem::ShellBasisQuaternion(column(m, 0), column(m, 1), column(m, 2));
+                    };
+                    const Vector translation{
+                        std::lerp(local[0, 3], outgoingLocal[0, 3], weight),
+                        std::lerp(local[1, 3], outgoingLocal[1, 3], weight),
+                        std::lerp(local[2, 3], outgoingLocal[2, 3], weight),
+                    };
+                    auto orientation = rotation(local).slerpTo(rotation(outgoingLocal), weight);
+                    orientation.normalise();
+                    local.makeQT(orientation, translation);
+                    const auto mixScale = [weight](float a, float b) {
+                        return a == b ? a : std::exp(std::lerp(std::log(a), std::log(b), weight));
+                    };
+                    scale[i] = {mixScale(scale[i].x, outgoingScale.x),
+                                mixScale(scale[i].y, outgoingScale.y),
+                                mixScale(scale[i].z, outgoingScale.z)};
+                }
+            }
             if (bone.parent < 0) {
                 world[i] = local;
             } else if (maya_) {

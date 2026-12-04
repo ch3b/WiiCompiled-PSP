@@ -6,8 +6,11 @@
 #endif
 #if MKW_PSP_OTHER_ITEM_VISUALS
 #include "race-item-model-visual.h"
+#include "race-pow-visual.h"
+#include "pow-material-animation.h"
 #endif
 #if MKW_PSP_PICKUP_FX
+#include "race-lightning-visual.h"
 #include "race-pickup-visual.h"
 #endif
 #if MKW_PSP_HIGH_ITEM_BOX
@@ -84,6 +87,9 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 #if MKW_PSP_NATIVE_DRIVE
 namespace {
 std::FILE* raceLog = nullptr;
+#if MKW_PSP_RACE_BENCH
+bool quietRaceBench = false;
+#endif
 
 struct RaceLogSession {
     ~RaceLogSession()
@@ -96,6 +102,12 @@ struct RaceLogSession {
 
 void RaceLog(const char* format, ...)
 {
+#if MKW_PSP_RACE_BENCH
+    if (quietRaceBench && (std::strncmp(format, "ordered-", 8) == 0 ||
+                          std::strncmp(format, "rival-", 6) == 0 ||
+                          std::strncmp(format, "item-rng ", 9) == 0))
+        return;
+#endif
     if (!raceLog) {
         raceLog = std::fopen("luigi-drive.log", "a");
         if (!raceLog) return;
@@ -1273,6 +1285,10 @@ static bool RunPreview()
 #endif
 #if MKW_PSP_PICKUP_FX
     ItemPickup::PickupVisual pickupArt;
+    ItemPickup::LightningElectricVisual lightningArt;
+#if MKW_PSP_CLOUD_BATCH
+    ItemPickup::LightningElectricVisual cloudWarningArt;
+#endif
     const bool pickupArtLoaded = driving.GrandPrix() && pickupArt.Load();
 #endif
 #if MKW_PSP_OTHER_ITEM_VISUALS
@@ -1280,6 +1296,12 @@ static bool RunPreview()
     ItemModelVisual::Model<1, 3> bombBlastArt;
     ItemModelVisual::Model<0, 6> fakeBoxArt;
     ItemModelVisual::Model<1, 1> cloudArt;
+    ItemModelVisual::Model<3, 1> powScreen;
+    ItemModelVisual::PowMaterialAnimation powMaterial;
+    alignas(64) std::array<uint32_t, 64 * 64> powDarkTexture;
+    alignas(64) std::array<uint32_t, 32 * 32> powBaseTexture;
+    bool powScreenReady = false, powScreenAttempted = false;
+    const ItemModelVisual::PowMaterialAnimation::Frame* composedPowFrame = nullptr;
     std::array<bool, 4> firstItemLoad{true, true, true, true};
 #endif
 #if MKW_PSP_BLOOPER_BATCH
@@ -1413,6 +1435,18 @@ static bool RunPreview()
         return true;
     }();
     unsigned itemMatrixBuilds = 0, itemMatrixReuses = 0, itemBillboards = 0;
+#endif
+    quietRaceBench = [] {
+        auto* marker = std::fopen("benchmark-quiet.marker", "rb");
+        if (!marker) return false;
+        std::fclose(marker);
+        return true;
+    }();
+#if MKW_PSP_KINOKO
+    uint32_t previousItemUpdateUs = 0;
+    if (quietRaceBench)
+        const_cast<GrandPrixItems&>(driving.CourseItems()).BindBenchmarkClock(
+            []() -> uint32_t { return sceKernelGetSystemTimeLow(); });
 #endif
     const bool traceTerrain = [] {
         auto* marker = fopen("qa-terrain-frustum", "rb");
@@ -1777,7 +1811,7 @@ static bool RunPreview()
                 input.Buttons |= PSP_CTRL_TRIANGLE;
                 --rouletteHoldLeft;
             }
-            if (benchUseItems && driving.GrandPrix() && driving.Items() &&
+            if (benchUseItems && driving.GrandPrix() && driving.CourseItems().HasHeldItem() &&
                 driving.RaceTimeMs() >= nextBenchItemUse) {
                 input.Buttons |= PSP_CTRL_TRIANGLE;
                 nextBenchItemUse = driving.RaceTimeMs() + 1502;
@@ -2384,18 +2418,104 @@ static bool RunPreview()
                     bounds.radius = radius;
                     return frustum.Includes(bounds);
                 });
+        if (!results) {
+            triangles += lightningArt.DrawBolts(items.LightningBoltEffect(), items.LightningEffectBank(),
+                                                frustum.right, frustum.up);
+            triangles += lightningArt.Draw(items.LightningEffect(), items.LightningEffectBank(),
+                                          frustum.right, frustum.up);
+#if MKW_PSP_CLOUD_BATCH
+            triangles += cloudWarningArt.Draw(items.CloudWarningEffect(), items.LightningEffectBank(),
+                                               frustum.right, frustum.up);
+#endif
+        }
+#endif
+#if MKW_PSP_OTHER_ITEM_VISUALS
+        if (const auto powPose = items.PowModel(0); !results && powPose) {
+            if (!std::exchange(powScreenAttempted, true)) {
+                powScreenReady = powScreen.Load("pow_bloc_plane.psp");
+                const bool materialReady = powScreenReady && powMaterial.Load("pow-material.psp");
+                RaceLog("item-pow-screen loaded=%u material=%u\n",
+                        unsigned(powScreenReady), unsigned(materialReady));
+            }
+            if (powScreenReady) {
+                std::array<ItemModelVisual::TextureView, 2> textures{};
+                if (const auto* material = powMaterial.Sample(powPose->materialElapsed)) {
+                    if (powPose->frame == 0) {
+                        RaceLog("item-pow-material pulse=%u elapsed=%u blue=%u\n",
+                                powPose->clip + 1, powPose->materialElapsed, unsigned(material->color[2]));
+                    }
+                    const auto base = powScreen.Texture(0), light = powScreen.Texture(1);
+                    if (base.width == 32 && base.height == 32 && light.width == 32 && light.height == 32) {
+                        using ItemModelVisual::CompositePowTexel;
+                        using namespace ItemModelVisual;
+                        if (!composedPowFrame) {
+                            for (unsigned i = 0; i < powBaseTexture.size(); ++i)
+                                powBaseTexture[i] = CompositePowTexel(base.pixels[i], 0, 0);
+                            sceKernelDcacheWritebackRange(powBaseTexture.data(), sizeof(powBaseTexture));
+                        }
+                        if (composedPowFrame != material) {
+                            std::array<PowTextureTap, 64> baseTaps, highlightUTaps, highlightVTaps;
+                            for (unsigned i = 0; i < baseTaps.size(); ++i) {
+                                const float uv = (float(i) + .5f) / 64.f;
+                                baseTaps[i] = PowTap(32, uv);
+                                // Maya SRT for the source's zero-rotation highlight.
+                                highlightUTaps[i] = PowTap(32, (uv - material->translateU) * material->scaleU);
+                                highlightVTaps[i] = PowTap(32, (uv - 1.f + material->translateV) * material->scaleV + 1.f);
+                            }
+                            for (unsigned y = 0; y < baseTaps.size(); ++y) {
+                                for (unsigned x = 0; x < baseTaps.size(); ++x) {
+                                    powDarkTexture[y * 64 + x] = CompositePowTexel(
+                                        SamplePowHighlight(base.pixels, 32, baseTaps[x], baseTaps[y]),
+                                        SamplePowHighlight(light.pixels, 32, highlightUTaps[x], highlightVTaps[y]),
+                                        material->color[2]);
+                                }
+                            }
+                            sceKernelDcacheWritebackRange(powDarkTexture.data(), sizeof(powDarkTexture));
+                            sceGuTexFlush();
+                            composedPowFrame = material;
+                        }
+                        textures = {{{powBaseTexture.data(), 32, 32}, {powDarkTexture.data(), 64, 64}}};
+                    }
+                }
+                powScreen.BeginFrame();
+                const auto pose = ItemModelVisual::PowScreenPose(kart.position, frustum.right,
+                    frustum.up, frustum.forward, *powPose);
+                triangles += powScreen.Draw(pose, frustum.right, frustum.up,
+                                            powPose->clip, float(powPose->frame), textures);
+            }
+        }
 #endif
 #if MKW_PSP_BLOOPER_BATCH
-        KartItem::Model blooperStart;
-        if (!results && items.BlooperStartModel(blooperStart)) {
+        KartItem::Model blooperPose;
+        unsigned blooperFrame = 0, blooperClip = 0, outgoingBlooperFrame = 0;
+        float outgoingBlooperWeight = 0.f;
+        const auto blooperPlacement = items.BlooperTargetModel(
+            blooperClip, blooperFrame, outgoingBlooperFrame, outgoingBlooperWeight);
+        if (blooperPlacement) {
+            // The attack tracks the target kart in the camera's horizontal
+            // basis. The intro keeps its separate owner-view snapshot.
+            const ScePspFVector3 worldUp{0,1,0};
+            const auto right = Normalize(Cross(frustum.forward, worldUp));
+            const auto back = Cross(right, worldUp);
+            const ScePspFVector3 position{
+                kart.position.x - back.x * blooperPlacement->depth,
+                kart.position.y + blooperPlacement->height,
+                kart.position.z - back.z * blooperPlacement->depth,
+            };
+            blooperPose = {6,position,right,worldUp,back,blooperPlacement->scale,blooperFrame};
+        }
+        if (!results && (blooperPlacement || items.BlooperStartModel(blooperPose))) {
             if (!std::exchange(blooperBodyAttempted, true)) {
                 blooperBodyReady = blooperBody.Load("gesso.psp");
                 RaceLog("item-blooper-body loaded=%u\n", unsigned(blooperBodyReady));
             }
             if (blooperBodyReady) {
                 blooperBody.BeginFrame();
-                triangles += blooperBody.Draw(blooperStart, frustum.right, frustum.up,
-                                              0, float(blooperStart.animationTick));
+                const ItemModelVisual::Model<3, 1>::Blend blend{
+                    ItemModelVisual::Clip<3>{1}, float(outgoingBlooperFrame), outgoingBlooperWeight};
+                triangles += blooperBody.Draw(blooperPose, frustum.right, frustum.up,
+                                              blooperClip, float(blooperPose.animationTick), {},
+                                              outgoingBlooperWeight > 0.f ? &blend : nullptr);
             }
         }
         const auto ink = items.BlooperCue(0);
@@ -2504,6 +2624,14 @@ static bool RunPreview()
             LogDrive("sample", frames, sampleAt - windowStart, renderTotal, triangles, kart,
                      geTotal, clippedTotal, steps, updateTotal);
 #if MKW_PSP_RACE_BENCH
+#if MKW_PSP_KINOKO
+            if (quietRaceBench) {
+                const auto itemUpdateUs = driving.CourseItems().BenchmarkUpdateUs();
+                RaceLog("item-benchmark frames=%u sim_steps=%u update_us=%u item_step_us=%u\n",
+                        frames, steps, updateTotal, itemUpdateUs - previousItemUpdateUs);
+                previousItemUpdateUs = itemUpdateUs;
+            }
+#endif
             if (traceTerrain) {
                 RaceLog("material-state frames=%u checkpoint=%u changes=%u texture_binds=%u fixed_updates=%u\n",
                         frames, kart.checkpoint, materialChanges, textureBinds, stateUpdates);

@@ -53,6 +53,24 @@ constexpr unsigned BlooperScreenDelay(unsigned racer)
     return 3 * Order[racer];
 }
 
+struct BlooperScreenPlacement { float height, depth, scale; };
+
+constexpr BlooperScreenPlacement BlooperAttackPlacement(unsigned character)
+{
+    // GessoMgr::ApplyBlooper indexes StaticR 808A5860 and 808A586C
+    // by GetCharacterWeightClass (8081CD3C). IDs follow the three source tables.
+    constexpr std::array<uint8_t, 48> WeightClass{
+        1,0,2,2,0,0,0,1,0,2,1,2,0,0,0,1,
+        1,1,1,2,1,2,2,2,0,0,0,0,0,0,1,1,
+        1,1,1,1,2,2,2,2,2,2,1,0,2,1,1,2,
+    };
+    constexpr std::array<float, 3> Depth{.85f,1.f,1.4f};
+    constexpr std::array<float, 3> Scale{.39f,.41f,.44f};
+    if (character >= WeightClass.size()) return {};
+    const auto weight = WeightClass[character];
+    return {1.8f,Depth[weight],Scale[weight]};
+}
+
 class BlooperDeployment {
 public:
     static constexpr unsigned ApplyFrame = 70 + 30;
@@ -110,6 +128,7 @@ public:
                 phase_ = Phase::Hidden;
             } else if (elapsed >= EndAllowedFrame && rejectsInk) {
                 phase_ = Phase::AttackEnd;
+                exitAttackFrame_ = elapsed;
                 nextTick_ = tick;
                 return {false, true};
             }
@@ -121,10 +140,24 @@ public:
 
     constexpr unsigned AnimationTick(unsigned tick) const { return tick - nextTick_; }
 
+    // 807A9608 binds attack_end and sets slot 0's blend decrement to .1.
+    // Keep the outgoing animation clock when the exit starts at frame zero.
+    constexpr unsigned AttackFrameAtExit() const { return exitAttackFrame_; }
+
+    constexpr float ExitOutgoingWeight(unsigned tick) const
+    {
+        float weight = 1.f;
+        const auto elapsed = AnimationTick(tick);
+        if (elapsed >= 10) return 0.f;
+        for (unsigned i = 0; i < elapsed; ++i) weight -= .1f;
+        return weight;
+    }
+
 private:
     static constexpr unsigned EndAllowedFrame = 148; // StaticR 808A5878.
     static constexpr unsigned AttackFrames = 176, ExitFrames = 80; // Authored gesso.brres CHR0.
     unsigned nextTick_ = 0;
+    unsigned exitAttackFrame_ = 0;
     Phase phase_ = Phase::Hidden;
 };
 
@@ -158,6 +191,7 @@ struct ThunderCloudClock {
     unsigned age = 0;
     unsigned transferCooldown = 0;
     bool warningActive = false;
+    float warningEffectStrength = 0.f;
     struct Cues { bool warningDue, shockDue, finishDue; };
 
     // Local ownership handover (807B0B4C, 807B1108).
@@ -175,25 +209,35 @@ struct ThunderCloudClock {
     {
         if (transferCooldown) --transferCooldown;
         ++age;
-        const bool warning = WarningAt(age);
+        // ObjKumo stores the effect strength at +460. Its sound edge uses
+        // a separate pulse flag at +464, so the effect can outlive each cue.
+        const bool warning = UpdateWarningEffect();
         const bool warningDue = warning && !warningActive;
         warningActive = warning;
         return {warningDue, age == 600, age == 690};
     }
 
 private:
-    // ObjKumo::Update reads the pulse tables at 808A5EA0, 808A5EC8
-    // and 808A5EDC, then emits cue 291 only on each rising edge.
-    static constexpr bool WarningAt(unsigned tick)
+    constexpr bool UpdateWarningEffect()
     {
+        // 807B0188–807B02AC. The phase, pulse width and period tables are
+        // followed by the five increments at StaticR 808A5EF0.
         constexpr std::array<unsigned, 10> Phase{0, 1, 1, 1, 2, 2, 2, 3, 3, 4};
         constexpr std::array<unsigned, 5> Width{6, 6, 5, 5, 5};
         constexpr std::array<unsigned, 5> Period{15, 15, 14, 13, 13};
-        if (tick >= 600) return false;
-        const unsigned phase = Phase[tick / 60];
-        const unsigned withinPhase = tick % 60;
-        return phase != 0 && (phase == 4 || withinPhase / Period[phase] < phase) &&
-                withinPhase % Period[phase] < Width[phase];
+        constexpr std::array<float, 5> Increment{2.5f, 2.5f, 3.f, 3.5f, 3.5f};
+        if (age >= 600) return false;
+        const unsigned phase = Phase[age / 60];
+        const unsigned withinPhase = age % 60;
+        const unsigned position = withinPhase % Period[phase];
+        const bool pulse = phase != 0 && (phase == 4 || withinPhase / Period[phase] < phase) &&
+                           position < Width[phase];
+        if (pulse)
+            warningEffectStrength = std::min(15.f, warningEffectStrength + Increment[phase]);
+        else if (phase == 4)
+            warningEffectStrength = std::max(0.f, warningEffectStrength - float(position));
+        warningEffectStrength = std::max(0.f, warningEffectStrength - .4f);
+        return pulse;
     }
 };
 

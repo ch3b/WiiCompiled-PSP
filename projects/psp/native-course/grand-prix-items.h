@@ -3,7 +3,10 @@
 #include "item-box-index.h"
 
 #include "pow-sequence.h"
+#include "item-lightning-visual-state.h"
 #if MKW_PSP_PICKUP_FX
+#include "item-lightning-bolt.h"
+#include "item-lightning-playback.h"
 #include "item-pickup-playback.h"
 #endif
 #include "item-actors/banana-race.h"
@@ -95,6 +98,21 @@ public:
         model.animationTick = blooper_.Frame() - 1;
         return true;
     }
+    std::optional<KartItem::BlooperScreenPlacement> BlooperTargetModel(
+        unsigned& clip, unsigned& frame, unsigned& outgoingFrame, float& outgoingWeight) const
+    {
+        using Phase = KartItem::BlooperScreen::Phase;
+        const auto phase = blooperScreen_.Current();
+        if ((phase != Phase::Attack && phase != Phase::AttackEnd) ||
+            blooperAttackPlacement_.scale == 0.f) return {};
+        clip = phase == Phase::Attack ? 1 : 2;
+        frame = blooperScreen_.AnimationTick(frame_);
+        if (phase == Phase::AttackEnd) {
+            outgoingFrame = blooperScreen_.AttackFrameAtExit();
+            outgoingWeight = blooperScreen_.ExitOutgoingWeight(frame_);
+        }
+        return blooperAttackPlacement_;
+    }
 #endif
     std::optional<PowSequence::ModelPose> PowModel(unsigned racer) const { return pow_.Model(racer); }
     std::span<const GrandPrixItemBoxBreak> PickupCues() const { return {pickupCues_.data(), racerCount_}; }
@@ -111,8 +129,19 @@ public:
 #endif
 #if MKW_PSP_PICKUP_FX
     const ItemPickup::PickupPlayback& PickupEffect() const { return pickupPlayback_; }
+    const ItemPickup::LightningElectricPlayback& LightningEffect() const { return lightningPlayback_; }
+#if MKW_PSP_CLOUD_BATCH
+    const ItemPickup::LightningElectricPlayback& CloudWarningEffect() const { return cloudWarningPlayback_; }
+#endif
+    const ItemPickup::LightningBank& LightningEffectBank() const { return lightningBank_; }
+    const ItemPickup::LightningBoltPlayback& LightningBoltEffect() const { return lightningBolts_; }
 #endif
     unsigned Tick() const { return frame_; }
+#if MKW_PSP_RACE_BENCH
+    void BindBenchmarkClock(uint32_t (*clock)()) { benchmarkClock_ = clock; }
+    uint32_t BenchmarkUpdateUs() const { return benchmarkUpdateUs_; }
+#endif
+
     unsigned Models(std::span<KartItem::Model> output) const
     {
         unsigned count = bananas_.Models(output);
@@ -151,6 +180,7 @@ public:
     unsigned AnimationTick() const { return frame_; }
 #if MKW_PSP_RACE_BENCH
     unsigned RouletteAge() const { return slots_[0].rolling ? slots_[0].age : 0; }
+    bool HasHeldItem() const { return slots_[0].held != Empty; }
 #endif
 
 private:
@@ -178,8 +208,8 @@ private:
     };
 
     void AdvanceBoxes();
-    const Kinoko::System::MapdataAreaBase* FindItemArea(const Kinoko::EGG::Vector3f& position) const;
     void LoadItemRoute();
+    const Kinoko::System::MapdataAreaBase* FindItemArea(const Kinoko::EGG::Vector3f& position) const;
 #if MKW_PSP_SHELL_BATCH
     void UpdateShells(std::span<Kinoko::Kart::KartObject* const> racers, unsigned raceMs);
 #endif
@@ -230,6 +260,15 @@ private:
     std::array<uint8_t, 12288> pickupData_{};
     ItemPickup::EmitterBank pickupBank_;
     ItemPickup::PickupPlayback pickupPlayback_;
+    std::vector<uint8_t> lightningData_;
+    ItemPickup::LightningBank lightningBank_;
+    ItemPickup::LightningElectricPlayback lightningPlayback_;
+#if MKW_PSP_CLOUD_BATCH
+    ItemPickup::LightningElectricPlayback cloudWarningPlayback_;
+#endif
+    ItemPickup::LightningBoltPlayback lightningBolts_;
+    std::array<ItemPickup::LightningElectricPlayback::Attachment, PositionCount> lightningAttachments_{};
+    std::array<ItemPickup::LightningBoltPlayback::Strike, PositionCount> lightningStrikes_{};
 #endif
 #if MKW_PSP_PICKUP_FX || MKW_PSP_BLOOPER_BATCH
     uint32_t itemEffectsSeed_ = 0;
@@ -254,6 +293,7 @@ private:
     KartItem::Model blooperStartModel_{};
     unsigned blooperLockUntil_ = 0;
     KartItem::BlooperScreen blooperScreen_;
+    KartItem::BlooperScreenPlacement blooperAttackPlacement_;
     std::array<GrandPrixBlooperCue, PositionCount> blooperCues_{};
 #endif
     Banana::RaceActors bananas_;
@@ -285,7 +325,13 @@ private:
     bool itemRouteLoaded_ = false;
     bool bananaActorsLoaded_ = false;
     unsigned boxCount_ = 0, frame_ = 0, lightningLockUntil_ = 0;
+#if MKW_PSP_RACE_BENCH
+    uint32_t (*benchmarkClock_)() = nullptr;
+    uint32_t benchmarkUpdateUs_ = 0;
+#endif
     std::array<bool, PositionCount> lightningRecoveryPending_{};
+    std::array<ItemPickup::LightningVisualState, PositionCount> lightningVisual_{};
+    std::array<bool, PositionCount> lightningElectricSound_{};
     std::array<KartItem::ShockTetherDrop, PositionCount> shockDrops_{};
     std::array<bool, PositionCount> starSoundActive_{};
     std::array<bool, PositionCount> megaSoundActive_{};

@@ -55,10 +55,15 @@ class SphereSpawn {
 public:
     bool Bind(const EmitterBank& bank, const EmitterRecord& emitter)
     {
+        return Bind(bank.SineTable(), emitter);
+    }
+
+    bool Bind(std::span<const uint8_t> sineTable, const EmitterRecord& emitter)
+    {
         *this = {};
         // Both pickup children select this uniform, non-distributed sphere
         // form. The two alternate sphere paths use different RNG ordering.
-        if (bank.SineTable().empty() || emitter.FormFlags() != 0x02040008) return false;
+        if (sineTable.size() != EmitterBank::SineTableBytes || emitter.FormFlags() != 0x02040008) return false;
 
         radius_ = emitter.FormParameter(0);
         innerRadius_ = emitter.FormParameter(1) / 100.f;
@@ -68,7 +73,7 @@ public:
             !std::isfinite(firstAzimuth_) || !std::isfinite(azimuthRange_)) return false;
         constexpr float minimumRadius = std::numeric_limits<float>::epsilon();
         if (std::fabs(radius_) <= minimumRadius) radius_ = minimumRadius;
-        sineTable_ = bank.SineTable();
+        sineTable_ = sineTable;
         return true;
     }
 

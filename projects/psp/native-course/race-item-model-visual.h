@@ -17,6 +17,11 @@
 
 namespace ItemModelVisual {
 
+struct TextureView {
+    const uint32_t* pixels = nullptr;
+    unsigned width = 0, height = 0;
+};
+
 template<unsigned N>
 struct Clip {
     static constexpr unsigned Count = N;
@@ -27,6 +32,9 @@ struct Clip {
 template<unsigned ClipCount, unsigned MaxInstances>
 class Model {
 public:
+    using Rig = RaceFx::SkeletalRig<Clip<ClipCount>>;
+    using Blend = typename Rig::Blend;
+
     bool Load(const char* path)
     {
         using File = std::unique_ptr<std::FILE, decltype(&std::fclose)>;
@@ -72,14 +80,23 @@ public:
         instances_ = 0;
         bytes_ = std::move(data);
         partCount_ = h.parts;
+        textureCount_ = h.textures;
         vertexCount_ = vertexCount;
         return true;
     }
 
     void BeginFrame() { instances_ = 0; }
 
+    TextureView Texture(unsigned index) const
+    {
+        if (!bytes_ || index >= textureCount_) return {};
+        const auto& image = images_[index];
+        return {reinterpret_cast<const uint32_t*>(bytes_.get() + image.offset), image.width, image.height};
+    }
+
     unsigned Draw(const KartItem::Model& pose, ScePspFVector3 right, ScePspFVector3 up,
-                  unsigned animation = ClipCount, float frame = 0.f)
+                  unsigned animation = ClipCount, float frame = 0.f,
+                  std::span<const TextureView> replacement = {}, const Blend* blend = nullptr)
     {
         if (!bytes_ || instances_ >= MaxInstances) return 0;
         // Static parts can share vertices because the GU receives the transform per instance.
@@ -95,7 +112,7 @@ public:
             std::array<typename Rig::Matrix, Rig::MaxBones> skin;
             bool useSkin = false;
             if constexpr (ClipCount)
-                useSkin = animation < ClipCount && rig_.Sample(Clip<ClipCount>{animation}, frame, skin);
+                useSkin = animation < ClipCount && rig_.Sample(Clip<ClipCount>{animation}, frame, skin, {}, blend);
             auto* dest = reinterpret_cast<Vertex*>(buffer.get());
             for (const auto& part : std::span(parts_).first(partCount_)) {
                 const auto* source = reinterpret_cast<const SourceVertex*>(bytes_.get() + part.offset);
@@ -129,13 +146,16 @@ public:
         sceGuTexScale(1, 1);
         sceGuTexMode(GU_PSM_8888, 0, 0, GU_FALSE);
         const auto* start = reinterpret_cast<const Vertex*>(buffer.get());
+        unsigned index = 0;
         for (const auto& part : std::span(parts_).first(partCount_)) {
             SetPart(part, pose, right, up);
-            const auto& image = images_[part.texture];
-            sceGuTexImage(0, image.width, image.height, image.width, bytes_.get() + image.offset);
+            const auto image = index < replacement.size() && replacement[index].pixels
+                ? replacement[index] : Texture(part.texture);
+            sceGuTexImage(0, image.width, image.height, image.width, image.pixels);
             sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_NORMAL_32BITF |
                             GU_VERTEX_32BITF | GU_TRANSFORM_3D, part.count, nullptr, start);
             start += part.count;
+            ++index;
         }
         sceGuDepthMask(GU_FALSE);
         sceGuDisable(GU_ALPHA_TEST);
@@ -150,7 +170,6 @@ public:
     }
 
 private:
-    using Rig = RaceFx::SkeletalRig<Clip<ClipCount>>;
     struct Free { void operator()(uint8_t* p) const { std::free(p); } };
     using Bytes = std::unique_ptr<uint8_t, Free>;
     struct Header { char magic[8]; uint32_t size, parts, textures, textureTable, rig, rigSize, clips, bones; };
@@ -211,7 +230,7 @@ private:
     Rig rig_;
     std::array<Part, 12> parts_{};
     std::array<Image, 12> images_{};
-    unsigned partCount_ = 0, vertexCount_ = 0, instances_ = 0;
+    unsigned partCount_ = 0, textureCount_ = 0, vertexCount_ = 0, instances_ = 0;
 };
 
 }

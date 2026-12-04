@@ -43,7 +43,7 @@ public:
         return {};
     }
 
-    struct ModelPose { unsigned clip, frame; };
+    struct ModelPose { unsigned clip, frame, materialElapsed; };
 
     std::optional<ModelPose> Model(unsigned racer) const
     {
@@ -53,7 +53,9 @@ public:
             if (remaining_ <= start) {
                 // PowMgr::AnimateModel selects attack1–attack3, all 60-frame
                 // CHR0s linked by PowScreen's constructor at 807B2540.
-                return ModelPose{clip - 1, start - remaining_};
+                // Slots 1 and 2 start with attack1 and keep advancing when
+                // later pulses change the active skeletal animation.
+                return ModelPose{clip - 1, start - remaining_, ModelTicks.front() - remaining_};
             }
         }
         return std::nullopt;

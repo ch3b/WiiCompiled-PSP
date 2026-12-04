@@ -142,6 +142,13 @@ struct PickupSweepBounds {
             maxRadius = std::max(maxRadius, hitbox.radius());
         }
     }
+
+    bool MayHit(const ScePspFVector3& center, float radius) const
+    {
+        const float reach = maxRadius + radius;
+        return center.x >= left - reach && center.x <= right + reach &&
+               center.z >= near - reach && center.z <= far + reach;
+    }
 };
 
 bool HitsBox(Kinoko::Kart::CollisionGroup& group, const ScePspFVector3& position, float radius)
@@ -209,6 +216,25 @@ bool GrandPrixItems::Load()
         std::fclose(file);
         if (complete && pickupBank_.Bind(std::span(pickupData_).first(count)))
             pickupPlayback_.Bind(pickupBank_);
+    }
+    if (auto* file = std::fopen("lightning-effects.psp", "rb")) {
+        if (std::fseek(file, 0, SEEK_END) == 0) {
+            const long size = std::ftell(file);
+            if (size > 0 && size <= 256 * 1024 && std::fseek(file, 0, SEEK_SET) == 0) {
+                lightningData_.resize(size);
+                if (std::fread(lightningData_.data(), size, 1, file) == 1 &&
+                    lightningBank_.Bind(lightningData_)) {
+                    const bool electric = lightningPlayback_.Bind(lightningBank_, pickupBank_.SineTable());
+                    const bool bolt = lightningBolts_.Bind(lightningBank_, pickupBank_.SineTable());
+                    RaceLog("item-lightning-effects electric=%u bolt=%u\n", unsigned(electric), unsigned(bolt));
+#if MKW_PSP_CLOUD_BATCH
+                    const bool warning = cloudWarningPlayback_.BindCloudWarning(lightningBank_, pickupBank_.SineTable());
+                    RaceLog("item-cloud-warning-effect loaded=%u\n", unsigned(warning));
+#endif
+                }
+            }
+        }
+        std::fclose(file);
     }
 #endif
     LoadItemRoute();
@@ -356,6 +382,10 @@ void GrandPrixItems::AdvanceBoxes()
 void GrandPrixItems::Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsigned position,
                          std::span<const unsigned> fieldPlaces)
 {
+#if MKW_PSP_RACE_BENCH
+    const auto updateClock = benchmarkClock_;
+    const auto updateStart = updateClock ? updateClock() : 0;
+#endif
     ++frame_;
     AdvanceBoxes();
 #if MKW_PSP_PICKUP_FX
@@ -477,6 +507,60 @@ void GrandPrixItems::Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsig
         UpdateSlot(*racers[index], slots_[index], raceMs, index);
     }
 
+    for (unsigned index = 0; index < racerCount_; ++index) {
+        using Kinoko::Kart::eStatus;
+        const auto* target = racers[index];
+        const bool shocked = target && target->status().onBit(eStatus::Shocked);
+        const bool retire = !target || target->status().onBit(eStatus::BeforeRespawn);
+        const auto effects = lightningVisual_[index].Advance(index, shocked, !target, retire);
+        const bool holding = effects.electric || effects.smallElectric;
+#if MKW_PSP_PICKUP_FX
+        auto& strike = lightningStrikes_[index];
+        strike.active = effects.strike || effects.smallStrike;
+        if (strike.active) {
+            // Both source roots receive Effects::Player +1744, copied from
+            // Kart::Link::GetPosition (8059020C) by UpdateValues.
+            const auto& point = target->pos();
+            strike = {{point.x, point.y, point.z}, effects.strikeAge, true, effects.smallStrike};
+        }
+        auto& attachment = lightningAttachments_[index];
+        attachment.active = holding;
+        if (holding) {
+            // Effects::Player::UpdateValues copies the kart pose and
+            // movement scale. Both electric-state paths reorder the pose's
+            // columns to Y, Z, X while retaining its translation.
+            const auto& pose = target->pose();
+            const auto column = [&](unsigned axis) -> ItemPickup::Vec3 {
+                return {pose[0, axis], pose[1, axis], pose[2, axis]};
+            };
+            const auto& scale = target->scale();
+            attachment = {column(3), column(1), column(2), column(0),
+                          {scale.x, scale.y, scale.z}, true};
+        }
+#endif
+        if (loopSound_ && (holding || lightningElectricSound_[index])) {
+            // The original electric-state branches use KartActor::HoldSoundLimited
+            // through vtable slot +232 (806A98B4 and 806A9D30).
+            Banana::Vector position{};
+            if (holding) {
+                const auto& point = target->pos();
+                position = {point.x, point.y, point.z};
+            }
+            loopSound_(soundContext_, 279, index, holding ? &position : nullptr);
+        }
+        lightningElectricSound_[index] = holding;
+    }
+#if MKW_PSP_PICKUP_FX
+    lightningBolts_.Tick(std::span(lightningStrikes_).first(racerCount_), itemEffectsSeed_);
+    lightningPlayback_.Tick(std::span(lightningAttachments_).first(racerCount_), itemEffectsSeed_);
+#if MKW_PSP_CLOUD_BATCH
+    cloudWarningPlayback_.TickCloudWarning(
+        {cloudPosition_.x, cloudPosition_.y, cloudPosition_.z},
+        cloudOwner_ < KartItem::NoRacer && cloudClock_.age < 600 && cloudClock_.warningEffectStrength > 0.f,
+        itemEffectsSeed_);
+#endif
+#endif
+
     // Wii Player::Update marks the local roulette active each tick (80797FD0).
     // RSARPlayer holds cue 226 while that flag is set (807157E8).
     if (loopSound_) {
@@ -495,6 +579,9 @@ void GrandPrixItems::Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsig
                 [](auto& target) { target.action()->start(Kinoko::Kart::Action::SpinOnce); });
         }
     }
+#endif
+#if MKW_PSP_RACE_BENCH
+    if (updateClock) benchmarkUpdateUs_ += updateClock() - updateStart;
 #endif
 }
 
@@ -848,6 +935,7 @@ void GrandPrixItems::CollectBoxes(Kinoko::Kart::KartObject& kart, Slot& slot,
         auto& box = boxes_[i];
         auto& bounds = boxCollisions_[i];
         if (box.respawn || bounds.growthTick < BoxCollisionGrowthTick ||
+            !sweep.MayHit(bounds.center, bounds.radius) ||
             !HitsBox(collision, bounds.center, bounds.radius)) continue;
 
         // PAL ObjItembox hides and restarts its timer even when the slot rejects an award.
@@ -964,6 +1052,7 @@ void GrandPrixItems::UpdateCloud(unsigned raceMs)
         if (sound_) sound_(soundContext_, 292, cloudOwner_, &cloudPosition_); // ObjKumo::Update.
         kart.status().resetBit(CloudStatus);
         // 807987EC dispatches 805805EC, which invokes the shared shock action.
+        lightningVisual_[cloudOwner_].ApplyCloudShock();
         if (ApplyShock(cloudOwner_, 612) == ShockResult::Shrunk)
             RaceLog("item-cloud-shock racer=%u race_ms=%u\n", cloudOwner_, raceMs);
     }
@@ -1145,7 +1234,9 @@ void GrandPrixItems::UseLightning(unsigned racer, unsigned raceMs)
         if (opponent == racer) continue;
         const unsigned targetPlace = std::clamp(places_[opponent], 1u, racerCount_);
         const unsigned duration = 72 + LightningShrinkTicks[LightningShrinkTicks.size() - racerCount_ + targetPlace - 1];
-        switch (ApplyShock(opponent, duration)) {
+        const auto result = ApplyShock(opponent, duration);
+        if (result != ShockResult::Rejected) lightningVisual_[opponent].ApplyLightning();
+        switch (result) {
         case ShockResult::Rejected: break;
         case ShockResult::CancelledMega: Log("item-lightning-cancel-mega", opponent, raceMs); break;
         case ShockResult::Shrunk: Log("item-lightning-hit", opponent, raceMs); break;
@@ -1184,6 +1275,8 @@ void GrandPrixItems::ApplyBlooper(unsigned racer, unsigned raceMs)
     for (unsigned target = 0; target < racerCount_; ++target) {
         if (!targets[target]) continue;
         if (target == 0) {
+            const auto character = System::RaceConfig::Instance()->raceScenario().players[target].character;
+            blooperAttackPlacement_ = KartItem::BlooperAttackPlacement(unsigned(character));
             blooperScreen_.Schedule(frame_, target);
             if (sound_) sound_(soundContext_, 295, target, nullptr); // Player's ink effect, 806A01C8.
         }

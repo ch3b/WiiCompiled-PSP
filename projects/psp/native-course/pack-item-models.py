@@ -16,6 +16,8 @@ HERE = Path(__file__).resolve().parent
 HEADER = Struct("<8s8I")
 PART = Struct("<8I")
 IMAGE = Struct("<3I")
+POW_MATERIAL_HEADER = Struct("<8sI")
+POW_MATERIAL_FRAME = Struct("<4B5f")
 MODELS = (
     ("bomb", "bomb", ("touchdown", "wait_a", "wait_b", "wait_c")),
     ("bombCore", "bombCore", ("bombCore",)),
@@ -30,13 +32,124 @@ MODELS = (
 )
 
 
+def cloud_material_animation(resource, model, texture_ids):
+    # The Cloud uses authored projected light maps in addition to its
+    # geometric UV layer. Keep their independent SRT and combiner state.
+    expected = {
+        "kumo_body_m": ("kumo_body", "lm_0", "lm_1"),
+        "kumo_eye_m": ("kumo_eye.0", "kumo"),
+        "thunder_m": ("thn_ref4i", "kumo"),
+    }
+    # All source Cloud stages use the regular clamped additive TEV
+    # combiner. Keep their order explicit so the PSP passes can validate
+    # the intermediates before composing them.
+    source_stages = {
+        "kumo_body_m": ((1, (15, 8, 11, 10), (7, 7, 7, 7)),
+                        (0, (15, 8, 0, 4), (7, 4, 5, 7)),
+                        (2, (15, 8, 1, 0), (6, 7, 7, 7))),
+        "kumo_eye_m": ((0, (15, 10, 8, 15), (7, 7, 7, 7)),
+                       (1, (15, 12, 8, 0), (7, 7, 7, 0))),
+        "thunder_m": ((0, (15, 10, 8, 15), (7, 7, 7, 7)),
+                      (1, (14, 4, 8, 0), (7, 7, 7, 0))),
+    }
+    track, = resource.clr0
+    animation, = track.animations
+    colors, = animation.entries
+    if (track.name, track.framecount, bool(track.loop), animation.name,
+            animation.entry_masks, [i for i, enabled in enumerate(animation.flags) if enabled]) != (
+            "kumo", 16, False, "kumo_body_m", [(0, 0, 255, 255)], [5]):
+        raise ValueError("Unexpected Thunder Cloud color track")
+    if len(colors) != track.framecount:
+        raise ValueError("Unexpected Thunder Cloud color sample count")
+
+    layer_record = Struct("<4B5f")
+    stage_record = Struct("<20B")
+    result = bytearray(Struct("<8s4I").pack(
+        b"WCCLDM01", len(model.objects), len(colors), 5, 0xffff0000))
+    for color in colors:
+        result.extend(bytes(color))
+    for shape in model.objects:
+        material = shape.material
+        layers = material.layers
+        if expected.get(material.name) != tuple(layer.name for layer in layers):
+            raise ValueError("Unexpected Thunder Cloud texture layer order")
+        stages = [stage for stage in material.shader.stages if stage.enabled]
+        if tuple((stage.map_id, (stage.sel_a, stage.sel_b, stage.sel_c, stage.sel_d),
+                  (stage.sel_a_a, stage.sel_b_a, stage.sel_c_a, stage.sel_d_a))
+                 for stage in stages) != source_stages[material.name]:
+            raise ValueError("Unexpected Thunder Cloud combiner inputs")
+        if any((stage.bias, stage.oper, stage.clamp, stage.scale, stage.dest) != (0, 0, 1, 0, 0)
+               for stage in stages):
+            raise ValueError("Unexpected Thunder Cloud color operation")
+
+        if any(stage.ind_matrix or stage.ind_use_prev or stage.map_id >= len(layers)
+               for stage in stages):
+            raise ValueError("Unsupported Thunder Cloud texture stage")
+        result.extend(bytes((len(layers), len(stages), material.textureMatrixMode, 0)))
+        for layer in layers:
+            result.extend(layer_record.pack(texture_ids[layer.name], layer.map_mode,
+                                            layer.uwrap, layer.vwrap, *layer.scale,
+                                            layer.rotation, *layer.translation))
+        for stage in stages:
+            result.extend(stage_record.pack(
+                stage.map_id, stage.coord_id, stage.raster_color, stage.constant,
+                stage.constant_a, stage.sel_a, stage.sel_b, stage.sel_c, stage.sel_d,
+                stage.bias, stage.oper, stage.clamp, stage.scale, stage.dest,
+                stage.sel_a_a, stage.sel_b_a, stage.sel_c_a, stage.sel_d_a,
+                stage.texture_swap_sel, stage.raster_swap_sel))
+            result.extend(bytes((stage.bias_a, stage.oper_a, stage.clamp_a,
+                                 stage.scale_a, stage.dest_a)))
+        for register in (*material.colors, *material.constant_colors):
+            result.extend(Struct("<4h").pack(*register))
+    return result
+
+
+def pow_material_animation(resource, model, srt_samples):
+    if tuple(shape.material.name for shape in model.objects) != ("pow_bloc_m", "pow_bloc_dark"):
+        raise ValueError("Unexpected POW material draw order")
+    normal, dark = (shape.material for shape in model.objects)
+    if tuple(layer.name for layer in dark.layers) != ("pow_bloc", "pow_bloc_light") or (
+        tuple(layer.name for layer in normal.layers) != ("pow_bloc",)
+    ):
+        raise ValueError("Unexpected POW texture order")
+    if tuple(dark.colors[2]) != (0, 255, 33, 0) or any(
+        any(material.colors[1]) or material.constant_colors[2][3] != 200
+        for material in (dark, normal)
+    ):
+        raise ValueError("Unexpected POW combiner registers")
+    material = dark
+    color_clip = next(clip for clip in resource.clr0 if clip.name == model.name)
+    color, = color_clip.animations
+    transform = material.srt0
+    count = color_clip.framecount
+    if (color.name, color.entry_masks, count, bool(color_clip.loop)) != (
+        material.name, [(255, 255, 0, 255)], 60, True
+    ) or [i for i, animated in enumerate(color.flags) if animated] != [5]:
+        raise ValueError("Unexpected POW color track")
+    if (transform.framecount, bool(transform.loop), material.textureMatrixMode) != (count, True, 0):
+        raise ValueError("Unexpected POW texture animation")
+    highlight = transform.get_tex_animation_by_id(1).animations
+    channels = ("xscale", "yscale", "rot", "xtranslation", "ytranslation")
+    samples = [srt_samples(highlight[key], count) for key in channels]
+    if np.any(samples[2]):
+        raise ValueError("Unsupported rotating POW highlight")
+    rgba, = color.entries
+    if len(rgba) != count:
+        raise ValueError("Unexpected POW color sample count")
+    return POW_MATERIAL_HEADER.pack(b"WCPMAT01", count) + b"".join(
+        POW_MATERIAL_FRAME.pack(*color, *srt)
+        for color, *srt in zip(rgba, *samples, strict=True)
+    )
+
+
 def cook(resources, converted, output):
     if "float" not in vars(np):
         np.float = float
     if "int" not in vars(np):
         np.int = int
     mesh_tools = runpy.run_path(str(HERE / "pack-bullet-kart.py"))
-    uv_for = runpy.run_path(str(HERE / "pack-course.py"))["uv_for"]
+    course_tools = runpy.run_path(str(HERE / "pack-course.py"))
+    uv_for = course_tools["uv_for"]
     rig_cook = runpy.run_path(str(HERE / "pack-driver-rig.py"))["cook"]
     append = mesh_tools["append"]
     textures = json.loads((converted / "item-textures.json").read_text())
@@ -109,6 +222,14 @@ def cook(resources, converted, output):
             "textures": list(used_textures), "clips": clips, "sha256": sha256(bank).hexdigest(),
             "materials": catalog["materials"][source.name][name],
         }
+        if name == "kumo":
+            playback = cloud_material_animation(resource, model, used_textures)
+            (output / "cloud-material.psp").write_bytes(playback)
+            inventory[name]["material_animation_sha256"] = sha256(playback).hexdigest()
+        if name == "pow_bloc_plane":
+            playback = pow_material_animation(resource, model, course_tools["srt_samples"])
+            (output / "pow-material.psp").write_bytes(playback)
+            inventory[name]["material_animation_sha256"] = sha256(playback).hexdigest()
     (output / "materials.json").write_text(json.dumps(inventory, indent=2) + "\n")
     print(f"Packed {len(inventory)} models, {sum(len(m['clips']) for m in inventory.values())} CHR0 clips")
 

@@ -183,6 +183,15 @@ if [[ -n ${PSP_ITEMS_RESOURCES:-} ]]; then
                   banana.psp blooper-ink.psp bomb.psp bombCore.psp gesso.psp
                   item-sine.bin itemBoxNise.psp itembox-{distant,high}.psp kart_killer.psp
                   koura_{green,red}.psp kumo.psp pickup-textures.psp pickup.ef togezo_koura.psp)
+  if [[ -f "$PSP_ITEMS_RESOURCES/lightning-effects.psp" ]]; then
+    item_resources+=(lightning-effects.psp)
+  fi
+  if [[ -f "$PSP_ITEMS_RESOURCES/pow_bloc_plane.psp" ]]; then
+    item_resources+=(pow_bloc_plane.psp)
+    if [[ -f "$PSP_ITEMS_RESOURCES/pow-material.psp" ]]; then
+      item_resources+=(pow-material.psp)
+    fi
+  fi
   for resource in "${item_resources[@]}"; do
     cp "$PSP_ITEMS_RESOURCES/$resource" "$dest/$resource"
     if [[ " ${manifest[*]} " != *" $resource "* ]]; then manifest+=("$resource"); fi

@@ -53,6 +53,9 @@ public:
         lengths_ = particleIndex.lengths;
         curves_ = tail.first(particleCurveBytes);
         initialCount_ = particleIndex.initialCount;
+        emitterLengths_ = emitterIndex.lengths;
+        emitterCurves_ = tail.subspan(particleCurveBytes, emitterCurveBytes);
+        initialEmitterCount_ = emitterIndex.initialCount;
         return true;
     }
 
@@ -60,6 +63,8 @@ public:
     std::span<const uint8_t> ParticleParameters() const { return particle_; }
     unsigned ParticleCurveCount() const { return unsigned(lengths_.size() / 4); }
     unsigned InitialParticleCurveCount() const { return initialCount_; }
+    unsigned EmitterCurveCount() const { return unsigned(emitterLengths_.size() / 4); }
+    unsigned InitialEmitterCurveCount() const { return initialEmitterCount_; }
     uint32_t FormFlags() const { return emitter_.empty() ? 0 : Read32(emitter_.data() + 4); }
     float FormParameter(unsigned i) const
     {
@@ -94,10 +99,12 @@ public:
 
     std::span<const uint8_t> ParticleCurve(unsigned index) const
     {
-        if (index >= ParticleCurveCount()) return {};
-        size_t start = 0;
-        for (unsigned i = 0; i < index; ++i) start += Read32(lengths_.data() + 4 * i);
-        return curves_.subspan(start, Read32(lengths_.data() + 4 * index));
+        return CurveAt(lengths_, curves_, index);
+    }
+
+    std::span<const uint8_t> EmitterCurve(unsigned index) const
+    {
+        return CurveAt(emitterLengths_, emitterCurves_, index);
     }
 
 private:
@@ -138,8 +145,18 @@ private:
         return true;
     }
 
+    static std::span<const uint8_t> CurveAt(std::span<const uint8_t> lengths,
+            std::span<const uint8_t> curves, unsigned index)
+    {
+        if (index >= lengths.size() / 4) return {};
+        size_t start = 0;
+        for (unsigned i = 0; i < index; ++i) start += Read32(lengths.data() + 4 * i);
+        return curves.subspan(start, Read32(lengths.data() + 4 * index));
+    }
+
     std::span<const uint8_t> emitter_, particle_, lengths_, curves_;
-    unsigned initialCount_ = 0;
+    std::span<const uint8_t> emitterLengths_, emitterCurves_;
+    unsigned initialCount_ = 0, initialEmitterCount_ = 0;
 };
 
 class EmitterBank {
