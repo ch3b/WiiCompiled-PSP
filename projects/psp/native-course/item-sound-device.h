@@ -11,6 +11,8 @@ namespace ItemSound {
 
 class Device {
 public:
+    static constexpr unsigned BoxCue = 244, BoxCount = 64;
+
     struct Bank {
         unsigned id;
         Bytes instruments, waves;
@@ -38,6 +40,8 @@ public:
         deferredHolds_.store(0, std::memory_order_relaxed);
         outputError_.store(0, std::memory_order_relaxed);
         for (auto& player : players_) player = {};
+        for (auto& word : boxMask_) word.store(0, std::memory_order_relaxed);
+        boxUpdates_.store(0, std::memory_order_relaxed);
         for (auto& cue : rendered_) cue.store(0, std::memory_order_relaxed);
         channel_ = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, Frames, PSP_AUDIO_FORMAT_STEREO);
         if (channel_ < 0) return false;
@@ -75,6 +79,19 @@ public:
         return Queue({cue, owner, gain, pan, Operation::PlayNew});
     }
 
+    bool UpdateBox(unsigned box, float gain, float pan)
+    {
+        return Queue({BoxCue, box, gain, pan, Operation::Update});
+    }
+
+    std::array<uint32_t, 2> ActiveBoxes() const
+    {
+        return {boxMask_[0].load(std::memory_order_relaxed),
+                boxMask_[1].load(std::memory_order_relaxed)};
+    }
+
+    unsigned BoxMixUpdates() const { return boxUpdates_.load(std::memory_order_relaxed); }
+
     bool Hold(unsigned cue, unsigned owner, float gain, float pan)
     {
         return Queue({cue, owner, gain, pan, Operation::Hold});
@@ -107,7 +124,7 @@ public:
 
 private:
     static constexpr unsigned NoOwner = 0xffffffffu;
-    enum class Operation { Play, PlayNew, Hold, Release };
+    enum class Operation { Play, PlayNew, Hold, Release, Update };
     struct Event { unsigned cue, owner; float gain, pan; Operation operation; };
 
     bool Queue(Event event)
@@ -118,7 +135,8 @@ private:
         // A held cue retries its gain/pan update next tick. Leave room for
         // one-shots and release events, which have no automatic retry.
         constexpr unsigned ReservedEvents = 32;
-        if (event.operation == Operation::Hold && write - read >= pending_.size() - ReservedEvents) {
+        if ((event.operation == Operation::Hold || event.operation == Operation::Update) &&
+            write - read >= pending_.size() - ReservedEvents) {
             deferredHolds_.store(deferredHolds_.load(std::memory_order_relaxed) + 1,
                                  std::memory_order_relaxed);
             return false;
@@ -140,6 +158,12 @@ private:
             for (auto& slot : players_) {
                 if (!slot.active || slot.owner != event.owner || slot.cue != event.cue) continue;
                 if (event.operation == Operation::PlayNew) return;
+                if (event.operation == Operation::Update) {
+                    slot.gain = event.gain;
+                    slot.player.SetAmbientPan(event.pan);
+                    boxUpdates_.fetch_add(1, std::memory_order_relaxed);
+                    return;
+                }
                 if (!slot.held) continue;
                 if (event.operation == Operation::Release) {
                     slot.player.Release();
@@ -151,7 +175,7 @@ private:
                 }
                 return;
             }
-            if (event.operation == Operation::Release) return;
+            if (event.operation == Operation::Release || event.operation == Operation::Update) return;
         }
 
         const auto cue = FindCue(sequences_, event.cue);
@@ -226,6 +250,13 @@ private:
                 ++read;
             }
             read_.store(read, std::memory_order_release);
+            std::array<uint32_t, 2> boxes{};
+            for (const auto& slot : players_)
+                if (slot.active && slot.cue == BoxCue && slot.owner < BoxCount)
+                    boxes[slot.owner / 32] |= uint32_t{1} << (slot.owner % 32);
+            for (unsigned i = 0; i < boxes.size(); ++i)
+                if (boxMask_[i].load(std::memory_order_relaxed) != boxes[i])
+                    boxMask_[i].store(boxes[i], std::memory_order_relaxed);
             // Submit the same immutable zero block while the mixer is idle.
             // Events are still drained at the beginning of every output block.
             if (std::none_of(players_.begin(), players_.end(),
@@ -283,6 +314,8 @@ private:
     };
     std::array<Slot, PlayerCount> players_{};
     std::array<std::atomic<unsigned>, 296> rendered_{};
+    std::array<std::atomic<uint32_t>, 2> boxMask_{};
+    std::atomic<unsigned> boxUpdates_{0};
     // A single rendered frame may run multiple 12-racer simulation ticks.
     std::array<Event, 128> pending_{};
     std::atomic<unsigned> read_{0}, write_{0}, peak_{0}, dropped_{0}, deferredHolds_{0};

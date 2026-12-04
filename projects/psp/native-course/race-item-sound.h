@@ -6,6 +6,7 @@
 #include "item-actors/banana-flight.h"
 #include "race-log.h"
 
+#include <bit>
 #include <cstdio>
 #include <utility>
 #include <vector>
@@ -38,6 +39,14 @@ public:
         right_ = right;
         forward_ = forward;
         listenerReady_ = true;
+        const auto active = device_.ActiveBoxes();
+        for (unsigned word = 0; word < active.size(); ++word) {
+            for (uint32_t mask = active[word]; mask; mask &= mask - 1) {
+                const unsigned box = 32 * word + std::countr_zero(mask);
+                const auto [gain, pan] = MixSettings(Device::BoxCue, &boxPositions_[box]);
+                device_.UpdateBox(box, gain, pan);
+            }
+        }
     }
 
     static void Play(void* context, unsigned cue, unsigned racer, const Banana::Vector* position)
@@ -53,7 +62,9 @@ public:
     static void PlayBox(void* context, unsigned box, unsigned racer, const Banana::Vector& source)
     {
         auto& audio = *static_cast<RaceAudio*>(context);
-        constexpr unsigned Cue = 244;
+        constexpr unsigned Cue = Device::BoxCue;
+        if (box >= Device::BoxCount) return;
+        audio.boxPositions_[box] = source;
         const auto [gain, pan] = audio.MixSettings(Cue, &source);
         // Object::StartSoundLimited limits repeated cues on the same actor.
         if (audio.device_.PlayNew(Cue, box, gain, pan))
@@ -73,6 +84,11 @@ public:
 
     void ReportRendered()
     {
+        const unsigned boxUpdates = device_.BoxMixUpdates();
+        if (boxUpdates && !reportedBoxUpdate_) {
+            RaceLog("item-audio box-spatial-update=%u\n", boxUpdates);
+            reportedBoxUpdate_ = true;
+        }
         const unsigned held = device_.DeferredHolds();
         if (held != reportedDeferredHolds_) {
             RaceLog("item-audio hold-deferred=%u\n", held);
@@ -136,6 +152,7 @@ private:
     }
 
     std::vector<uint8_t> sequences_, envelope_, instruments_, waves_, rouletteInstruments_, rouletteWaves_, spatial_;
+    std::array<Banana::Vector, Device::BoxCount> boxPositions_{};
     Banana::Vector listener_{};
     ScePspFVector3 right_{}, forward_{};
     bool listenerReady_ = false;
@@ -143,7 +160,7 @@ private:
     std::array<Device::Bank, 2> banks_{};
     std::array<unsigned, 296> reported_{};
     unsigned reportedPeak_ = 0, reportedDropped_ = 0, reportedDeferredHolds_ = 0;
-    bool reportedOutputError_ = false;
+    bool reportedOutputError_ = false, reportedBoxUpdate_ = false;
     StreamedWaves streamedWaves_;
     Device device_;
 };
