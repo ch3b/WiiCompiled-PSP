@@ -253,7 +253,7 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
         race.course = static_cast<Kinoko::Course>(setup.courseId);
         race.players[0] = {static_cast<Kinoko::Character>(setup.selection.driver),
                            static_cast<Kinoko::Vehicle>(setup.selection.vehicle),
-                           System::RaceConfig::Player::Type::Local, setup.selection.drift != 0};
+                           System::RaceConfig::Player::Type::Local, setup.selection.drift == 0};
         if (!setup.orderedField.empty()) {
             race.playerCount = setup.orderedField.size();
             // The first local GP round assigns the last grid position to slot zero.

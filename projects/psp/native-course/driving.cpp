@@ -109,7 +109,7 @@ bool Driving::Load(const float* origin, float heading, const PspRaceRequest& req
     startHeading_ = Angle(heading);
     constexpr float classFactor[] = {0.8f, 0.9f, 1, 1};
     speedLimit_ = stats_->speed * 0.60f * classFactor[std::min(request.engine, 3u)];
-    manual_ = request.drift == 0;
+    manual_ = request.drift != 0;
     if (!Ground(start_.x, start_.z, start_.y + 4, start_.y - 8, startGround_)) return false;
     start_.y = startGround_.height;
     Reset();
