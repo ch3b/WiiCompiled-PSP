@@ -35,12 +35,13 @@ bool DriverPreview::Select(unsigned id)
         textureBytes += (width * height * image.PixelBytes() + 63u) & ~size_t(63);
     }
     next.textureStorage_.reset(static_cast<uint8_t*>(memalign(64, textureBytes)));
-    next.vertices_.reset(static_cast<DriverGuVertex*>(memalign(64, next.model_.corners * sizeof(DriverGuVertex))));
-    next.points_.reset(static_cast<std::array<float, 3>*>(
-        memalign(64, next.model_.maxVertices * sizeof(std::array<float, 3>))));
+    next.vertices_.reset(static_cast<DriverGuVertex*>(memalign(64, 2 * next.model_.corners * sizeof(DriverGuVertex))));
+    next.points_.reset(static_cast<DriverGuPoint*>(
+        memalign(64, next.model_.maxVertices * sizeof(DriverGuPoint))));
     if (!next.textureStorage_ || !next.vertices_ || !next.points_) return false;
 
     next.draw_.vertices = {next.vertices_.get(), next.model_.corners};
+    next.draw_.maskVertices = {next.vertices_.get() + next.model_.corners, next.model_.corners};
     next.draw_.points = {next.points_.get(), next.model_.maxVertices};
     if (!PrepareDriverTextures(next.model_, {next.textureStorage_.get(), textureBytes}, next.draw_))
         return false;
@@ -54,12 +55,13 @@ bool DriverPreview::Draw(unsigned clip, unsigned frame)
 {
     return id_ != 0xff && DrawDriverBase(model_, draw_, clip, frame);
 }
-bool DriverPreview::DrawPose(std::span<const uint8_t> matrices, unsigned frames, unsigned bones, unsigned frame)
+bool DriverPreview::DrawPose(std::span<const uint8_t> matrices, unsigned frames, unsigned bones, unsigned frame,
+                             const DriverLightMaps* lights, const VehicleGuTarget& target, const GuMatrix& normalToUv)
 {
     if (id_ == 0xff || bones != model_.skin.bones) return false;
     const auto previous = model_.skin.clips[0];
     model_.skin.clips[0] = {matrices, frames};
-    const bool ok = DrawDriverBase(model_, draw_, 0, frame);
+    const bool ok = DrawDriverBase(model_, draw_, 0, frame, lights, &target, &normalToUv);
     model_.skin.clips[0] = previous;
     return ok;
 }

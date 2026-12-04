@@ -40,10 +40,11 @@ bool VehiclePreview::Select(unsigned driver, unsigned vehicle, bool seated)
     const auto count = VehicleVertexCount(mesh);
     const auto textureBytes = VehicleTextureBytes(mesh);
     if (!count || !textureBytes) return false;
-    next.vertices_.reset(static_cast<VehicleGuVertex*>(memalign(64, count * sizeof(VehicleGuVertex))));
+    next.vertices_.reset(static_cast<VehicleGuVertex*>(memalign(64, 2 * count * sizeof(VehicleGuVertex))));
     next.textures_.reset(static_cast<uint8_t*>(memalign(64, textureBytes)));
     if (!next.vertices_ || !next.textures_) return false;
     next.draw_.vertices = {next.vertices_.get(), count};
+    next.draw_.maskVertices = {next.vertices_.get() + count, count};
     if (!PrepareVehicleDraw(mesh, {next.textures_.get(), textureBytes}, next.draw_)) return false;
 
     if (seated && driver == driver_ && pose_) next.pose_ = std::move(pose_);

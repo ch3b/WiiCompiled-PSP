@@ -14,15 +14,24 @@ inline bool PowerOfTwo(unsigned size)
     return size && !(size & (size - 1));
 }
 
+inline bool DriverMeshHasRaster(std::span<const uint8_t> bytes)
+{
+    return bytes.size() >= 12 && !std::memcmp(bytes.data(), "WCMMESH3", 8);
+}
+
 inline unsigned DriverMeshPixelBytes(std::span<const uint8_t> bytes)
 {
     if (bytes.size() < 12) return 0;
-    if (!std::memcmp(bytes.data(), "WCMMESH2", 8)) return 4;
+    if (DriverMeshHasRaster(bytes) || !std::memcmp(bytes.data(), "WCMMESH2", 8)) return 4;
     return !std::memcmp(bytes.data(), "WCMMESH1", 8) ? 2 : 0;
 }
 
+inline constexpr unsigned DriverRasterBytes = 60;
+inline constexpr unsigned DriverTevStageBytes = 25;
+
 inline bool ReadMesh(std::span<const uint8_t> bytes, unsigned driver, const Skin& skin)
 {
+    const bool hasRaster = DriverMeshHasRaster(bytes);
     const unsigned pixelBytes = DriverMeshPixelBytes(bytes);
     if (!pixelBytes ||
         bytes[8] != driver || bytes[10] != skin.meshes || bytes[11] != skin.bones) return false;
@@ -55,6 +64,13 @@ inline bool ReadMesh(std::span<const uint8_t> bytes, unsigned driver, const Skin
             indices = indices.subspan(2);
         }
         bytes = bytes.subspan(geometryBytes);
+        if (hasRaster) {
+            if (bytes.size() < DriverRasterBytes || !bytes[0] || bytes[0] > 16 ||
+                bytes[1] > 2 || bytes[2] || bytes[3]) return false;
+            const size_t size = DriverRasterBytes + corners * 4 + bytes[0] * DriverTevStageBytes;
+            if (size > bytes.size()) return false;
+            bytes = bytes.subspan(size);
+        }
         for (unsigned layer = 0; layer < layers; ++layer) {
             if (bytes.size() < 28 || bytes[0] >= textures || bytes[1] > 1 ||
                 bytes[2] > 2 || bytes[3] > 2) return false;

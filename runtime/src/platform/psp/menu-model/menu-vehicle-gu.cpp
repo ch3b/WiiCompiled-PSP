@@ -1,7 +1,10 @@
 #include "menu-vehicle-gu.h"
 
+#include <algorithm>
 #include <bit>
 #include <bitset>
+#include <numbers>
+#include <pspge.h>
 #include <pspgu.h>
 #include <pspkernel.h>
 
@@ -30,7 +33,70 @@ size_t AlignedTextureBytes(unsigned width, unsigned height, unsigned pixelBytes)
 {
     return (width * height * pixelBytes + 63u) & ~size_t(63);
 }
+bool ReadEnvironmentTransform(const VehicleLayer& layer, VehicleTexTransform& transform)
+{
+    if (layer.matrixMode != 0) return false;
+    TrophyReader srt(layer.sampler.subspan(8));
+    const float scaleS = std::bit_cast<float>(srt.U32());
+    const float scaleT = std::bit_cast<float>(srt.U32());
+    const float translateS = std::bit_cast<float>(srt.U32());
+    const float translateT = std::bit_cast<float>(srt.U32());
+    const float angle = std::bit_cast<float>(srt.U32());
+    if (!std::isfinite(scaleS) || !std::isfinite(scaleT) ||
+        !std::isfinite(translateS) || !std::isfinite(translateT) || !std::isfinite(angle))
+        return false;
+    transform = VehicleMayaEnvironmentSrt(scaleS, scaleT, angle, translateS, translateT);
+    const float uScale = layer.sampler[2] == 2 ? .5f : 1.0f;
+    const float vScale = layer.sampler[3] == 2 ? .5f : 1.0f;
+    transform.ss *= uScale;
+    transform.st *= uScale;
+    transform.s *= uScale;
+    transform.ts *= vScale;
+    transform.tt *= vScale;
+    transform.t *= vScale;
+    return true;
+}
+
+bool ReadReflection(const VehicleAssets& asset, const VehiclePart& part, VehicleDraw::Reflection& reflection)
+{
+    if (asset.texturePixelBytes != 4 || !DecodeVehicleReflection(part, reflection.material) ||
+        !reflection.material.maskScale || !ReadEnvironmentTransform(part.layers[1], reflection.environment))
+        return false;
+    const auto& layer = part.layers[1];
+    const auto& texture = asset.textures[layer.sampler[0]];
+    reflection.uWrap = layer.sampler[2];
+    reflection.vWrap = layer.sampler[3];
+    reflection.width = Dimension(texture.width, reflection.uWrap);
+    reflection.height = Dimension(texture.height, reflection.vWrap);
+    return reflection.width <= 512 && reflection.height <= 512;
+}
+
 } // namespace
+
+VehicleTexTransform VehicleMayaEnvironmentSrt(float scaleS, float scaleT, float degrees,
+                                              float translateS, float translateT)
+{
+    // NW4R Maya mode, general composition case at 8006BBB0.
+    const float angle = degrees * (std::numbers::pi_v<float> / 180.0f);
+    const float cosine = std::cos(angle), sine = std::sin(angle);
+    const float ss = scaleS * cosine, st = scaleS * sine;
+    const float ts = -scaleT * sine, tt = scaleT * cosine;
+    return {ss, st, -.5f * ss - .5f * st + scaleS * (.5f - translateS),
+            ts, tt,  .5f * ts - .5f * tt + scaleT * (translateT - .5f) + 1.0f};
+}
+
+GuMatrix ComposeVehicleEnvironment(const GuMatrix& normalToUv, const VehicleTexTransform& transform)
+{
+    GuMatrix result = normalToUv;
+    for (unsigned index = 0; index < 16; index += 4) {
+        const float s = normalToUv.columns[index], t = normalToUv.columns[index + 1];
+        result.columns[index] = transform.ss * s + transform.st * t;
+        result.columns[index + 1] = transform.ts * s + transform.tt * t;
+    }
+    result.columns[12] += transform.s;
+    result.columns[13] += transform.t;
+    return result;
+}
 
 size_t VehicleVertexCount(const VehicleAssets& asset)
 {
@@ -44,15 +110,20 @@ size_t VehicleTextureBytes(const VehicleAssets& asset)
 {
     size_t count = 0;
     std::bitset<TextureVariants> texturesSeen;
-    for (const auto& part : std::span(asset.parts).first(asset.partCount)) {
-        const auto& layer = BaseLayer(part);
-        if (layer.sampler.empty()) return 0;
+    const auto includeTexture = [&](const VehicleLayer& layer) {
         const unsigned key = TextureKey(layer);
-        if (texturesSeen[key]) continue;
+        if (texturesSeen[key]) return;
         texturesSeen.set(key);
         const auto& texture = asset.textures[layer.sampler[0]];
         count += AlignedTextureBytes(Dimension(texture.width, layer.sampler[2]),
                                      Dimension(texture.height, layer.sampler[3]), asset.texturePixelBytes);
+    };
+    for (const auto& part : std::span(asset.parts).first(asset.partCount)) {
+        const auto& layer = BaseLayer(part);
+        if (layer.sampler.empty()) return 0;
+        includeTexture(layer);
+        VehicleDraw::Reflection reflection;
+        if (ReadReflection(asset, part, reflection)) includeTexture(part.layers[1]);
     }
     return count;
 }
@@ -61,10 +132,31 @@ bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint8_t> textureSt
 {
     if ((reinterpret_cast<uintptr_t>(textureStorage.data()) & 63u) ||
         draw.vertices.size() != VehicleVertexCount(asset) ||
+        draw.maskVertices.size() != draw.vertices.size() ||
         textureStorage.size() != VehicleTextureBytes(asset)) return false;
 
     auto vertexStorage = draw.vertices;
+    auto maskStorage = draw.maskVertices;
     std::array<const uint8_t*, TextureVariants> prepared{};
+    const unsigned pixelBytes = asset.texturePixelBytes;
+    const auto prepareTexture = [&](const VehicleLayer& layer, unsigned width, unsigned height) {
+        auto& pixels = prepared[TextureKey(layer)];
+        if (pixels) return pixels;
+        const auto& texture = asset.textures[layer.sampler[0]];
+        pixels = textureStorage.data();
+        const unsigned sourceRowBytes = texture.width * pixelBytes;
+        for (unsigned y = 0; y < height; ++y) {
+            const unsigned row = y < texture.height ? y : height - 1 - y;
+            auto* output = textureStorage.data() + y * width * pixelBytes;
+            std::memcpy(output, texture.pixels.data() + row * sourceRowBytes, sourceRowBytes);
+            for (unsigned x = texture.width; x < width; ++x)
+                std::memcpy(output + x * pixelBytes, output + (width - 1 - x) * pixelBytes, pixelBytes);
+        }
+        const size_t bytes = AlignedTextureBytes(width, height, pixelBytes);
+        sceKernelDcacheWritebackRange(textureStorage.data(), bytes);
+        textureStorage = textureStorage.subspan(bytes);
+        return pixels;
+    };
     draw.count = asset.partCount;
     for (unsigned i = 0; i < asset.partCount; ++i) {
         const auto& part = asset.parts[i];
@@ -74,80 +166,177 @@ bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint8_t> textureSt
         const unsigned wrapU = layer.sampler[2], wrapV = layer.sampler[3];
         const unsigned width = Dimension(texture.width, wrapU), height = Dimension(texture.height, wrapV);
         if (width > 512 || height > 512) return false;
-
-        const unsigned pixelBytes = asset.texturePixelBytes;
-        auto& pixels = prepared[TextureKey(layer)];
-        if (!pixels) {
-            pixels = textureStorage.data();
-            const unsigned sourceRowBytes = texture.width * pixelBytes;
-            for (unsigned y = 0; y < height; ++y) {
-                const unsigned row = y < texture.height ? y : height - 1 - y;
-                auto* output = textureStorage.data() + y * width * pixelBytes;
-                std::memcpy(output, texture.pixels.data() + row * sourceRowBytes, sourceRowBytes);
-                for (unsigned x = texture.width; x < width; ++x)
-                    std::memcpy(output + x * pixelBytes, output + (width - 1 - x) * pixelBytes, pixelBytes);
-            }
-            const size_t bytes = AlignedTextureBytes(width, height, pixelBytes);
-            sceKernelDcacheWritebackRange(textureStorage.data(), bytes);
-            textureStorage = textureStorage.subspan(bytes);
-        }
+        const auto* pixels = prepareTexture(layer, width, height);
+        auto& reflection = draw.reflections[i];
+        reflection = {};
+        if (ReadReflection(asset, part, reflection))
+            reflection.pixels = prepareTexture(part.layers[1], reflection.width, reflection.height);
 
         const unsigned count = part.triangles * 3u;
         const unsigned format = pixelBytes == 4 ? GU_PSM_8888 : (texture.alpha ? GU_PSM_4444 : GU_PSM_5650);
         const bool normalCoordinates = layer.sampler[1] == 1;
-        draw.parts[i] = {pixels, width, height, format, count, wrapU, wrapV,
-                         part.cull, normalCoordinates, bool(part.blend)};
-
         const float uScale = wrapU == 2 ? .5f : 1.0f, vScale = wrapV == 2 ? .5f : 1.0f;
-        TrophyReader indices(part.indices), normals(part.normals), uv(layer.uv);
-        for (auto& vertex : vertexStorage.first(count)) {
+        VehicleTexTransform environment;
+        if (normalCoordinates && layer.matrixMode == 0 && !ReadEnvironmentTransform(layer, environment))
+            return false;
+        draw.parts[i] = {pixels, width, height, format, count, wrapU, wrapV,
+                         part.cull, normalCoordinates, bool(part.blend), !part.raster.empty(), environment};
+
+        const auto alpha = part.blend && reflection.pixels &&
+                           reflection.material.finalAlphaSource == VehicleFinalAlpha::Constant
+                           ? reflection.material.finalAlpha : 255u;
+        TrophyReader indices(part.indices), normals(part.normals), uv(layer.uv), raster(part.raster);
+        for (unsigned corner = 0; corner < count; ++corner) {
+            auto& vertex = vertexStorage[corner];
+            const auto rgb = part.raster.empty() ? 0xffffffu : raster.U32() & 0xffffffu;
             const unsigned position = indices.U16() * 12u;
             TrophyReader xyz(part.positions.subspan(position, 12));
             vertex = {normalCoordinates ? 0.0f : std::bit_cast<float>(uv.U32()) * uScale,
                       normalCoordinates ? 0.0f : std::bit_cast<float>(uv.U32()) * vScale,
+                      rgb | alpha << 24,
                       std::bit_cast<float>(normals.U32()), std::bit_cast<float>(normals.U32()),
                       std::bit_cast<float>(normals.U32()), std::bit_cast<float>(xyz.U32()),
                       std::bit_cast<float>(xyz.U32()), std::bit_cast<float>(xyz.U32())};
+            if (reflection.pixels) {
+                maskStorage[corner] = vertex;
+                maskStorage[corner].rgba = 0xffffffffu;
+            }
         }
         vertexStorage = vertexStorage.subspan(count);
+        maskStorage = maskStorage.subspan(count);
     }
     sceKernelDcacheWritebackRange(draw.vertices.data(), draw.vertices.size_bytes());
+    sceKernelDcacheWritebackRange(draw.maskVertices.data(), draw.maskVertices.size_bytes());
     return true;
 }
 
-void DrawVehicleBase(const VehicleDraw& draw, const GuMatrix& normalToUv)
+namespace {
+struct ReflectionSprite {
+    int16_t u, v, x, y, z;
+};
+
+void CullVehiclePart(unsigned cull)
 {
-    alignas(16) ScePspFMatrix4 matrix;
-    static_assert(sizeof(matrix) == sizeof(normalToUv));
-    std::memcpy(&matrix, normalToUv.columns.data(), sizeof(matrix));
-    sceGuSetMatrix(GU_TEXTURE, &matrix);
+    if (cull && cull < 3) {
+        sceGuEnable(GU_CULL_FACE);
+        sceGuFrontFace(cull == 2 ? GU_CCW : GU_CW);
+    } else {
+        sceGuDisable(GU_CULL_FACE);
+    }
+}
+
+void BindTexture(const uint8_t* pixels, unsigned width, unsigned height, unsigned format,
+                 unsigned wrapU, unsigned wrapV)
+{
     sceGuEnable(GU_TEXTURE_2D);
-    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
-    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
-    auto vertices = draw.vertices;
-    for (const auto& part : std::span(draw.parts).first(draw.count)) {
-        if (part.cull && part.cull < 3) {
-            sceGuEnable(GU_CULL_FACE);
-            sceGuFrontFace(part.cull == 2 ? GU_CCW : GU_CW);
-        } else {
-            sceGuDisable(GU_CULL_FACE);
-        }
+    sceGuTexMode(format, 0, 0, GU_FALSE);
+    sceGuTexImage(0, width, height, width, pixels);
+    sceGuTexWrap(wrapU ? GU_REPEAT : GU_CLAMP, wrapV ? GU_REPEAT : GU_CLAMP);
+}
+
+void BindEnvironment(const GuMatrix& normalToUv, const VehicleTexTransform& transform)
+{
+    const auto uvMatrix = ComposeVehicleEnvironment(normalToUv, transform);
+    alignas(16) ScePspFMatrix4 matrix;
+    static_assert(sizeof(matrix) == sizeof(uvMatrix));
+    std::memcpy(&matrix, uvMatrix.columns.data(), sizeof(matrix));
+    sceGuSetMatrix(GU_TEXTURE, &matrix);
+    sceGuTexMapMode(GU_TEXTURE_MATRIX, 0, 0);
+    sceGuTexProjMapMode(GU_NORMALIZED_NORMAL);
+}
+
+void DrawTriangles(std::span<const VehicleGuVertex> vertices)
+{
+    sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_NORMAL_32BITF | GU_VERTEX_32BITF |
+                                 GU_TRANSFORM_3D, vertices.size(), nullptr, vertices.data());
+}
+
+void DrawReflection(const VehicleDraw::Part& part, const VehicleDraw::Reflection& reflection,
+                    std::span<const VehicleGuVertex> vertices, const GuMatrix& normalToUv,
+                    const VehicleGuTarget& target, unsigned alpha)
+{
+    constexpr unsigned rgb = 0x00ffffff;
+    const unsigned scale = (reflection.material.maskScale * alpha + 127u) / 255u;
+    if (!scale) return;
+
+    const auto* reflectionSurface = static_cast<const uint8_t*>(sceGeEdramGetAddr()) + target.reflectionOffset;
+    for (unsigned y = 0; y < target.height; y += VehicleGuTarget::ReflectionRows) {
+        const unsigned rows = std::min(VehicleGuTarget::ReflectionRows, target.height - y);
+        auto* quad = static_cast<ReflectionSprite*>(sceGuGetMemory(2 * sizeof(ReflectionSprite)));
+        quad[0] = {0, 0, 0, int16_t(y), 0};
+        quad[1] = {int16_t(target.width), int16_t(rows), int16_t(target.width), int16_t(y + rows), 0};
+
+        target.BeginScratch(y, rows, false);
+        CullVehiclePart(part.cull);
+
+        // White on both inputs to GU_TFX_BLEND isolates the authored base texture alpha.
+        sceGuEnable(GU_BLEND);
+        sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_FIX, 0, 0);
+        sceGuColor(0xffffffff);
+        sceGuTexEnvColor(rgb);
+        sceGuTexFunc(GU_TFX_BLEND, GU_TCC_RGBA);
+        sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+        sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 0);
+        BindTexture(part.pixels, part.width, part.height, part.format, part.uWrap, part.vWrap);
+        DrawTriangles(vertices);
+
+        sceGuDepthMask(GU_TRUE);
+        sceGuDepthFunc(GU_EQUAL);
+        sceGuBlendFunc(GU_ADD, GU_OTHER_COLOR, GU_FIX, 0, 0);
+        sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+        BindTexture(reflection.pixels, reflection.width, reflection.height, GU_PSM_8888,
+                    reflection.uWrap, reflection.vWrap);
+        BindEnvironment(normalToUv, reflection.environment);
+        DrawTriangles(vertices);
+
+        target.BeginMask(y, rows);
+        DrawTriangles(vertices);
+        target.BeginComposite();
+        sceGuDisable(GU_CULL_FACE);
+        sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, scale * 0x010101u, rgb);
+        sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+        sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 0);
+        BindTexture(reflectionSurface, target.stride, VehicleGuTarget::ReflectionRows, GU_PSM_8888, 0, 0);
+        sceGuTexFlush();
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, nullptr, quad);
+        target.EndComposite();
+    }
+}
+} // namespace
+
+void DrawVehicle(const VehicleDraw& draw, const GuMatrix& normalToUv, const VehicleGuTarget& target)
+{
+    auto remaining = draw.vertices;
+    auto masks = draw.maskVertices;
+    for (unsigned index = 0; index < draw.count; ++index) {
+        const auto& part = draw.parts[index];
+        const auto& reflection = draw.reflections[index];
+        const auto vertices = remaining.first(part.count);
+        remaining = remaining.subspan(part.count);
+        const auto mask = masks.first(part.count);
+        masks = masks.subspan(part.count);
+        if (part.cull == 3) continue;
+        const bool hasReflection = reflection.pixels &&
+                                   reflection.material.finalAlphaSource == VehicleFinalAlpha::Constant;
+        const unsigned alpha = part.blend && hasReflection ? reflection.material.finalAlpha : 255u;
+        CullVehiclePart(part.cull);
         if (part.blend) {
             sceGuEnable(GU_BLEND);
             sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
         } else {
             sceGuDisable(GU_BLEND);
         }
-        sceGuTexMode(part.format, 0, 0, GU_FALSE);
-        sceGuTexImage(0, part.width, part.height, part.width, part.pixels);
-        sceGuTexWrap(part.uWrap ? GU_REPEAT : GU_CLAMP, part.vWrap ? GU_REPEAT : GU_CLAMP);
-        sceGuTexMapMode(part.normalCoordinates ? GU_TEXTURE_MATRIX : GU_TEXTURE_COORDS, 0, 0);
-        if (part.normalCoordinates) sceGuTexProjMapMode(GU_NORMALIZED_NORMAL);
-        if (part.cull != 3)
-            sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_NORMAL_32BITF | GU_VERTEX_32BITF |
-                                         GU_TRANSFORM_3D, part.count, nullptr, vertices.data());
-        vertices = vertices.subspan(part.count);
+        sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+        sceGuTexFunc(part.raster ? GU_TFX_MODULATE : GU_TFX_REPLACE,
+                     hasReflection ? GU_TCC_RGB : GU_TCC_RGBA);
+        BindTexture(part.pixels, part.width, part.height, part.format, part.uWrap, part.vWrap);
+        if (part.normalCoordinates) BindEnvironment(normalToUv, part.environment);
+        else sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 0);
+        DrawTriangles(vertices);
+        if (hasReflection) DrawReflection(part, reflection, mask, normalToUv, target, alpha);
     }
+    sceGuColor(0xffffffff);
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 0);
     sceGuDisable(GU_CULL_FACE);
     sceGuDisable(GU_BLEND);

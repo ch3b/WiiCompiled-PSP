@@ -13,7 +13,8 @@ struct DriverTexture {
 };
 
 struct DriverPart {
-    std::span<const uint8_t> positions, indices, weights, uv;
+    std::span<const uint8_t> positions, indices, normals, weights, uv;
+    std::span<const uint8_t> material, rasterColors, tev, layers;
     unsigned vertices{}, corners{}, texture{}, wrapU{}, wrapV{};
     bool blend = false;
 };
@@ -32,6 +33,7 @@ struct DriverBuffers {
         partCount = skin.meshes;
         if (textureCount > textures.size() || partCount > parts.size()) return false;
         corners = maxVertices = 0;
+        const bool hasRaster = DriverMeshHasRaster(mesh);
         const unsigned pixelBytes = DriverMeshPixelBytes(mesh);
         mesh = mesh.subspan(12);
         for (auto& texture : std::span(textures).first(textureCount)) {
@@ -54,13 +56,22 @@ struct DriverBuffers {
             mesh = mesh.subspan(8);
             part.positions = mesh.first(part.vertices * 12u);
             part.indices = mesh.subspan(part.positions.size(), part.corners * 2u);
+            part.normals = mesh.subspan(part.positions.size() + part.indices.size(), part.corners * 12u);
             mesh = mesh.subspan(part.positions.size() + part.corners * 14u);
+            if (hasRaster) {
+                const size_t stageBytes = mesh[0] * DriverTevStageBytes;
+                part.material = mesh.first(DriverRasterBytes);
+                part.rasterColors = mesh.subspan(DriverRasterBytes, part.corners * 4u);
+                part.tev = mesh.subspan(DriverRasterBytes + part.rasterColors.size(), stageBytes);
+                mesh = mesh.subspan(DriverRasterBytes + part.rasterColors.size() + stageBytes);
+            }
             weights = weights.subspan(4);
             const auto* begin = weights.data();
             for (unsigned vertex = 0; vertex < part.vertices; ++vertex)
                 weights = weights.subspan(1 + 5 * weights[0]);
             part.weights = {begin, weights.data()};
 
+            const auto* layerStart = mesh.data();
             for (unsigned layer = 0; layer < layers; ++layer) {
                 const bool base = mesh[1] == 0;
                 const size_t uvBytes = base ? part.corners * 8u : 0;
@@ -72,6 +83,7 @@ struct DriverBuffers {
                 }
                 mesh = mesh.subspan(28 + uvBytes);
             }
+            part.layers = {layerStart, mesh.data()};
             if (part.uv.empty()) return false;
             corners += part.corners;
             if (part.vertices > maxVertices) maxVertices = part.vertices;

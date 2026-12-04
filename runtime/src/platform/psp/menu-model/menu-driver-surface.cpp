@@ -1,5 +1,6 @@
 #include <algorithm>
 #include "menu-driver-preview.h"
+#include "menu-driver-lights.h"
 #include "menu-vehicle-preview.h"
 #include <cmath>
 #include "../menu-trophy/menu-preview-camera.h"
@@ -14,7 +15,13 @@ constexpr unsigned DisplayStride = 512, DisplayWidth = 480, DisplayHeight = 272;
 constexpr size_t ColorOffset = 2 * DisplayStride * DisplayHeight * 4;
 constexpr size_t DepthOffset = ColorOffset + Side * Side * 4;
 constexpr size_t CardOffset = DepthOffset + Side * Side * 2;
-static_assert(CardOffset + VehiclePreview::CardAtlasWidth * VehiclePreview::CardAtlasHeight * 4 <= 2 * 1024 * 1024);
+constexpr size_t ReflectionOffset = CardOffset + VehiclePreview::CardAtlasWidth * VehiclePreview::CardAtlasHeight * 4;
+constexpr unsigned CardColumns = VehiclePreview::CardAtlasWidth / VehiclePreview::CardWidth;
+static_assert(VehiclePreview::CardCount % CardColumns == 0);
+constexpr size_t ScratchDepthOffset = CardOffset + VehiclePreview::CardCount / CardColumns *
+                                      VehiclePreview::CardHeight * VehiclePreview::CardAtlasWidth * 4;
+static_assert(ScratchDepthOffset + Side * VehicleGuTarget::ReflectionRows * 2 <= ReflectionOffset);
+static_assert(ReflectionOffset + Side * VehicleGuTarget::ReflectionRows * 4 <= 2 * 1024 * 1024);
 
 struct SpriteVertex {
     float u, v;
@@ -104,10 +111,9 @@ bool VehiclePreview::CacheCard(unsigned slot, const WiiViewMatrix& transform,
                                unsigned captureWidth, unsigned captureHeight, void* menuBuffer) const
 {
     constexpr unsigned columns = CardAtlasWidth / CardWidth;
-    constexpr unsigned slots = columns * (CardAtlasHeight / CardHeight);
     const float squaredScale = transform[0] * transform[0] + transform[1] * transform[1] +
                                transform[2] * transform[2];
-    if (slot >= slots || !captureWidth || !captureHeight || !draw_.count ||
+    if (slot >= CardCount || !captureWidth || !captureHeight || !draw_.count ||
         !(squaredScale > 0 && std::isfinite(squaredScale))) return false;
     constexpr float focal = 2.41421356f * 456.0f;
     const auto projection = ConvertWiiProjection({
@@ -126,7 +132,7 @@ bool VehiclePreview::CacheCard(unsigned slot, const WiiViewMatrix& transform,
     SetMatrix(GU_PROJECTION, projection);
     SetMatrix(GU_VIEW, view);
     SetMatrix(GU_MODEL, ConvertWiiView(transform));
-    Draw(normalToUv);
+    Draw(normalToUv, {ColorOffset, DepthOffset, ReflectionOffset, ScratchDepthOffset, Side, CardWidth, CardHeight});
     RestoreMenuSurface(menuBuffer);
     sceGuCopyImage(GU_PSM_8888, 0, 0, CardWidth, CardHeight, Side,
                   static_cast<uint8_t*>(sceGeEdramGetAddr()) + ColorOffset,
@@ -156,7 +162,12 @@ bool DriverPreview::DrawCharacter(unsigned ticks, bool confirmed, void* menuBuff
     const unsigned clip = confirmed ? 1 : 0;
     const unsigned frames = Frames(clip);
     const unsigned frame = confirmed ? std::min(ticks, frames - 1) : ticks % frames;
-    return DrawModelSurface([&] { return Draw(clip, frame); }, model, view, centerCrop, menuBuffer,
+    const auto* lights = DriverLightMaps::PreRace();
+    constexpr VehicleGuTarget target{ColorOffset, DepthOffset, ReflectionOffset, ScratchDepthOffset, Side, Side, Side};
+    constexpr GuMatrix normalToUv{{.5f,0,0,0, 0,-.5f,0,0, 0,0,0,0, .5f,.5f,1,1}};
+    return DrawModelSurface([&] {
+        return DrawDriverBase(model_, draw_, clip, frame, lights, &target, &normalToUv);
+    }, model, view, centerCrop, menuBuffer,
                              left, top, 256.0f * 480.0f / 832.0f, 256.0f * 272.0f / 456.0f, 255);
 }
 bool DriverPreview::DrawSeated(VehiclePreview& vehicle, unsigned ticks, bool left, void* menuBuffer)
@@ -193,10 +204,14 @@ bool DriverPreview::DrawSeated(VehiclePreview& vehicle, unsigned ticks, bool lef
     const float anchorY = left ? 60.0f : 45.0f;
     const float x = (416.0f + anchorX * 832.0f / 608.0f - 128.0f) * 480.0f / 832.0f;
     const float y = (228.0f - anchorY - 128.0f) * 272.0f / 456.0f;
+    constexpr VehicleGuTarget target{ColorOffset, DepthOffset, ReflectionOffset, ScratchDepthOffset, Side, Side, Side};
+    // The authored Character, Vehicle, Drift and Cup pages share these maps.
+    const auto* lights = DriverLightMaps::PreRace();
     return DrawModelSurface([&] {
-        vehicle.Draw(normalToUv);
+        vehicle.Draw(normalToUv, target);
         SetMatrix(GU_MODEL, riderRoot);
-        return DrawPose(clip->matrices, clip->frames, vehicle.Clips().bones, ticks % clip->frames);
+        return DrawPose(clip->matrices, clip->frames, vehicle.Clips().bones, ticks % clip->frames,
+                        lights, target, normalToUv);
     }, kartRoot, view, projection, menuBuffer, x, y, 256.0f * 480.0f / 832.0f,
        256.0f * 272.0f / 456.0f, 255);
 }

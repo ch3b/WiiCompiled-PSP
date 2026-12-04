@@ -9,6 +9,33 @@ tools = runpy.run_path(str(Path(__file__).resolve().parents[1] / "native-course"
 np = tools["np"]
 
 
+def character_raster(model_material, geometry, indices, np):
+    stages = [stage for stage in model_material.shader.stages if stage.enabled]
+    if not 0 < len(stages) <= 16 or len(model_material.lightChannels) != 1 or not geometry.colors:
+        raise ValueError(f"unexpected Character raster source in {geometry.name}")
+    channel = model_material.lightChannels[0]
+    vertex_colors = np.asarray(geometry.colors.rgba_colors[geometry.colors.face_indices], dtype=np.uint8)
+    assert vertex_colors.shape == (*indices.shape, 4)
+    raster = bytearray((len(stages), model_material.textureMatrixMode, 0, 0))
+    for control in (channel.colorLightControl, channel.alphaLightControl):
+        bits = (control.materialSourceVertex | control.enabled << 1 | control.light0123 << 2 |
+                control.ambientSourceVertex << 6 | control.diffuseFunction << 7 |
+                control.attenuationEnabled << 9 | control.attenuationFunction << 10 |
+                control.light4567 << 11)
+        raster.extend(struct.pack("<I", bits))
+    raster.extend(bytes((*channel.materialColor, *channel.ambientColor)))
+    raster.extend(struct.pack("<12h16B", *(c for color in model_material.colors for c in color),
+                              *(c for color in model_material.constant_colors for c in color)))
+    raster.extend(vertex_colors.tobytes())
+    for stage in stages:
+        raster.extend(bytes(getattr(stage, field) for field in (
+            "coord_id", "map_id", "raster_color", "constant", "sel_a", "sel_b", "sel_c", "sel_d",
+            "bias", "oper", "clamp", "scale", "dest", "constant_a", "sel_a_a", "sel_b_a",
+            "sel_c_a", "sel_d_a", "bias_a", "oper_a", "clamp_a", "scale_a", "dest_a",
+            "texture_swap_sel", "raster_swap_sel")))
+    return raster
+
+
 def pack(source, decoder, output):
     output.mkdir(parents=True, exist_ok=True)
     drivers = tools["EXTRACT"](source / "Assets/DATA/files/Scene/Model/Driver.szs")
@@ -27,7 +54,7 @@ def pack(source, decoder, output):
             resource = tools["Brres"](str(path))
             model = resource.models[0]
             texture_ids = {tex.name: i for i, tex in enumerate(resource.textures)}
-            body = bytearray(struct.pack("<8s4B", b"WCMMESH2", ident, len(resource.textures),
+            body = bytearray(struct.pack("<8s4B", b"WCMMESH3", ident, len(resource.textures),
                                          len(model.objects), len(model.bones)))
             for texture in resource.textures:
                 image = tools["decode"](texture, decoder, work)
@@ -48,6 +75,7 @@ def pack(source, decoder, output):
                 body.extend(positions.astype("<f4").tobytes())
                 body.extend(indices.astype("<u2").tobytes())
                 body.extend(normals.astype("<f4").tobytes())
+                body.extend(character_raster(polygon.material, geom, indices, np))
                 for layer in layers:
                     assert layer.map_mode in (0, 1)
                     body.extend(struct.pack("<8B5f", texture_ids[layer.name], layer.map_mode,

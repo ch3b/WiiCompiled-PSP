@@ -40,6 +40,37 @@ def menu_pose(driver, vehicle):
     return y + height_offsets[driver], z, model_values[scale_index]
 
 
+def base_raster_colors(material, stage, geometry, indices):
+    # GX CPREV = TEXC * RASC, with identity channel swizzles and no RGB addend.
+    recipe = (stage.coord_id, stage.map_id, stage.raster_color,
+              stage.sel_a, stage.sel_b, stage.sel_c, stage.sel_d, stage.bias,
+              stage.oper, stage.clamp, stage.scale, stage.dest,
+              stage.texture_swap_sel, stage.raster_swap_sel)
+    if recipe[:6] != (0, 0, 0, 15, 8, 10) or recipe[7:] != (0, 0, 1, 0, 0, 0, 0):
+        return b""
+    if recipe[6] != 15 and (recipe[6] != 4 or any(material.colors[1][:3])):
+        return b""
+    if len(material.lightChannels) != 1:
+        return b""
+    light = material.lightChannels[0]
+    channel = light.colorLightControl
+    # The supplied MDL0 channel has no resolved static lamps here.
+    if channel.enabled and (channel.light0123 or channel.light4567 or channel.ambientSourceVertex):
+        return b""
+    if channel.materialSourceVertex:
+        if not geometry.colors:
+            raise ValueError(f"missing raster colors in {geometry.name}")
+        colors = np.asarray(geometry.colors.rgba_colors[geometry.colors.face_indices], dtype=np.uint16)
+    else:
+        colors = np.broadcast_to(np.asarray(light.materialColor, dtype=np.uint16), (*indices.shape, 4))
+    assert colors.shape == (*indices.shape, 4)
+    if channel.enabled:
+        colors = (colors * np.asarray(light.ambientColor, dtype=np.uint16) + 127) // 255
+    rgba = colors.astype(np.uint8, copy=True)
+    rgba[..., 3] = 255
+    return rgba.tobytes()
+
+
 output.mkdir(parents=True, exist_ok=True)
 
 with TemporaryDirectory() as scratch:
@@ -78,13 +109,16 @@ with TemporaryDirectory() as scratch:
                     assert uv.shape == (*indices.shape, 2) and np.isfinite(uv).all()
                     layer_data += uv.astype("<f4").tobytes()
                 layers.append(layer_data)
-            part = bytearray(struct.pack("<HHBBBB", len(vertices), len(indices), len(layers), len(stages),
+            raster = base_raster_colors(material, stages[0], geometry, indices)
+            stage_field = len(stages) | (0x80 if raster else 0)
+            part = bytearray(struct.pack("<HHBBBB", len(vertices), len(indices), len(layers), stage_field,
                                          material.cullmode, bool(material.blend_enabled)))
             part.extend(struct.pack("<12h16B", *(c for color in material.colors for c in color),
                                     *(c for color in material.constant_colors for c in color)))
             part.extend(vertices.astype("<f4").tobytes())
             part.extend(indices.astype("<u2").tobytes())
             part.extend(normals.astype("<f4").tobytes())
+            part.extend(raster)
             part.extend(b"".join(layers))
             for stage in stages:
                 part.extend(bytes(getattr(stage, field) for field in (
@@ -94,7 +128,7 @@ with TemporaryDirectory() as scratch:
                     "texture_swap_sel", "raster_swap_sel")))
             parts.append(part)
         with filename.open("wb") as out:
-            out.write(struct.pack("<8sHHI3f", b"WCMKART3", len(textures), len(parts), 0, *placement))
+            out.write(struct.pack("<8sHHI3f", b"WCMKART4", len(textures), len(parts), 0, *placement))
             for texture in resource.textures:
                 image = course["decode"](texture, decoder, scratch)
                 w, h = image.size

@@ -13,7 +13,11 @@ public:
                    unsigned captureWidth, unsigned captureHeight, void* menuBuffer) const;
     static const void* CardTexels();
     static constexpr unsigned CardAtlasWidth = 512, CardAtlasHeight = 256, CardWidth = 128, CardHeight = 64;
-    void Draw(const GuMatrix& normalToUv) const { DrawVehicleBase(draw_, normalToUv); }
+    static constexpr unsigned CardCount = 12;
+    void Draw(const GuMatrix& normalToUv, const VehicleGuTarget& target) const
+    {
+        DrawVehicle(draw_, normalToUv, target);
+    }
     const VehicleClips& Clips() const { return clips_; }
     const VehicleClips::Clip* WaitClip() const;
     const VehicleAssets::Placement* Placement() const { return hasPlacement_ ? &placement_ : nullptr; }

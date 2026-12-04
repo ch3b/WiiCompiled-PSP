@@ -13,7 +13,7 @@ struct VehicleLayer {
 
 struct VehiclePart {
     unsigned vertices{}, triangles{}, layerCount{}, stageCount{}, cull{}, blend{};
-    TrophyBytes registers, positions, indices, normals, tev;
+    TrophyBytes registers, positions, indices, normals, raster, tev;
     std::array<VehicleLayer, 8> layers;
 };
 
@@ -34,10 +34,13 @@ struct VehicleAssets {
     bool Read(TrophyBytes bytes)
     {
         TrophyReader mesh(bytes);
-        const bool hasMatrixMode = bytes.size() >= 8 && !std::memcmp(bytes.data(), "WCMKART3", 8);
+        const bool hasRaster = bytes.size() >= 8 && !std::memcmp(bytes.data(), "WCMKART4", 8);
+        const bool hasMatrixMode = hasRaster ||
+                                   (bytes.size() >= 8 && !std::memcmp(bytes.data(), "WCMKART3", 8));
         hasPlacement = hasMatrixMode ||
                        (bytes.size() >= 8 && !std::memcmp(bytes.data(), "WCMKART2", 8));
-        if (!mesh.Magic(hasMatrixMode ? "WCMKART3" : hasPlacement ? "WCMKART2" : "WCMKART1"))
+        if (!mesh.Magic(hasRaster ? "WCMKART4" : hasMatrixMode ? "WCMKART3" :
+                        hasPlacement ? "WCMKART2" : "WCMKART1"))
             return false;
         texturePixelBytes = hasMatrixMode ? 4 : 2;
         textureCount = mesh.U16();
@@ -64,7 +67,9 @@ struct VehicleAssets {
             part.vertices = mesh.U16();
             part.triangles = mesh.U16();
             part.layerCount = mesh.U8();
-            part.stageCount = mesh.U8();
+            const unsigned stageField = mesh.U8();
+            const bool partHasRaster = hasRaster && (stageField & 0x80);
+            part.stageCount = partHasRaster ? stageField & 0x7f : stageField;
             part.cull = mesh.U8();
             part.blend = mesh.U8();
             if (!part.vertices || !part.triangles || part.layerCount > part.layers.size() ||
@@ -75,6 +80,8 @@ struct VehicleAssets {
             const unsigned corners = part.triangles * 3u;
             part.indices = mesh.Take(corners * 2u);
             part.normals = mesh.Take(corners * 12u);
+            part.raster = partHasRaster ? mesh.Take(corners * 4u) : TrophyBytes{};
+            if (partHasRaster && part.raster.empty()) return false;
             TrophyReader indices(part.indices);
             for (unsigned corner = 0; corner < corners; ++corner) {
                 if (indices.U16() >= part.vertices) return false;
