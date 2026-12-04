@@ -33,6 +33,8 @@ public:
         read_.store(0, std::memory_order_relaxed);
         write_.store(0, std::memory_order_relaxed);
         age_ = 0;
+        peak_.store(0, std::memory_order_relaxed);
+        outputError_.store(0, std::memory_order_relaxed);
         for (auto& player : players_) player = {};
         for (auto& cue : rendered_) cue.store(0, std::memory_order_relaxed);
         channel_ = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, Frames, PSP_AUDIO_FORMAT_STEREO);
@@ -80,6 +82,9 @@ public:
     {
         return cue < rendered_.size() ? rendered_[cue].load(std::memory_order_relaxed) : 0;
     }
+
+    unsigned OutputPeak() const { return peak_.load(std::memory_order_relaxed); }
+    int OutputError() const { return outputError_.load(std::memory_order_relaxed); }
 
     void Stop()
     {
@@ -175,7 +180,9 @@ private:
 
     int Output()
     {
-        alignas(64) std::array<int16_t, Frames * 2> out{}, voice{};
+        alignas(64) std::array<std::array<int16_t, Frames * 2>, 2> buffers{};
+        std::array<int16_t, Frames * 2> voice{};
+        unsigned bufferIndex = 0, peak = 0;
         std::array<int, Frames * 2> sum{};
         while (running_.load(std::memory_order_acquire)) {
             auto read = read_.load(std::memory_order_relaxed);
@@ -198,12 +205,25 @@ private:
                     audible[slot] |= value != 0;
                 }
             }
-            for (unsigned i = 0; i < out.size(); ++i)
-                out[i] = int16_t(std::clamp(sum[i], -32768, 32767));
+            // Keep the submitted buffer intact while the next block is mixed.
+            auto& out = buffers[bufferIndex];
+            unsigned blockPeak = 0;
+            for (unsigned i = 0; i < out.size(); ++i) {
+                const int sample = std::clamp(sum[i], -32768, 32767);
+                out[i] = int16_t(sample);
+                blockPeak = std::max(blockPeak, unsigned(std::abs(sample)));
+            }
+            sceKernelDcacheWritebackRange(out.data(), sizeof(out));
             const auto result = sceAudioOutputBlocking(channel_, PSP_AUDIO_VOLUME_MAX, out.data());
             if (result < 0) {
+                outputError_.store(result, std::memory_order_relaxed);
                 running_.store(false, std::memory_order_release);
                 return result;
+            }
+            bufferIndex ^= 1;
+            if (blockPeak > peak) {
+                peak = blockPeak;
+                peak_.store(peak, std::memory_order_relaxed);
             }
             for (unsigned slot = 0; slot < players_.size(); ++slot) {
                 auto& current = players_[slot];
@@ -228,7 +248,8 @@ private:
     std::array<Slot, PlayerCount> players_{};
     std::array<std::atomic<unsigned>, 296> rendered_{};
     std::array<Event, 32> pending_{};
-    std::atomic<unsigned> read_{0}, write_{0};
+    std::atomic<unsigned> read_{0}, write_{0}, peak_{0};
+    std::atomic<int> outputError_{0};
     std::atomic<bool> running_{false};
     unsigned age_ = 0;
     int thread_ = -1, channel_ = -1;

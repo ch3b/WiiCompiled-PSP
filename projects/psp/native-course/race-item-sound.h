@@ -21,10 +21,15 @@ public:
             !Read("audio-roulette-instruments.psp", rouletteInstruments_) ||
             !Read("audio-roulette-waves.psp", rouletteWaves_) ||
             !Read("audio-item-spatial.psp", spatial_) || spatial_.size() != 296 * 3 ||
-            !streamedWaves_.Open("audio-item-stream.psp") || !table_.Bind(envelope_)) return false;
+            !streamedWaves_.Open("audio-item-stream.psp") || !table_.Bind(envelope_)) {
+            RaceLog("item-audio unavailable: resource missing or invalid\n");
+            return false;
+        }
         banks_[0] = {0x59, instruments_, waves_, streamedWaves_.Source()};
         banks_[1] = {0x2b0, rouletteInstruments_, rouletteWaves_};
-        return device_.Start(sequences_, banks_, table_);
+        const bool ready = device_.Start(sequences_, banks_, table_);
+        if (!ready) RaceLog("item-audio unavailable: output worker failed to start\n");
+        return ready;
     }
 
     void SetListener(ScePspFVector3 eye, ScePspFVector3 right, ScePspFVector3 forward)
@@ -58,8 +63,17 @@ public:
 
     void ReportRendered()
     {
+        const unsigned peak = device_.OutputPeak();
+        if (peak > reportedPeak_) {
+            reportedPeak_ = peak;
+            RaceLog("item-audio pcm-peak=%u full-scale=32768\n", peak);
+        }
+        if (const int error = device_.OutputError(); error && !reportedOutputError_) {
+            reportedOutputError_ = true;
+            RaceLog("item-audio output-error=%08x\n", unsigned(error));
+        }
         for (const unsigned cue : {226u, 227u, 244u, 247u, 248u, 249u, 250u, 251u, 256u, 257u, 259u, 260u, 261u, 263u, 265u, 266u,
-                                   268u, 269u, 270u, 271u, 272u, 273u, 274u, 275u, 276u, 278u, 282u, 283u, 284u, 285u, 286u, 287u, 288u, 289u, 290u, 291u, 292u, 293u, 294u, 295u}) {
+                                   268u, 269u, 270u, 271u, 272u, 273u, 274u, 275u, 276u, 278u, 279u, 282u, 283u, 284u, 285u, 286u, 287u, 288u, 289u, 290u, 291u, 292u, 293u, 294u, 295u}) {
             const auto count = device_.RenderedCues(cue);
             if (count == reported_[cue]) continue;
             reported_[cue] = count;
@@ -108,6 +122,8 @@ private:
     EnvelopeTable table_;
     std::array<Device::Bank, 2> banks_{};
     std::array<unsigned, 296> reported_{};
+    unsigned reportedPeak_ = 0;
+    bool reportedOutputError_ = false;
     StreamedWaves streamedWaves_;
     Device device_;
 };
