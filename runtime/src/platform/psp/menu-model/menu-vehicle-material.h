@@ -4,12 +4,13 @@
 
 namespace PspMenuPreview {
 enum class VehicleFinalAlpha { Constant, BaseMask };
+enum class VehicleReflectionStrength : uint8_t { BaseAlpha, Constant, Raster };
 
 struct VehicleReflectionMaterial {
     uint8_t maskScale{};
     uint8_t finalAlpha{};
     VehicleFinalAlpha finalAlphaSource{};
-    bool constantStrength{};
+    VehicleReflectionStrength strength{};
 };
 
 // The authored material keeps stage 0 alpha as the mask for additive stage 1.
@@ -42,8 +43,18 @@ inline bool DecodeVehicleReflection(const VehiclePart& part, VehicleReflectionMa
     // The authored vertex/constant base color is already in the raster stream.
     if (!part.blend && !part.raster.empty() &&
         same(environment.subspan(4, 9), std::to_array<uint8_t>({15,8,14,0,0,0,1,0,0}))) {
-        material.constantStrength = true;
+        material.strength = VehicleReflectionStrength::Constant;
         return constantAlpha(environment[3], material.maskScale);
+    }
+
+    // Both stages address the same authored raster channel. TEV swaps the
+    // multiplicands in some materials without changing the result.
+    if (!part.blend && !part.raster.empty() && base[2] == environment[2] &&
+        (same(environment.subspan(4, 9), std::to_array<uint8_t>({15,8,10,0,0,0,1,0,0})) ||
+         same(environment.subspan(4, 9), std::to_array<uint8_t>({15,10,8,0,0,0,1,0,0})))) {
+        material.strength = VehicleReflectionStrength::Raster;
+        material.maskScale = 255;
+        return true;
     }
 
     const bool lerpUsesMask = environment[5] == 8 && environment[6] == 1;

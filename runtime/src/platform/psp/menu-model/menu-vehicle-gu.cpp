@@ -211,7 +211,8 @@ bool PrepareVehicleDraw(const VehicleAssets& asset, std::span<uint8_t> textureSt
                       std::bit_cast<float>(xyz.U32()), std::bit_cast<float>(xyz.U32())};
             if (reflection.pixels) {
                 maskStorage[corner] = vertex;
-                maskStorage[corner].rgba = 0xffffffffu;
+                maskStorage[corner].rgba = reflection.material.strength == VehicleReflectionStrength::Raster
+                    ? rgb | 0xff000000u : 0xffffffffu;
             }
         }
         vertexStorage = vertexStorage.subspan(count);
@@ -292,9 +293,9 @@ void DrawReflection(const VehicleDraw::Part& part, const VehicleDraw::Reflection
         CullVehiclePart(part.cull);
 
         sceGuColor(0xffffffff);
-        if (reflection.material.constantStrength) {
-            // White in the scratch target leaves the environment RGB
-            // unmodulated until the authored constant is applied below.
+        if (reflection.material.strength != VehicleReflectionStrength::BaseAlpha) {
+            // The scratch vertices supply the authored raster tint, or white
+            // when the reflection uses the constant applied below.
             sceGuDisable(GU_TEXTURE_2D);
             sceGuDisable(GU_BLEND);
         } else {
