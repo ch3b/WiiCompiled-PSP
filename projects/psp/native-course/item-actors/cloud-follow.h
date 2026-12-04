@@ -6,6 +6,30 @@
 
 namespace KartItem {
 
+class CloudOwnerMotion {
+public:
+    void Reset(Banana::Vector position)
+    {
+        previous_ = position;
+        displacement_ = {};
+    }
+
+    void Update(Banana::Vector position)
+    {
+        // Item::Player::Update at 80797A38 subtracts the previous position
+        // before saving the current position for the next update.
+        displacement_ = {position.x - previous_.x, position.y - previous_.y,
+                         position.z - previous_.z};
+        previous_ = position;
+    }
+
+    Banana::Vector Displacement() const { return displacement_; }
+
+private:
+    Banana::Vector previous_{};
+    Banana::Vector displacement_{};
+};
+
 class CloudFollow {
 public:
     void Spawn(Banana::Vector point)
@@ -43,12 +67,14 @@ public:
 
         bobVelocity_ = bobVelocity_ * .93f - .02f * bob_;
         bob_ += bobVelocity_;
-        Banana::Vector destination{
+        const float height = (target.offlineSplit ? 295.f : 365.f) - target.hopHeight;
+        // 807AF8B8 adds the height to the kart first. 807AF910 then adds
+        // Link's displacement, with a single-precision rounding at each add.
+        const Banana::Vector destination{
             target.kartPosition.x + target.trackDisplacement.x,
-            target.kartPosition.y + target.trackDisplacement.y,
+            (target.kartPosition.y + height) + target.trackDisplacement.y,
             target.kartPosition.z + target.trackDisplacement.z,
         };
-        destination.y += (target.offlineSplit ? 295.f : 365.f) - target.hopHeight;
         const float vertical = std::min({verticalRamp_, horizontalRamp_, .3f});
         const float horizontal = std::max(horizontalRamp_, std::min(verticalRamp_, .4f));
         tracked_.x += horizontal * (destination.x - tracked_.x);

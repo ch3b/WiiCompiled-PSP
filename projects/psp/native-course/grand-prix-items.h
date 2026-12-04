@@ -230,6 +230,7 @@ private:
 #if MKW_PSP_CLOUD_BATCH
     KartItem::ThunderCloudClock cloudClock_{};
     KartItem::CloudFollow cloudFollow_;
+    std::array<KartItem::CloudOwnerMotion, PositionCount> cloudOwnerMotion_{};
     Banana::Vector cloudPosition_{};
     unsigned cloudVisualTick_ = 0;
     unsigned cloudOwner_ = KartItem::NoRacer;

@@ -196,6 +196,13 @@ bool GrandPrixItems::Load()
 #endif
     LoadItemRoute();
     racerCount_ = std::min<unsigned>(System::RaceConfig::Instance()->raceScenario().playerCount, PositionCount);
+#if MKW_PSP_CLOUD_BATCH
+    const auto* karts = Kinoko::Kart::KartObjectManager::Instance();
+    for (unsigned index = 0; index < racerCount_; ++index) {
+        const auto& position = karts->object(index)->pos();
+        cloudOwnerMotion_[index].Reset({position.x, position.y, position.z});
+    }
+#endif
     constexpr unsigned TableBytes = 2 + PositionCount * ItemCount;
     const unsigned tableCount = racerCount_ > 1 ? 2 : 1;
     if (!data || bytes < 1 + tableCount * TableBytes || data[0] < tableCount) return false;
@@ -410,6 +417,13 @@ void GrandPrixItems::Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsig
 #endif
 #if MKW_PSP_CLOUD_BATCH
     UpdateCloud(raceMs);
+    // Item::Manager::Update (80799850) updates holders before Item::Player,
+    // so each Cloud update uses the displacement saved on the previous tick.
+    const auto* cloudKarts = Kinoko::Kart::KartObjectManager::Instance();
+    for (unsigned index = 0; index < racerCount_; ++index) {
+        const auto& position = cloudKarts->object(index)->pos();
+        cloudOwnerMotion_[index].Update({position.x, position.y, position.z});
+    }
 #endif
     for (unsigned index = 0; index < racerCount_; ++index) {
         if (!racers[index]) continue;
@@ -890,9 +904,10 @@ void GrandPrixItems::UpdateCloud(unsigned raceMs)
     auto& kart = *Kinoko::Kart::KartObjectManager::Instance()->object(cloudOwner_);
     const auto cues = cloudClock_.Tick();
     const auto& point = kart.pos();
-    cloudPosition_ = cloudFollow_.Step({{point.x, point.y, point.z}, {},
-                                      kart.move()->hopPosY(), false, kart.status().onBit(Kinoko::Kart::eStatus::InCannon)},
-                                      cloudClock_.age);
+    cloudPosition_ = cloudFollow_.Step({
+        {point.x, point.y, point.z}, cloudOwnerMotion_[cloudOwner_].Displacement(),
+        kart.move()->hopPosY(), false, kart.status().onBit(Kinoko::Kart::eStatus::InCannon),
+    }, cloudClock_.age);
     ++cloudVisualTick_;
     if (cues.warningDue && sound_)
         sound_(soundContext_, 291, cloudOwner_, &cloudPosition_); // 807B021C
