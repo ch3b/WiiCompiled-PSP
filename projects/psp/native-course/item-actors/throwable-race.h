@@ -131,6 +131,14 @@ public:
         }
     }
 
+    bool HasContacts() const
+    {
+        return std::any_of(entries_.begin(), entries_.end(), [](const auto& entry) {
+            return entry.phase == Phase::Blast ||
+                   (entry.phase != Phase::Free && entry.objectId == FakeBoxObject && !entry.contactUpdateFlags);
+        });
+    }
+
     // Normal GP FIB uses the shared hull query and queues local removal
     // after an accepted result from Kart::Collision::HandleFibCollision.
     template <class CheckHull, class HitKart>

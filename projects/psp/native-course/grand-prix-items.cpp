@@ -438,7 +438,7 @@ void GrandPrixItems::Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsig
         rouletteSoundActive_ = rolling;
     }
 #if MKW_PSP_SHELL_KART_HULL
-    if (bananaActorsLoaded_) {
+    if (bananaActorsLoaded_ && bananas_.HasPlacedContacts()) {
         for (unsigned index = 0; index < racerCount_; ++index) {
             if (!racers[index]) continue;
             bananas_.ResolvePlacedContacts(*racers[index], index, raceMs, KartItem::CheckNativeContact,
@@ -506,6 +506,7 @@ void GrandPrixItems::UpdateShells(std::span<Kinoko::Kart::KartObject* const> rac
         if (slots_[index].shellTripleActive && !shellHolder_.Tethered(index)) slots_[index] = {};
     }
 #if MKW_PSP_SHELL_KART_HULL
+    if (!shellHolder_.HasLaunchedContacts()) return;
     for (unsigned index = 0; index < racers.size(); ++index) {
         if (!racers[index]) continue;
         auto& kart = *racers[index];
@@ -571,6 +572,7 @@ void GrandPrixItems::UpdateThrowables(std::span<Kinoko::Kart::KartObject* const>
         });
     }
 #if MKW_PSP_SHELL_KART_HULL
+    if (!throwables_.HasContacts()) return;
     for (unsigned target = 0; target < racers.size(); ++target) {
         auto* kart = racers[target];
         if (!kart) continue;

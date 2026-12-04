@@ -346,6 +346,13 @@ public:
                 double(actor->launch.flight.velocity.y),double(actor->launch.flight.velocity.z));
     }
 
+    bool HasPlacedContacts() const
+    {
+        return std::any_of(actors_.begin(), actors_.end(), [](const auto& actor) {
+            return actor.status == StatusActor::Placed && !(actor.launch.flags & 0xc0u);
+        });
+    }
+
     template <class CheckContact, class StartSpin>
     void ResolvePlacedContacts(KartObject& kart, unsigned target, unsigned raceMs,
                                CheckContact checkContact, StartSpin startSpin)

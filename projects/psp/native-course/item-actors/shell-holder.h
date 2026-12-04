@@ -137,6 +137,15 @@ public:
         }
     }
 
+    bool HasLaunchedContacts() const
+    {
+        for (const auto& pool : pools_)
+            if (std::any_of(pool.begin(), pool.end(), [](const auto& entry) {
+                return entry.phase == Phase::Launched && !(entry.actor.movement.wall.flags & 0xc0u);
+            })) return true;
+        return false;
+    }
+
     // Local item contact latches removal for the following Obj update.
     template <class CheckContact, class ApplyHit>
     void ResolveLaunchedContacts(unsigned target, CheckContact checkContact, ApplyHit applyHit)
