@@ -1099,6 +1099,22 @@ ScePspFMatrix4 KinokoDrive::Model(unsigned player) const
             {pose[0, 3] * WiiToPsp, pose[1, 3] * WiiToPsp, pose[2, 3] * WiiToPsp, 1}};
 }
 
+#if MKW_PSP_BULLET_BATCH
+ScePspFMatrix4 KinokoDrive::BulletModel(unsigned player) const
+{
+    const auto* kart = Kart::KartObjectManager::Instance()->object(player);
+    auto model = Model(player);
+    const auto up = courseItems_.BulletModelUp(player);
+    // 8059BE8C uses the full physics rotation but offsets the model
+    // origin by the difference from the vehicle BSP's initial height.
+    const float offset = (150.f - kart->bsp().initialYPos) * WiiToPsp;
+    model.w.x += up.x * offset;
+    model.w.y += up.y * offset;
+    model.w.z += up.z * offset;
+    return model;
+}
+#endif
+
 ScePspFMatrix4 KinokoDrive::Wheel(unsigned index, unsigned player) const
 {
     const auto* kart = Kart::KartObjectManager::Instance()->object(player);

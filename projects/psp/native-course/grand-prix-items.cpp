@@ -1237,6 +1237,8 @@ bool GrandPrixItems::UseBullet(Kinoko::Kart::KartObject& kart, unsigned racer, u
 
     const auto point = racerRoutes_.Sample(racer).point;
     if (!bullet.Start(itemRoute_, point, places_[racer], racerCount_)) return false;
+    const auto& up = kart.move()->smoothedUp();
+    bullet.modelUp = {up.x, up.y, up.z};
 
     UpdateBullet(kart, racer, raceMs);
     if (sound_) sound_(soundContext_, 282, racer, nullptr); // Killer::Activate, 8059B7B8.
@@ -1307,6 +1309,12 @@ void GrandPrixItems::UpdateBullet(Kinoko::Kart::KartObject& kart, unsigned racer
     }
 
     ++bullet.visualTick;
+    // Killer::Init (8059BE8C) smooths the up vector before computing
+    // the separate body model matrix. This state advances once per race tick.
+    const auto& up = kart.move()->smoothedUp();
+    const Banana::Vector kartUp{up.x, up.y, up.z};
+    const auto filtered = bullet.modelUp + (kartUp + bullet.modelUp * -1.f) * .1f;
+    bullet.modelUp = Banana::NormalizeTrail(filtered, {0.f, 1.f, 0.f});
     const auto& p = kart.pos();
     const auto& d = kart.move()->dir();
     const bool wall = status.onBit(eStatus::WallCollision, eStatus::Wall3Collision);

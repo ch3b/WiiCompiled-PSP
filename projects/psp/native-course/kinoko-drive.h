@@ -63,6 +63,9 @@ public:
     const DriveState& State() const { return state_; }
     KinokoView View(bool rear = false) const;
     ScePspFMatrix4 Model(unsigned player = 0) const;
+#if MKW_PSP_BULLET_BATCH
+    ScePspFMatrix4 BulletModel(unsigned player) const;
+#endif
     ScePspFMatrix4 Wheel(unsigned index, unsigned player = 0) const;
     float WheelSpin(unsigned index, unsigned player) const { return wheels_[player].spin[index]; }
     unsigned RaceTimeMs() const { return raceTimeMs_; }

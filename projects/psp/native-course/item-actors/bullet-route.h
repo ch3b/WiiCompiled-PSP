@@ -34,6 +34,7 @@ struct BulletRoute {
     unsigned visualTick = 0;
     BulletDuration duration{};
     BulletGravityState gravity{};
+    Banana::Vector modelUp{0.f, 1.f, 0.f};
 
     bool Start(const RouteData& route, uint8_t itemPoint, unsigned place, unsigned racerCount)
     {

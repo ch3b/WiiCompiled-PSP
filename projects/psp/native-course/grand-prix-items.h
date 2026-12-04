@@ -103,6 +103,7 @@ public:
 #endif
 #if MKW_PSP_BULLET_BATCH
     void OnBulletKartContact(unsigned first, unsigned second);
+    Banana::Vector BulletModelUp(unsigned racer) const { return bullets_[racer].modelUp; }
     unsigned BulletVisualTick(unsigned racer) const { return bullets_[racer].visualTick; }
 #endif
 #if MKW_PSP_PICKUP_FX

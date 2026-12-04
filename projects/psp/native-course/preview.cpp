@@ -2369,7 +2369,7 @@ static bool RunPreview()
         }
 #if MKW_PSP_BULLET_BATCH
         if (bulletOwner < RaceOrder::MaxRacers)
-            triangles += bulletModel.Draw(driving.Model(bulletOwner), items.BulletVisualTick(bulletOwner) - 1,
+            triangles += bulletModel.Draw(driving.BulletModel(bulletOwner), items.BulletVisualTick(bulletOwner) - 1,
                                           frustum.right, frustum.up);
 #endif
         if (!results) lakitu.Draw(kart, frustum.right, frustum.up);
