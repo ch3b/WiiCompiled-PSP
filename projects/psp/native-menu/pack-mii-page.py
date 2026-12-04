@@ -69,3 +69,51 @@ def pack(ui, output, *, read_archive):
             for index, bounds in enumerate(portraits):
                 struct.pack_into("<4f", state, 4 + index * 16, *bounds)
             stream.write(state)
+        stream.write(pack_mii_lights(page, other, [anchor(guest) for guest in guests]))
+
+
+def pack_mii_lights(page, archive, anchors):
+    style = "common_w019_mii"
+    layout = archive[f"button/blyt/{style}.brlyt"]
+    names = (b"chara", b"chara_light_01", b"chara_light_02")
+    source = menu["_source"]
+    selected = (*names, b"pause_w_null", b"pause_w_fade_n")
+    prefix = f"button/anim/{style}_chara_light"
+    tracks = source["pane_hermite_tracks"](archive[f"{prefix}_01_ok.brlan"], selected, 31)
+    focus = source["pane_hermite_tracks"](archive[f"{prefix}_02_select.brlan"], selected, 31)
+    if len(tracks) != 10 or focus != tracks:
+        raise ValueError("unexpected Mii portrait light animation")
+    panes = {name: menu["pane"](layout, name) for name in names}
+    base = menu["pane_transforms"](layout)
+    materials = {name: menu["picture"](layout, archive, "button/timg/", name, base[name])[2]
+                 for name in names[1:]}
+    sample = source["sample_hermite"]
+
+    def channel(name, kind, axis, frame, default):
+        keys = tracks.get((name, kind, axis))
+        return sample(keys, frame) if keys is not None else default
+
+    header = bytearray(b"WCMIIL01" + bytes(8))
+    for frame in range(31):
+        scales = {name: tuple(sample(tracks[name, b"RLPA", axis], frame) for axis in (6, 7))
+                  for name in (b"pause_w_null", b"pause_w_fade_n", b"chara_light_01")}
+        pose = menu["pane_transforms"](layout, scales=scales)
+        for anchor in anchors:
+            for name in names:
+                record, (_, _, _, _, width, height) = panes[name]
+                x, y, sx, sy = menu["compose"](anchor, pose[name])
+                width = channel(name, b"RLPA", 8, frame, width) * sx
+                height = channel(name, b"RLPA", 9, frame, height) * sy
+                origin_y, origin_x = divmod(record[1], 3)
+                bounds = page.pixels((x - width * origin_x / 2, y + height * origin_y / 2, width, height),
+                                     480, 272)
+                if name == b"chara":
+                    rgb, env, alpha = (255, 255, 255), (255, 255, 255), 255
+                else:
+                    tev = materials[name]
+                    if tev[3] != 0 or tev[7] != 255:
+                        raise ValueError(f"unexpected portrait light alpha mapping: {name!r}")
+                    rgb, env = tev[:3], tev[4:7]
+                    alpha = int(channel(name, b"RLVC", 16, frame, 0))
+                header.extend(struct.pack("<4f8B", *bounds, *rgb, alpha, *env, 255))
+    return header.ljust(13440, b"\0")

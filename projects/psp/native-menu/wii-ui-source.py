@@ -12,6 +12,47 @@ def chunks(data):
     return list(sections(data, *struct.unpack_from(">HH", data, 12)))
 
 
+def pane_hermite_tracks(animation, panes, expected_frames):
+    """Read the selected pane channels from an NW4R pane animation."""
+    clip = dict(chunks(animation))[b"pai1"]
+    frames = struct.unpack_from(">H", clip)[0]
+    count, offsets = struct.unpack_from(">HI", clip, 6)
+    if frames != expected_frames:
+        raise ValueError(f"expected {expected_frames} animation frames, got {frames}")
+    tracks = {}
+    for index in range(count):
+        entry = struct.unpack_from(">I", clip, offsets - 8 + 4 * index)[0] - 8
+        name = bytes(clip[entry:entry + 20]).split(b"\0", 1)[0]
+        if name not in panes:
+            continue
+        for target in range(clip[entry + 20]):
+            info = entry + struct.unpack_from(">I", clip, entry + 24 + 4 * target)[0]
+            kind, channels = struct.unpack_from(">4sB", clip, info)
+            for channel in range(channels):
+                track = info + struct.unpack_from(">I", clip, info + 8 + 4 * channel)[0]
+                material, axis, mode, count_keys, values = struct.unpack_from(">BBBxH2xI", clip, track)
+                if material or mode != 2 or not count_keys:
+                    raise ValueError(f"unexpected Hermite channel in pane {name!r}")
+                tracks[name, kind, axis] = tuple(struct.unpack_from(">3f", clip, track + values + 12 * i)
+                                                for i in range(count_keys))
+    return tracks
+
+
+def sample_hermite(keys, frame):
+    if frame <= keys[0][0]:
+        return keys[0][1]
+    if frame >= keys[-1][0]:
+        return keys[-1][1]
+    left = max(index for index, key in enumerate(keys) if key[0] <= frame)
+    x0, y0, slope0 = keys[left]
+    x1, y1, slope1 = keys[left + 1]
+    delta = x1 - x0
+    t = (frame - x0) / delta
+    inv = 1 - t
+    return ((1 + 2*t) * inv*inv * y0 + t * inv*inv * delta * slope0
+            + t*t * (3 - 2*t) * y1 + t*t * (t - 1) * delta * slope1)
+
+
 def pane(data, name, *, allow_rotation=False):
     record = next(p for kind, p in chunks(data)
                   if kind in (b"pan1", b"pic1", b"txt1", b"bnd1") and bytes(p[4:20]).split(b"\0", 1)[0] == name)
@@ -36,7 +77,7 @@ def controls(data, expected):
         yield x, y, sx, sy
 
 
-def pane_transforms(layout):
+def pane_transforms(layout, *, scales=None):
     transforms = {}
     parents = [(0.0, 0.0, 1.0, 1.0)]
     for kind, p in chunks(layout):
@@ -46,6 +87,8 @@ def pane_transforms(layout):
             x, y, _, rx, ry, rz, sx, sy = struct.unpack_from(">8f", p, 28)
             if rx or ry or rz:
                 raise ValueError(f"rotated menu pane {name!r}")
+            if scales is not None and name in scales:
+                sx, sy = scales[name]
             last = (px + x * psx, py + y * psy, psx * sx, psy * sy)
             transforms[name] = last
         elif kind == b"pas1":

@@ -100,9 +100,15 @@ const void* VehiclePreview::CardTexels()
     return static_cast<const uint8_t*>(sceGeEdramGetAddr()) + CardOffset;
 }
 
-void VehiclePreview::CacheCard(unsigned slot, const WiiViewMatrix& transform,
+bool VehiclePreview::CacheCard(unsigned slot, const WiiViewMatrix& transform,
                                unsigned captureWidth, unsigned captureHeight, void* menuBuffer) const
 {
+    constexpr unsigned columns = CardAtlasWidth / CardWidth;
+    constexpr unsigned slots = columns * (CardAtlasHeight / CardHeight);
+    const float squaredScale = transform[0] * transform[0] + transform[1] * transform[1] +
+                               transform[2] * transform[2];
+    if (slot >= slots || !captureWidth || !captureHeight || !draw_.count ||
+        !(squaredScale > 0 && std::isfinite(squaredScale))) return false;
     constexpr float focal = 2.41421356f * 456.0f;
     const auto projection = ConvertWiiProjection({
         focal / captureWidth, 0, 0, 0, 0, focal / captureHeight, 0, 0,
@@ -111,9 +117,7 @@ void VehiclePreview::CacheCard(unsigned slot, const WiiViewMatrix& transform,
     constexpr auto view = ConvertWiiView({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -15});
     // Environment coordinates use the card's view-space normals. Undo its
     // uniform model scale before composing the GU normal-to-texture matrix.
-    const float normalScale = .5f / std::sqrt(transform[0] * transform[0] +
-                                             transform[1] * transform[1] +
-                                             transform[2] * transform[2]);
+    const float normalScale = .5f / std::sqrt(squaredScale);
     const GuMatrix normalToUv{{normalScale * transform[0], -normalScale * transform[4], 0, 0,
                                normalScale * transform[1], -normalScale * transform[5], 0, 0,
                                normalScale * transform[2], -normalScale * transform[6], 0, 0,
@@ -124,12 +128,12 @@ void VehiclePreview::CacheCard(unsigned slot, const WiiViewMatrix& transform,
     SetMatrix(GU_MODEL, ConvertWiiView(transform));
     Draw(normalToUv);
     RestoreMenuSurface(menuBuffer);
-    constexpr unsigned columns = CardAtlasWidth / CardWidth;
     sceGuCopyImage(GU_PSM_8888, 0, 0, CardWidth, CardHeight, Side,
                   static_cast<uint8_t*>(sceGeEdramGetAddr()) + ColorOffset,
                   (slot % columns) * CardWidth, (slot / columns) * CardHeight,
                   CardAtlasWidth, const_cast<void*>(CardTexels()));
     sceGuTexFlush();
+    return true;
 }
 
 bool DriverPreview::DrawCharacter(unsigned ticks, bool confirmed, void* menuBuffer)

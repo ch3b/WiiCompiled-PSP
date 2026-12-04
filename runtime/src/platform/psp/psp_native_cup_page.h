@@ -66,6 +66,8 @@ inline constexpr unsigned kCupStatusEntryBytes = kCupStatusHeader + 2 * kCupStat
 inline constexpr unsigned kCupStatusBytes = kCupStatusHeader + 4 * kCupStatusStates * kCupStatusEntryBytes;
 bool ValidateCupStatus(std::span<const uint8_t> view);
 
+inline constexpr unsigned kCupConfirmFrames = 31, kMiiConfirmFrames = 31;
+
 struct MenuExtras {
     std::array<CupResult, 8> cupResults;
     KartView kart;
@@ -77,18 +79,19 @@ struct MenuExtras {
     std::span<const uint8_t> movieFrame{};
     std::span<const uint8_t> modeView{};
     std::span<const uint8_t> driverView{}, kartFrames{}, cupStatus{};
-    unsigned cupEngine = 0;
+    unsigned cupEngine = 0, cupConfirmFrame = kCupConfirmFrames;
     const PspMenuPreview::TrophyPreview* trophy = nullptr;
     void* drawBuffer = nullptr;
     unsigned trophyTicks = 0;
     PspMenuPreview::DriverPreview* driverPreview = nullptr;
     unsigned driverTicks = 0;
     PspMenuPreview::VehiclePreview* vehiclePreview = nullptr;
+    unsigned driftConfirmFrame = 31;
     unsigned vehicleTicks = 0;
     uint32_t vehicleCardMask = 0;
     bool driverConfirmed = false;
     const LicenceNameView* licenceNames = nullptr;
-    unsigned miiCount = 0, miiTab = 0;
+    unsigned miiCount = 0, miiTab = 0, miiConfirmFrame = kMiiConfirmFrames;
     unsigned miiPortraits = 0;
 };
 inline constexpr unsigned kLicenceViewHeader = 512;
@@ -145,10 +148,18 @@ inline constexpr unsigned kDriftStillWidth = 128, kDriftStillHeight = 32;
 inline constexpr unsigned kModeViewHeader = 192, kModeStateHeader = 640;
 inline constexpr unsigned kModeStateBytes = kModeStateHeader + kLicenceTextureBytes;
 inline constexpr unsigned kCourseViewBytes = kModeViewHeader + kLicenceTextureBytes + 8 * kModeStateBytes;
+inline constexpr unsigned kCupLightHeader = 20160, kCupLightWidth = 512, kCupLightHeight = 128;
+inline constexpr unsigned kCourseAnimatedViewBytes =
+    kCourseViewBytes + kCupLightHeader + kCupLightWidth * kCupLightHeight * 2;
 bool ValidateCourseView(std::span<const uint8_t> view);
 inline constexpr unsigned kMiiPickerBytes = kModeViewHeader + kLicenceTextureBytes + 6 * kModeStateBytes;
+inline constexpr unsigned kMiiAnimatedViewBytes = kMiiPickerBytes + 13440;
 bool ValidateMiiPicker(std::span<const uint8_t> view);
 inline constexpr unsigned kDriftViewBytes = kModeViewHeader + kLicenceTextureBytes + 2 * kModeStateBytes;
+inline constexpr unsigned kDriftLightFrames = 31, kDriftLightHeader = 896;
+inline constexpr unsigned kDriftLightWidth = 512, kDriftLightHeight = 64;
+inline constexpr unsigned kDriftAnimatedViewBytes =
+    kDriftViewBytes + kDriftLightHeader + 2 * kDriftLightWidth * kDriftLightHeight;
 bool ValidateDriftView(std::span<const uint8_t> view);
 inline constexpr unsigned kModeMaxControls = 8;
 inline constexpr unsigned kClassViewVariants = 5;

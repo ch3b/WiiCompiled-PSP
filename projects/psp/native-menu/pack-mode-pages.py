@@ -135,8 +135,9 @@ class Page:
             location = compose(transform, pane_transforms(layout)[name])
             self.labels.append((layout, name, location, label, style, 1))
 
-    def draw_text(self, output, layout, name, location, label, style, opacity, *, font_override=None, extension_font=None, allow_rotation=False):
+    def draw_text(self, output, layout, name, location, label, style, opacity, *, font_override=None, extension_font=None, allow_rotation=False, alpha_override=None):
         record, (_, _, _, _, pane_w, pane_h) = pane(layout, name, allow_rotation=allow_rotation)
+        alpha = record[2] if alpha_override is None else alpha_override
         x, y, sx, sy = location
         x, y, _, _ = self.pixels((x, y, 0, 0))
         fw, fh, _, spacing = struct.unpack_from(">4f", record, 92)
@@ -189,7 +190,7 @@ class Page:
             for row in range(max(0, -top), min(line_h, HEIGHT - top)):
                 for col in range(max(0, -left), min(line_w, WIDTH - left)):
                     src = target[row * WIDTH + col]
-                    src = (src & 0xfff) | round((src >> 12) * record[2] * opacity / 255) << 12
+                    src = (src & 0xfff) | round((src >> 12) * alpha * opacity / 255) << 12
                     dst = (top + row) * WIDTH + left + col
                     output[dst] = over(output[dst], src)
             y += size[1] + spacing_px
@@ -428,6 +429,58 @@ def pack(ui, output, single_player, class_rows, *, read_archive=extract):
             stream.write(page.state())
 
 
+def drift_light_tracks(raw, frames):
+    tracks = _source["pane_hermite_tracks"](raw, (b"text_light_01", b"text_light_02"), frames)
+    if len(tracks) != 6:
+        raise ValueError("unexpected Drift text-light animation")
+    return tracks
+
+
+def pack_drift_light(page, single, labels, positions, path, style):
+    prefix = f"button/anim/{style}_text_light"
+    tracks = drift_light_tracks(single[f"{prefix}_01_ok.brlan"], 31)
+    focused = drift_light_tracks(single[f"{prefix}_02_select.brlan"], 31)
+    stopped = drift_light_tracks(single[f"{prefix}_02_stop.brlan"], 10)
+    if focused != tracks or any(value for (_, kind, _), keys in stopped.items()
+                                if kind == b"RLVC" for _, value, _ in keys):
+        raise ValueError("Drift focus animation differs from the shared text-light track")
+    atlas_width, atlas_height = 512, 64
+    pixels = [0] * (atlas_width * atlas_height)
+    header = bytearray()
+    u = 0
+    lights = (b"text_light_01", b"text_light_02")
+    transforms = pane_transforms(single[path])
+    for index, (x, y, sx, sy) in enumerate(positions[:2]):
+        scale = page.control_scale[0]
+        anchor = x * scale, y, sx * scale, sy
+        visual, _ = button_visual(single, path, style, anchor, True)
+        for name in lights:
+            loc = compose(visual, transforms[name])
+            flat = [0] * (WIDTH * HEIGHT)
+            page.draw_text(flat, single[path], name, loc, labels[3306 + index], None, 1, alpha_override=255)
+            used = [at for at, pixel in enumerate(flat) if pixel >> 12]
+            xs, ys = zip(*((at % WIDTH, at // WIDTH) for at in used))
+            left, top = min(xs), min(ys)
+            width, height = max(xs) - left + 1, max(ys) - top + 1
+            if u + width > atlas_width or height > atlas_height:
+                raise ValueError("Drift confirmation text exceeds the GU atlas")
+            cx, cy, _, _ = page.pixels((*loc[:2], 0, 0), 480, 272)
+            header.extend(struct.pack("<6f4H", left * 480 / WIDTH, top * 272 / HEIGHT,
+                                      width * 480 / WIDTH, height * 272 / HEIGHT, cx, cy,
+                                      u, 0, width, height))
+            for row in range(height):
+                src = (top + row) * WIDTH + left
+                dst = row * atlas_width + u
+                pixels[dst:dst + width] = flat[src:src + width]
+            u += width + 1
+    for frame in range(31):
+        for name in lights:
+            samples = [_source["sample_hermite"](tracks[name, kind, axis], frame)
+                       for kind, axis in ((b"RLPA", 6), (b"RLPA", 7), (b"RLVC", 16))]
+            header.extend(struct.pack("<3f", *samples))
+    return header.ljust(896, b"\0") + struct.pack(f"<{len(pixels)}H", *pixels)
+
+
 def pack_drift(ui, output, *, read_archive):
     title, title_en, single, single_en, fonts = (
         read_archive(ui / f"{name}.szs")
@@ -440,7 +493,7 @@ def pack_drift(ui, output, *, read_archive):
     style = "common_w110_drift_menu"
     path = f"button/blyt/{style}.brlyt"
     with output.open("wb") as stream:
-        stream.write(struct.pack("<8sI", b"WCDRFT01", 2).ljust(HEADER, b"\0"))
+        stream.write(struct.pack("<8sI", b"WCDRFT02", 2).ljust(HEADER, b"\0"))
         for focus in range(2):
             page = Page(width, height, image, fonts)
             if focus == 0:
@@ -460,9 +513,11 @@ def pack_drift(ui, output, *, read_archive):
                 page.text(single, path, visual, b"text_shadow", labels[3306 + option])
                 page.text(single, path, visual, b"text", labels[3306 + option], material)
             stream.write(page.state())
+        stream.write(pack_drift_light(page, single, labels, positions, path, style))
 
 
-def pack_grand_prix_views(ui, output, guest_portraits=None, decoder=None, course_movies=False):
+def pack_grand_prix_views(ui, output, guest_portraits=None, decoder=None, course_movies=False,
+                         *, licence_guest_portraits=None):
     read_archive = cache(extract)
     pack_driver = runpy.run_path(str(_here / "pack-driver-page.py"))["pack"]
     pages = (
@@ -498,7 +553,8 @@ def pack_grand_prix_views(ui, output, guest_portraits=None, decoder=None, course
         pack_movie = runpy.run_path(str(_here / "pack-menu-movie.py"))["pack"]
         pack_movie(ui.parent.parent / "thp/button/drift_select.thp", stage / "drift.movie")
         if guest_portraits is not None:
-            (stage / "guest.view").write_bytes(_licence["guest_atlas"](guest_portraits, decoder))
+            (stage / "guest.view").write_bytes(_licence["guest_portrait_pack"](
+                guest_portraits, decoder, licence_guest_portraits))
         for view in stage.iterdir():
             view.replace(output / view.name)
 
@@ -512,15 +568,17 @@ if __name__ == "__main__":
     mode.add_argument("--class-rows", type=int, choices=(3, 4))
     mode.add_argument("--batch", action="store_true", help="cook Grand Prix views into an output directory")
     parser.add_argument("--guest-portraits", type=Path, help="WiiCompiled guest capture directory")
+    parser.add_argument("--licence-guest-portraits", type=Path, help="WiiCompiled Licence-screen guest captures")
     parser.add_argument("--decode-texture", type=Path, help="native host texture decoder")
     parser.add_argument("--course-movies", action="store_true", help="include all eight course preview videos")
     args = parser.parse_args()
     if args.course_movies and not args.batch:
         parser.error("--course-movies requires --batch")
-    if (args.guest_portraits or args.decode_texture) and not (
+    if (args.guest_portraits or args.licence_guest_portraits or args.decode_texture) and not (
             args.batch and args.guest_portraits and args.decode_texture):
         parser.error("guest portraits require --batch, --guest-portraits and --decode-texture")
     if args.batch:
-        pack_grand_prix_views(args.ui, args.output, args.guest_portraits, args.decode_texture, args.course_movies)
+        pack_grand_prix_views(args.ui, args.output, args.guest_portraits, args.decode_texture,
+                             args.course_movies, licence_guest_portraits=args.licence_guest_portraits)
     else:
         pack(args.ui, args.output, args.single_player, args.class_rows)

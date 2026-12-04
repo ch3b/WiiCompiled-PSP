@@ -37,6 +37,7 @@ def pack(ui, output, *, read_archive):
         ratio = page.control_scale[0]
         return x * ratio, y, sx * ratio, sy
 
+    selected = []
     with output.open("wb") as stream:
         stream.write(header)
         stream.write(page.background(background))
@@ -61,6 +62,7 @@ def pack(ui, output, *, read_archive):
                 icon, = page.layout(single, path, transform, (b"icon",))
                 icons.append(page.pixels(icon[0], 480, 272))
                 if index == focus:
+                    selected.append((on_canvas(cup_root, position), transform))
                     for pane in (b"text_shadow", b"text"):
                         page.text(single, path, transform, pane, labels[9200 + index])
             path = "control/blyt/common_w137_course_movie_text_only.brlyt"
@@ -72,6 +74,84 @@ def pack(ui, output, *, read_archive):
             for index, icon in enumerate(icons):
                 struct.pack_into("<4f", state, 128 + 16 * index, *icon)
             stream.write(state)
+        stream.write(pack_cup_lights(new_page(), single, labels, selected))
+
+
+def pack_cup_lights(page, single, labels, selected):
+    style = "common_w010_cup"
+    layout = single[f"button/blyt/{style}.brlyt"]
+    names = (b"text_light_02", b"text_light_01", b"icon_light_01", b"icon_light_02")
+    transforms = menu["pane_transforms"](layout)
+    compose = menu["compose"]
+    source = menu["_source"]
+    tracks = source["pane_hermite_tracks"](
+        single[f"button/anim/{style}_text_light_01_ok.brlan"],
+        (*names, b"pause_w_null", b"text_null"), 31)
+    if len(tracks) != 16:
+        raise ValueError("unexpected Cup OK light track count")
+    canvas_width, canvas_height = menu["WIDTH"], menu["HEIGHT"]
+    atlas_width, atlas_height = 512, 128
+    texels = [0] * (atlas_width * atlas_height)
+    header = bytearray(b"WCCUPL03" + bytes(8))
+    crops, images = [], []
+    for cup, (_, anchor) in enumerate(selected):
+        for name in names:
+            loc = compose(anchor, transforms[name])
+            if name.startswith(b"text"):
+                flat = [0] * (canvas_width * canvas_height)
+                page.draw_text(flat, layout, name, loc, labels[9200 + cup], None, 1, alpha_override=255)
+            else:
+                layer = menu["picture"](layout, single, "button/timg/", name, loc)
+                icon = menu["_cup"]["texture"](single[f"button/timg/tt_cup_icon_{CUPS[cup]}_00.tpl"])
+                flat = menu["raster"]([(*layer[:4], icon, layer[5], 1)], page.bounds,
+                                      canvas_width, canvas_height)
+            used = [at for at, pixel in enumerate(flat) if pixel >> 12]
+            xs, ys = zip(*((at % canvas_width, at // canvas_width) for at in used))
+            left, top = min(xs), min(ys)
+            width, height = max(xs) - left + 1, max(ys) - top + 1
+            cx, cy, _, _ = page.pixels((*loc[:2], 0, 0), 480, 272)
+            crops.append((left * 480 / canvas_width - cx, top * 272 / canvas_height - cy,
+                          width * 480 / canvas_width, height * 272 / canvas_height, loc[2], loc[3]))
+            rows = []
+            for row in range(height):
+                start = (top + row) * canvas_width + left
+                rows.append(tuple(flat[start:start + width]))
+            images.append((width, height, tuple(rows)))
+
+    # Identical light art can share a crop while keeping independent transforms.
+    atlas_positions = {}
+    u, v, row_height = 1, 1, 0
+    for image in sorted(dict.fromkeys(images), key=lambda image: (image[1], image[0]), reverse=True):
+        width, height, rows = image
+        if u + width >= atlas_width:
+            u, v, row_height = 1, v + row_height + 2, 0
+        if width + 2 > atlas_width or v + height >= atlas_height:
+            raise ValueError("Cup light pane exceeds the GU atlas")
+        atlas_positions[image] = (u, v, width, height)
+        for row, pixels in enumerate(rows):
+            dest = (v + row) * atlas_width + u
+            texels[dest:dest + width] = pixels
+        u += width + 2
+        row_height = max(row_height, height)
+    for image in images:
+        header.extend(struct.pack("<4H", *atlas_positions[image]))
+    sample = source["sample_hermite"]
+    for frame in range(31):
+        scales = {name: tuple(sample(tracks[name, b"RLPA", axis], frame) for axis in (6, 7))
+                  for name in (*names, b"pause_w_null", b"text_null")}
+        pose = menu["pane_transforms"](layout, scales=scales)
+        for cup, (anchor, _) in enumerate(selected):
+            for index, name in enumerate(names):
+                x, y, sx, sy = compose(anchor, pose[name])
+                cx, cy, _, _ = page.pixels((x, y, 0, 0), 480, 272)
+                left, top, width, height, ref_x, ref_y = crops[cup * len(names) + index]
+                sx, sy = sx / ref_x, sy / ref_y
+                alpha = sample(tracks[name, b"RLVC", 16], frame)
+                header.extend(struct.pack("<5f", cx + left * sx, cy + top * sy,
+                                          width * sx, height * sy, alpha))
+    if len(header) > 20160:
+        raise ValueError("Cup light poses exceed their header")
+    return header.ljust(20160, b"\0") + struct.pack(f"<{len(texels)}H", *texels)
 
 
 def pack_status(ui, output, *, read_archive):
