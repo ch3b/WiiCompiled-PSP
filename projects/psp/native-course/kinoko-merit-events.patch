@@ -108,3 +108,96 @@
                      action()->setHitDepth(objectDirector->hitDepth(i));
                      action()->start(newAction);
                  }
+--- a/source/game/kart/KartAction.cc
++++ b/source/game/kart/KartAction.cc
+@@ -522,6 +522,15 @@
+     activateCrush(CRUSH_DURATION);
+ }
+
++/// @addr{0x80569818}
++void KartAction::startMegaPressAction() {
++    constexpr u16 ACTION_DURATION = 20;
++    constexpr u16 CRUSH_DURATION = 480;
++    m_crushActionDuration = ACTION_DURATION;
++    activateCrush(CRUSH_DURATION);
++    status().setBit(eStatus::MegaCrushReaction);
++}
++
+ /// @addr{0x80569978}
+ /// @brief Starts a short crush action
+ /// @details The crush animation lasts 30 frames (stored to @ref m_crushActionDuration) and the kart
+@@ -751,6 +760,11 @@
+  *     END FUNCTIONS
+  * ================================ */
+
++void KartAction::endMegaPressAction(bool) {
++    // Wii Kart::Damage::OnSquishDamageEnd (80569AD0).
++    status().resetBit(eStatus::MegaCrushReaction);
++}
++
+ /// @addr{0x8056837C}
+ /// @brief Runs when a spinout action ends
+ /// @param newActionStarting `true` if this action ended because a higher priority action is
+--- a/source/game/kart/KartAction.hh
++++ b/source/game/kart/KartAction.hh
+@@ -21,6 +21,7 @@
+     FireSpin = 9,           ///< The kart spins out due to a fireball collision
+     Pow = 11,               ///< Spin caused by the final POW Block shockwave
+     LongCrushLoseItem = 12, ///< The kart is crushed for 8 seconds and loses its items
++    MegaCrushLoseItem = 13, ///< Mapped from Wii Kart::Damage::ApplyMegaDamage.
+     ShortCrushLoseItem = 14, ///< The kart is crushed for 4 seconds and loses its items
+     SpinShrink = 15,         ///< The kart spins out and shrinks in size temporarily
+     CrushRespawn = 16,       ///< The kart is crushed and respawns
+@@ -143,6 +144,7 @@
+     void startLargeFlipAction();
+     void startFireSpin();
+     void startLongPressAction();
++    void startMegaPressAction();
+     void startShortPressAction();
+     void startSpinShrinkAction();
+
+@@ -165,6 +167,7 @@
+     void reducePowDamage();
+     bool calcPowDamage();
+     void endSpin(bool newActionStarting);
++    void endMegaPressAction(bool newActionStarting);
+     void endLaunchAction(bool newActionStarting);
+
+     EGG::Vector3f m_launchDir; ///< Direction that the kart is launched towards
+@@ -258,7 +261,7 @@
+             nullptr,                               ///< Unused in Kinoko
+             nullptr,                               ///< Unused in Kinoko
+             &KartAction::startLongPressAction,     ///< @ref Action::LongCrushLoseItem
+-            nullptr,                               ///< Unused in Kinoko
++            &KartAction::startMegaPressAction,     ///< @ref Action::MegaCrushLoseItem
+             &KartAction::startShortPressAction,    ///< @ref Action::ShortCrushLoseItem
+             &KartAction::startSpinShrinkAction,    ///< @ref Action::SpinShrink
+             nullptr,                               ///< @ref Action::CrushRespawn
+@@ -281,7 +284,7 @@
+             nullptr,                              ///< Unused in Kinoko
+             &KartAction::calcPowDamage, ///< @ref Action::Pow
+             &KartAction::calcPressAction,         ///< @ref Action::LongCrushLoseItem
+-            nullptr,                              ///< Unused in Kinoko
++            &KartAction::calcPressAction,         ///< @ref Action::MegaCrushLoseItem
+             &KartAction::calcPressAction,         ///< @ref Action::ShortCrushLoseItem
+             &KartAction::calcSpin,                ///< @ref Action::SpinShrink
+             nullptr,                              ///< @ref Action::CrushRespawn
+@@ -304,7 +307,7 @@
+             nullptr,                      ///< Unused in Kinoko
+             &KartAction::endSpin, ///< @ref Action::Pow
+             nullptr,                      ///< @ref Action::LongCrushLoseItem
+-            nullptr,                      ///< Unused in Kinoko
++            &KartAction::endMegaPressAction, ///< @ref Action::MegaCrushLoseItem
+             nullptr,                      ///< @ref Action::ShortCrushLoseItem
+             &KartAction::endSpin,         ///< @ref Action::SpinShrink
+             nullptr,                      ///< @ref Action::CrushRespawn
+--- a/source/game/kart/Status.hh
++++ b/source/game/kart/Status.hh
+@@ -79,6 +79,7 @@
+     AfterRespawn = 78,
+     MegaItem = 79,
+     Crushed = 80,
++    MegaCrushReaction = 81,
+     JumpPadFixedSpeed = 84,
+     MovingWaterDecaySpeed = 85,
+     JumpPadDisableYsusForce = 86,

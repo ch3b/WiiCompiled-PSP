@@ -59,6 +59,9 @@ for optional in licence.view driver-lights.view drift.view drift.movie mii.view 
 done
 if [[ -n ${KINOKO_SOURCE:-} ]]; then
   : "${KINOKO_PSP_LIB:?Set KINOKO_PSP_LIB to the PSP physics library}"
+  if [[ ${PSP_GP_MERIT_HOOKS:-0} == 1 ]]; then
+    cxx+=(-DMKW_PSP_GP_MERIT_HOOKS=1)
+  fi
   cxx+=(-std=c++23 -O3 -flto=4 -ffp-contract=off -fshort-wchar -DREVOLUTION -DMKW_PSP_KINOKO=1
         -isystem "$KINOKO_SOURCE/include" -isystem "$KINOKO_SOURCE/source")
   roster=${PSP_KART_ROSTER:-}

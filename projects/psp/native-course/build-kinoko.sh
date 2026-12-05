@@ -42,6 +42,12 @@ for patch in kinoko-gorge-poses.patch kinoko-psp-rsqrt.patch kinoko-psp-fused-ma
     git -C "$kinoko" apply "$source_dir/$patch"
   fi
 done
+if [[ ${PSP_GP_MERIT_HOOKS:-0} == 1 ]]; then
+  patch="$source_dir/kinoko-merit-events.patch"
+  if ! git -C "$kinoko" apply --reverse --check "$patch" >/dev/null 2>&1; then
+    git -C "$kinoko" apply "$patch"
+  fi
+fi
 cat > "$output/psp-toolchain.cmake" <<CMAKE
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR mips)

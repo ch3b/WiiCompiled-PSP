@@ -343,7 +343,12 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
             RaceLog("ordered-contact owner=%u other=%u\n", unsigned(owner), unsigned(other));
 #endif
 #if MKW_PSP_POWER_BATCH
-            if (kartContactItems) kartContactItems->OnStarKartContact(owner, other);
+            if (kartContactItems) {
+                kartContactItems->OnStarKartContact(owner, other);
+#if MKW_PSP_GP_MERIT_HOOKS
+                kartContactItems->OnMegaKartContact(owner, other);
+#endif
+            }
 #endif
 #if MKW_PSP_CLOUD_BATCH
             if (kartContactItems) kartContactItems->OnCloudKartContact(owner, other);
@@ -358,7 +363,7 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
     racerOrder_.Reset(racerCount_);
     // PAL DriftSelect enables the controller flag on button 1 (Manual).
     merit_.driftTypeFlag = request.drift == 1;
-#ifdef MKW_PSP_GP_MERIT_HOOKS
+#if MKW_PSP_GP_MERIT_HOOKS
     meritSources_ |= PspGrandPrixMerit::Boosts | PspGrandPrixMerit::Offroad;
 #endif
     observeRace_ = Exists("qa-gp-observe");

@@ -1025,6 +1025,31 @@ void GrandPrixItems::OnStarKartContact(unsigned first, unsigned second)
     }
     RaceLog("item-star-kart-hit owner=%u target=%u frame=%u\n", owner, victim, frame_);
 }
+
+#if MKW_PSP_GP_MERIT_HOOKS
+void GrandPrixItems::OnMegaKartContact(unsigned first, unsigned second)
+{
+    if (first >= racerCount_ || second >= racerCount_) return;
+    using namespace Kinoko::Kart;
+    auto* manager = KartObjectManager::Instance();
+    auto& a = *manager->object(first);
+    auto& b = *manager->object(second);
+    const bool firstMega = a.status().onBit(eStatus::MegaItem);
+    if (firstMega == b.status().onBit(eStatus::MegaItem) ||
+        a.status().onBit(eStatus::StarItem, eStatus::BulletBillItem) ||
+        b.status().onBit(eStatus::StarItem, eStatus::BulletBillItem))
+        return;
+    const unsigned owner = firstMega ? first : second;
+    const unsigned victim = firstMega ? second : first;
+    if (System::RaceManager::Instance()->player(victim).raceTimer().valid) return;
+    auto& hit = firstMega ? b : a;
+    // PAL CheckKartCollision dispatches damage slot 13 in its two Mega cases.
+    if (!hit.action()->start(Action::MegaCrushLoseItem)) return;
+    PspGrandPrixItemHit(owner);
+    LoseItemFromDamage(victim, owner);
+    RaceLog("item-mega-kart-hit owner=%u target=%u frame=%u\n", owner, victim, frame_);
+}
+#endif
 #endif
 
 #if MKW_PSP_POWER_BATCH || MKW_PSP_BULLET_BATCH || MKW_PSP_BLUE_SHELL_BATCH || MKW_PSP_THROWABLE_BATCH

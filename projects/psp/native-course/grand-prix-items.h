@@ -100,6 +100,9 @@ public:
     std::span<const GrandPrixItemBoxBreak> PickupCues() const { return {pickupCues_.data(), racerCount_}; }
 #if MKW_PSP_POWER_BATCH
     void OnStarKartContact(unsigned first, unsigned second);
+#if MKW_PSP_GP_MERIT_HOOKS
+    void OnMegaKartContact(unsigned first, unsigned second);
+#endif
 #endif
 #if MKW_PSP_CLOUD_BATCH
     void OnCloudKartContact(unsigned first, unsigned second);
