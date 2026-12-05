@@ -386,6 +386,9 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
     merit_.driftTypeFlag = request.drift == 1;
 #if MKW_PSP_GP_MERIT_HOOKS
     meritSources_ |= PspGrandPrixMerit::Boosts | PspGrandPrixMerit::Offroad;
+    // PAL 8058F5B4/805944C0 set the deferred-respawn flag only for player type 4.
+    // Offline GP uses local slot 0 (PAL type 0) and counts at 805799AC instead.
+    if (grandPrix_) meritSources_ |= PspGrandPrixMerit::Respawns;
 #endif
     observeRace_ = Exists("qa-gp-observe");
     resultTimes_.fill(0);
