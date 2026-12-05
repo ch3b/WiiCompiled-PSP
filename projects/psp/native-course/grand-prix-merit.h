@@ -22,11 +22,14 @@ enum Source : unsigned {
 
 class ObjectWallEffect {
 public:
-    void Update(float speed, bool beforeRespawn, bool bullet)
+    void Update(float speed, bool beforeRespawn, bool overZipper, bool bullet)
     {
         speed_ = speed;
         beforeRespawn_ = beforeRespawn;
-        if (!bullet) age_ = std::min(age_ + 1, 100u);
+        if (!bullet) {
+            cachedOverZipper_ = overZipper;
+            age_ = std::min(age_ + 1, 100u);
+        }
     }
 
     bool Contact(bool overZipper, bool zipperBoost, int zipperBoostFrames)
@@ -34,13 +37,14 @@ public:
         // PAL Effects::Player::806A6334 and Kart::Link::8059184C.
         if (beforeRespawn_ || speed_ <= 30.0f || age_ <= 30) return false;
         age_ = 0;
-        return !overZipper && (!zipperBoost || zipperBoostFrames >= 3);
+        return !cachedOverZipper_ && !overZipper && (!zipperBoost || zipperBoostFrames >= 3);
     }
 
 private:
     float speed_ = 0.0f;
     unsigned age_ = 0;
     bool beforeRespawn_ = false;
+    bool cachedOverZipper_ = false;
 };
 
 class TrackWallEffect {
@@ -50,7 +54,7 @@ public:
     {
         if (!(movementSpeed >= 0.5f) || bushAge_ <= 30) return false;
         bushAge_ = 0;
-        return !overZipper && (!zipperBoost || zipperBoostFrames >= 3);
+        return !cachedOverZipper_ && !overZipper && (!zipperBoost || zipperBoostFrames >= 3);
     }
 
     void Contact(unsigned type, unsigned variant)
@@ -72,18 +76,21 @@ public:
         if (!bullet) {
             age_ = std::min(age_ + 1, 100u);
             bushAge_ = std::min(bushAge_ + 1, 100u);
+            // PAL 806946BC copies the effect-state flag from status bit 42.
+            cachedOverZipper_ = overZipper;
         }
         const bool triggers = contact_ && !beforeRespawn && speed > 30.0f && age_ > 30;
         if (!bullet) contact_ = false;
         if (!triggers) return false;
         age_ = 0;
-        return !overZipper && (!zipperBoost || zipperBoostFrames >= 3);
+        return !cachedOverZipper_ && !overZipper && (!zipperBoost || zipperBoostFrames >= 3);
     }
 
 private:
     unsigned age_ = 0;
     unsigned bushAge_ = 0;
     bool contact_ = false;
+    bool cachedOverZipper_ = false;
 };
 
 struct RaceInputs {

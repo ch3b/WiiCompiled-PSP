@@ -956,8 +956,9 @@ void KinokoDrive::Step(const SceCtrlData& input)
         const float speed = player.velocity().length();
         const bool beforeRespawn = status.onBit(eStatus::BeforeRespawn);
         const bool bullet = status.onBit(eStatus::BulletBillItem);
-        meritObjectWall_.Update(speed, beforeRespawn, bullet);
-        if (meritTrackWall_.Update(speed, beforeRespawn, status.onBit(eStatus::OverZipper),
+        const bool overZipper = status.onBit(eStatus::OverZipper);
+        meritObjectWall_.Update(speed, beforeRespawn, overZipper, bullet);
+        if (meritTrackWall_.Update(speed, beforeRespawn, overZipper,
                                   status.onBit(eStatus::ZipperBoost), player.move()->zipperBoostTimer(),
                                   bullet))
             ++merit_.effectContacts;
