@@ -20,6 +20,29 @@ enum Source : unsigned {
                  DamageCollisions | Respawns,
 };
 
+class ObjectWallEffect {
+public:
+    void Update(float speed, bool beforeRespawn)
+    {
+        speed_ = speed;
+        beforeRespawn_ = beforeRespawn;
+        age_ = std::min(age_ + 1, 100u);
+    }
+
+    bool Contact(bool overZipper, bool zipperBoost, int zipperBoostFrames)
+    {
+        // PAL Effects::Player::806A6334 and Kart::Link::8059184C.
+        if (beforeRespawn_ || speed_ <= 30.0f || age_ <= 30) return false;
+        age_ = 0;
+        return !overZipper && (!zipperBoost || zipperBoostFrames >= 3);
+    }
+
+private:
+    float speed_ = 0.0f;
+    unsigned age_ = 0;
+    bool beforeRespawn_ = false;
+};
+
 struct RaceInputs {
     uint32_t frames, leadingFrames;
     uint32_t miniTurbos, itemsHit, offroad, effectContacts, collisions;

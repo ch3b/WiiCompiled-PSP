@@ -61,6 +61,17 @@
  }
 
  /// @addr{0x80587B30}
+--- a/source/game/kart/KartMove.hh
++++ b/source/game/kart/KartMove.hh
+@@ -369,6 +369,8 @@
+     [[nodiscard]] KartJump *jump() const {
+         return m_jump;
+     }
++
++    [[nodiscard]] s16 zipperBoostTimer() const { return m_zipperBoostTimer; }
+
+     [[nodiscard]] KartHalfPipe *halfPipe() const {
+         return m_halfPipe;
 --- a/source/game/kart/KartState.cc
 +++ b/source/game/kart/KartState.cc
 @@ -9,6 +9,10 @@
@@ -201,3 +212,41 @@
      JumpPadFixedSpeed = 84,
      MovingWaterDecaySpeed = 85,
      JumpPadDisableYsusForce = 86,
+--- a/source/game/field/ObjectDirector.cc
++++ b/source/game/field/ObjectDirector.cc
+@@ -1,4 +1,7 @@
+ #include "ObjectDirector.hh"
++#include "game/kart/KartObject.hh"
++#include "game/kart/Reaction.hh"
++
+
+ #include "game/field/BoxColManager.hh"
+ #include "game/field/ObjectCollisionConvexHull.hh"
+@@ -9,6 +12,10 @@
+ #include "game/system/RaceConfig.hh"
+
+ #include <algorithm>
++
++#if defined(__PSP__)
++extern "C" void PspGrandPrixObjectWall(const Kinoko::Kart::KartObject& kart);
++#endif
+
+ namespace Kinoko::Field {
+
+@@ -135,8 +142,14 @@
+                 obj->onCollision(kartObj, reactionOnKart, reactionOnObj, m_hitDepths[count]);
+         m_reactions[count] = reaction;
+
+-        // We omit the call to @ref ObjectCollidable::onWallCollision() and @ref
+-        // ObjectCollidable::onObjectCollision() since they are unused in Kinoko
++#if defined(__PSP__)
++        // ObjectsMgr::CheckCollision dispatches the wall callback for reactions 8 and 26,
++        // but skips the effects callback when the kart is already in an action.
++        if ((reaction == Kart::Reaction::Wall || reaction == Kart::Reaction::Wall3) &&
++                kartObj->status().offBit(Kart::eStatus::InAction)) {
++            PspGrandPrixObjectWall(*kartObj);
++        }
++#endif
+
+         m_collidingObjects[count] = obj;
+         if (m_hitDepths[count].y < 0.0f) {

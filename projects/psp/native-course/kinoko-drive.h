@@ -144,6 +144,9 @@ private:
     unsigned orderedPhysicsTick_ = 0;
     unsigned observeTick_ = 0;
     PspGrandPrixMerit::RaceInputs merit_{};
+#if MKW_PSP_GP_MERIT_HOOKS
+    PspGrandPrixMerit::ObjectWallEffect meritObjectWall_;
+#endif
     unsigned meritSources_ = PspGrandPrixMerit::Timing | PspGrandPrixMerit::Controller;
     bool observeRace_ = false;
     bool wasRespawning_ = false, fcsrSaved_ = false;

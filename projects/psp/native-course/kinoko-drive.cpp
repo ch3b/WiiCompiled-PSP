@@ -46,6 +46,9 @@
 
 namespace {
 PspGrandPrixMerit::RaceInputs* localMerit = nullptr;
+#if MKW_PSP_GP_MERIT_HOOKS
+PspGrandPrixMerit::ObjectWallEffect* localMeritObjectWall = nullptr;
+#endif
 }
 
 extern "C" void PspGrandPrixStartBoost(unsigned slot)
@@ -72,6 +75,18 @@ extern "C" void PspGrandPrixCollision(unsigned slot)
 {
     if (slot == 0 && localMerit) ++localMerit->collisions;
 }
+
+#if MKW_PSP_GP_MERIT_HOOKS
+extern "C" void PspGrandPrixObjectWall(const Kinoko::Kart::KartObject& kart)
+{
+    if (!localMeritObjectWall || kart.param()->playerIdx() != 0) return;
+    using Kinoko::Kart::eStatus;
+    const auto& status = kart.status();
+    if (localMeritObjectWall->Contact(status.onBit(eStatus::OverZipper),
+                                    status.onBit(eStatus::ZipperBoost), kart.move()->zipperBoostTimer()))
+        ++localMerit->effectContacts;
+}
+#endif
 
 extern "C" void PspGrandPrixItemHit(unsigned slot)
 {
@@ -854,6 +869,9 @@ void KinokoDrive::Step(const SceCtrlData& input)
         ++merit_.frames;
         merit_.leadingFrames += place_ == 1;
         localMerit = &merit_;
+#if MKW_PSP_GP_MERIT_HOOKS
+        localMeritObjectWall = &meritObjectWall_;
+#endif
     }
     scene_->calc();
 #if MKW_PSP_CLOUD_BATCH || MKW_PSP_BULLET_BATCH || MKW_PSP_POWER_BATCH
@@ -890,6 +908,9 @@ void KinokoDrive::Step(const SceCtrlData& input)
         LogOrderedPhysicsHeadroom(*scene_, "running", orderedPhysicsTick_);
     }
     ReadState();
+#if MKW_PSP_GP_MERIT_HOOKS
+    localMeritObjectWall = nullptr;
+#endif
     if (state_.finishMs) localMerit = nullptr;
     if (observeRace_ && ++observeTick_ % 8 == 0 && state_.stage == 2) {
         RaceLog("ordered-local tick=%u race_ms=%u lap=%u checkpoint=%u x=%.4f z=%.4f "
@@ -908,6 +929,13 @@ void KinokoDrive::Step(const SceCtrlData& input)
     }
 #endif
     const auto* karts = Kart::KartObjectManager::Instance();
+#if MKW_PSP_GP_MERIT_HOOKS
+    if (meritPending) {
+        const auto& player = *karts->object(0);
+        meritObjectWall_.Update(player.velocity().length(),
+                               player.status().onBit(Kart::eStatus::BeforeRespawn));
+    }
+#endif
 #if MKW_PSP_RACE_BENCH
     if (grandPrix_ && (input.Buttons & PSP_CTRL_TRIANGLE) && mushrooms_ < previousItems)
         RaceLog("item-use remaining=%u race_ms=%u boost=%u\n", mushrooms_, raceTimeMs_,
