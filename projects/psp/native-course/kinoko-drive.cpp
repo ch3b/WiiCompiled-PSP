@@ -336,9 +336,12 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
         auto* karts = Kart::KartObjectManager::Instance();
         karts->setKartContactDisplacementEnabled(true);
         karts->setStandardGrandPrixContactForceEnabled(true);
-        if (MKW_PSP_RACE_BENCH) karts->setKartContactEffectSink([](Kinoko::u8 owner, Kinoko::u8 other,
+#if MKW_PSP_RACE_BENCH || MKW_PSP_POWER_BATCH || MKW_PSP_CLOUD_BATCH || MKW_PSP_BULLET_BATCH
+        karts->setKartContactEffectSink([](Kinoko::u8 owner, Kinoko::u8 other,
                 const Kinoko::EGG::Vector3f&) {
+#if MKW_PSP_RACE_BENCH
             RaceLog("ordered-contact owner=%u other=%u\n", unsigned(owner), unsigned(other));
+#endif
 #if MKW_PSP_POWER_BATCH
             if (kartContactItems) kartContactItems->OnStarKartContact(owner, other);
 #endif
@@ -349,6 +352,7 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
             if (kartContactItems) kartContactItems->OnBulletKartContact(owner, other);
 #endif
         });
+#endif
     }
 #endif
     racerOrder_.Reset(racerCount_);

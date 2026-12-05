@@ -953,6 +953,8 @@ void GrandPrixItems::OnCloudKartContact(unsigned first, unsigned second)
     if (slots_[cloudOwner_].held == ThunderCloud) slots_[cloudOwner_] = {};
     RaceLog("item-cloud-transfer owner=%u target=%u age=%u frame=%u\n",
             cloudOwner_, target, cloudClock_.age, frame_);
+    // ObjKumo::807B1108 retains the last previous owner at +420.
+    previousCloudOwner_ = cloudOwner_;
     cloudOwner_ = target;
     cloudFollow_.Transfer();
     if (sound_) sound_(soundContext_, 289, target, &cloudPosition_); // 807B1108
@@ -974,6 +976,8 @@ void GrandPrixItems::UpdateCloud(unsigned raceMs)
     if (cues.shockDue) {
         if (sound_) sound_(soundContext_, 292, cloudOwner_, &cloudPosition_); // ObjKumo::Update.
         kart.status().resetBit(CloudStatus);
+        // The authored strike branches credit the last previous owner, if any.
+        if (previousCloudOwner_ != KartItem::NoRacer) PspGrandPrixItemHit(previousCloudOwner_);
         // 807987EC dispatches 805805EC, which invokes the shared shock action.
         if (ApplyShock(cloudOwner_, 612) == ShockResult::Shrunk)
             RaceLog("item-cloud-shock racer=%u race_ms=%u\n", cloudOwner_, raceMs);
@@ -982,6 +986,7 @@ void GrandPrixItems::UpdateCloud(unsigned raceMs)
         if (sound_) sound_(soundContext_, 290, cloudOwner_, &cloudPosition_); // 807B0630
         if (slots_[cloudOwner_].held == ThunderCloud) slots_[cloudOwner_] = {};
         cloudOwner_ = KartItem::NoRacer;
+        previousCloudOwner_ = KartItem::NoRacer;
     }
 }
 #endif
@@ -1011,6 +1016,7 @@ void GrandPrixItems::OnStarKartContact(unsigned first, unsigned second)
     // assign the signed contact axis before starting action 3 on the victim.
     hit.action()->setHitDepth(firstStar ? direction : -direction);
     if (!hit.action()->start(Action::AwayFlipOnce)) return;
+    PspGrandPrixItemHit(owner);
     LoseItemFromDamage(victim, owner);
     if (sound_) {
         const auto& p = hit.pos();
@@ -1248,6 +1254,7 @@ void GrandPrixItems::OnBulletKartContact(unsigned first, unsigned second)
 
     // StaticR action slot 6 selects the 80569024 launch-on-hit callback.
     if (hit.action()->start(Kinoko::Kart::Action::LaunchSpinLoseItem)) {
+        PspGrandPrixItemHit(owner);
         LoseItemFromDamage(victim, owner);
         RaceLog("item-bullet-kart-hit owner=%u target=%u frame=%u\n", owner, victim, frame_);
     }
@@ -1542,6 +1549,7 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
 #if MKW_PSP_CLOUD_BATCH
             if (slot.held == ThunderCloud && cloudOwner_ == KartItem::NoRacer) {
                 cloudOwner_ = index;
+                previousCloudOwner_ = KartItem::NoRacer;
                 cloudClock_ = {};
                 const auto& point = kart.pos();
                 cloudPosition_ = cloudFollow_.Spawn({point.x, point.y, point.z});

@@ -248,6 +248,7 @@ private:
     Banana::Vector cloudPosition_{};
     unsigned cloudVisualTick_ = 0;
     unsigned cloudOwner_ = KartItem::NoRacer;
+    unsigned previousCloudOwner_ = KartItem::NoRacer;
 #endif
 #if MKW_PSP_BLOOPER_BATCH
     KartItem::BlooperDeployment blooper_;
