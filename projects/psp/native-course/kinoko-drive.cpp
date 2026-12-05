@@ -971,10 +971,13 @@ void KinokoDrive::Step(const SceCtrlData& input)
     localMerit = nullptr;
     if (meritPending && state_.finishMs) {
         RaceLog("gp-merit-timing frames=%u leading_frames=%u finish_ms=%u "
-                "start_boost=%u mini_turbos=%u offroad=%u item_hits=%u respawns=%u collisions=%u\n",
-                merit_.frames, merit_.leadingFrames, state_.finishMs,
-                unsigned(merit_.startBoost), merit_.miniTurbos, merit_.offroad, merit_.itemsHit,
-                unsigned(merit_.respawns), merit_.collisions);
+                "start_boost=%u mini_turbos=%u offroad=%u item_hits=%u effect_contacts=%u "
+                "respawns=%u collisions=%u wheel=%u drift=%u sources=%02x\n",
+                unsigned(merit_.frames), unsigned(merit_.leadingFrames), unsigned(state_.finishMs),
+                unsigned(merit_.startBoost), unsigned(merit_.miniTurbos), unsigned(merit_.offroad),
+                unsigned(merit_.itemsHit), unsigned(merit_.effectContacts), unsigned(merit_.respawns),
+                unsigned(merit_.collisions), unsigned(merit_.wheelController),
+                unsigned(merit_.driftTypeFlag), meritSources_);
     }
 }
 

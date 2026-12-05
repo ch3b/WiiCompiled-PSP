@@ -1804,7 +1804,9 @@ static bool RunPreview()
                     if (resultCount == count) {
                         if (drawOrderedField && count == RaceOrder::MaxRacers) {
                             if (const auto merit = driving.CompletedMerit(course.id, request.engine)) {
-                                cup.awards.Record(cup.round, *merit);
+                                if (cup.awards.Record(cup.round, *merit))
+                                    RaceLog("gp-merit-record round=%u course=%u engine=%u merit=%d\n",
+                                            cup.round + 1, course.id, request.engine, *merit);
                             } else {
                                 RaceLog("gp-merit-unavailable round=%u sources=%02x\n",
                                         cup.round + 1, driving.MeritSources());
