@@ -28,3 +28,13 @@ void PspFinishRaceHandoff();
 #if MKW_PSP_NATIVE_DRIVE
 bool PspHomeExitRequested();
 #endif
+
+struct PspGrandPrixResult {
+    unsigned engine, cup, roundsFinished;
+    uint8_t trophy, rank;
+};
+
+enum class PspGrandPrixSaveResult : uint8_t { Ineligible, Failed, Unchanged, Written };
+
+// Call at native cup completion with the result's calculated trophy and rank.
+PspGrandPrixSaveResult PspSaveCompletedGrandPrix(const PspGrandPrixResult& result);

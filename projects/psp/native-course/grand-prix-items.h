@@ -285,6 +285,7 @@ private:
     bool itemRouteLoaded_ = false;
     bool bananaActorsLoaded_ = false;
     unsigned boxCount_ = 0, frame_ = 0, lightningLockUntil_ = 0;
+    bool powMeritCredited_ = false;
     std::array<bool, PositionCount> lightningRecoveryPending_{};
     std::array<KartItem::ShockTetherDrop, PositionCount> shockDrops_{};
     std::array<bool, PositionCount> starSoundActive_{};

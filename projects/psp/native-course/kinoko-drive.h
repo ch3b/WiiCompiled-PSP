@@ -11,6 +11,7 @@
 
 #include <span>
 #include "grand-prix-items.h"
+#include "grand-prix-merit.h"
 #include "race-bench-route.h"
 #include "race-order.h"
 
@@ -85,6 +86,8 @@ public:
     unsigned RacerPlace(unsigned slot) const { return racerOrder_.Place(slot); }
     ScePspFVector3 Position(unsigned slot) const;
     unsigned RacerFinishMs(unsigned slot) const;
+    std::optional<int> CompletedMerit(unsigned course, unsigned engine) const;
+    unsigned MeritSources() const { return meritSources_; }
     void* AllocateResultAtlas(size_t bytes);
     const DriveState& RivalState() const { return rivalState_; }
     unsigned Place() const { return place_; }
@@ -139,6 +142,10 @@ private:
     bool rivalRespawning_ = false;
     unsigned nextRivalLogMs_ = 0;
     unsigned orderedPhysicsTick_ = 0;
+    unsigned observeTick_ = 0;
+    PspGrandPrixMerit::RaceInputs merit_{};
+    unsigned meritSources_ = PspGrandPrixMerit::Timing | PspGrandPrixMerit::Controller;
+    bool observeRace_ = false;
     bool wasRespawning_ = false, fcsrSaved_ = false;
     uint32_t originalFcsr_ = 0;
 };

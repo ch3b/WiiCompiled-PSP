@@ -45,6 +45,40 @@
 #include <pspkernel.h>
 
 namespace {
+PspGrandPrixMerit::RaceInputs* localMerit = nullptr;
+}
+
+extern "C" void PspGrandPrixStartBoost(unsigned slot)
+{
+    if (slot == 0 && localMerit) localMerit->startBoost = true;
+}
+
+extern "C" void PspGrandPrixMiniTurbo(unsigned slot)
+{
+    if (slot == 0 && localMerit) ++localMerit->miniTurbos;
+}
+
+extern "C" void PspGrandPrixOffroad(unsigned slot)
+{
+    if (slot == 0 && localMerit) ++localMerit->offroad;
+}
+
+extern "C" void PspGrandPrixRespawn(unsigned slot)
+{
+    if (slot == 0 && localMerit) ++localMerit->respawns;
+}
+
+extern "C" void PspGrandPrixCollision(unsigned slot)
+{
+    if (slot == 0 && localMerit) ++localMerit->collisions;
+}
+
+extern "C" void PspGrandPrixItemHit(unsigned slot)
+{
+    if (slot == 0 && localMerit) ++localMerit->itemsHit;
+}
+
+namespace {
 #if MKW_PSP_CLOUD_BATCH || MKW_PSP_BULLET_BATCH || MKW_PSP_POWER_BATCH
 GrandPrixItems* kartContactItems = nullptr;
 #endif
@@ -318,6 +352,12 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
     }
 #endif
     racerOrder_.Reset(racerCount_);
+    // PAL DriftSelect enables the controller flag on button 1 (Manual).
+    merit_.driftTypeFlag = request.drift == 1;
+#ifdef MKW_PSP_GP_MERIT_HOOKS
+    meritSources_ |= PspGrandPrixMerit::Boosts | PspGrandPrixMerit::Offroad;
+#endif
+    observeRace_ = Exists("qa-gp-observe");
     resultTimes_.fill(0);
 #if MKW_PSP_RACE_BENCH || MKW_PSP_ORDERED_GP
     if (orderedField_) {
@@ -452,6 +492,14 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
 ScePspFVector3 KinokoDrive::Position(unsigned slot) const
 {
     return ToPsp(Kart::KartObjectManager::Instance()->object(slot)->pos());
+}
+
+std::optional<int> KinokoDrive::CompletedMerit(unsigned course, unsigned engine) const
+{
+    if (!state_.finishMs || meritSources_ != PspGrandPrixMerit::AllSources) return {};
+    const auto reference = PspGrandPrixMerit::ReferenceFrames(course, engine);
+    if (!reference) return {};
+    return PspGrandPrixMerit::RaceMerit(merit_, reference);
 }
 
 unsigned KinokoDrive::RacerFinishMs(unsigned slot) const
@@ -790,6 +838,14 @@ void KinokoDrive::Step(const SceCtrlData& input)
 #if MKW_PSP_CLOUD_BATCH || MKW_PSP_BULLET_BATCH || MKW_PSP_POWER_BATCH
     kartContactItems = grandPrix_ && state_.stage == 2 ? &courseItems_ : nullptr;
 #endif
+    // PAL RaceinfoPlayer::Update counts from the first race-instance update
+    // through the finishing update, with the place from before the update.
+    const bool meritPending = grandPrix_ && state_.finishMs == 0;
+    if (meritPending) {
+        ++merit_.frames;
+        merit_.leadingFrames += place_ == 1;
+        localMerit = &merit_;
+    }
     scene_->calc();
 #if MKW_PSP_CLOUD_BATCH || MKW_PSP_BULLET_BATCH || MKW_PSP_POWER_BATCH
     kartContactItems = nullptr;
@@ -825,6 +881,14 @@ void KinokoDrive::Step(const SceCtrlData& input)
         LogOrderedPhysicsHeadroom(*scene_, "running", orderedPhysicsTick_);
     }
     ReadState();
+    if (state_.finishMs) localMerit = nullptr;
+    if (observeRace_ && ++observeTick_ % 8 == 0 && state_.stage == 2) {
+        RaceLog("ordered-local tick=%u race_ms=%u lap=%u checkpoint=%u x=%.4f z=%.4f "
+                "heading=%.6f speed=%.4f buttons=%08lx steering=%d\n",
+                observeTick_, raceTimeMs_, Lap(), state_.checkpoint, state_.position.x,
+                state_.position.z, state_.heading, state_.speed,
+                static_cast<unsigned long>(input.Buttons), steer);
+    }
 #if MKW_PSP_RACE_BENCH
     if (orderedField_ && state_.stage == 2 && orderedPhysicsTick_ % 8 == 0) {
         RaceLog("ordered-local tick=%u race_ms=%u lap=%u checkpoint=%u x=%.4f z=%.4f "
@@ -847,6 +911,14 @@ void KinokoDrive::Step(const SceCtrlData& input)
         for (unsigned slot = 0; slot < racerCount_; ++slot)
             itemPlaces[slot] = RacerPlace(slot);
         courseItems_.Step(*karts->object(0), raceTimeMs_, place_, std::span(itemPlaces).first(racerCount_));
+    }
+    localMerit = nullptr;
+    if (meritPending && state_.finishMs) {
+        RaceLog("gp-merit-timing frames=%u leading_frames=%u finish_ms=%u "
+                "start_boost=%u mini_turbos=%u offroad=%u item_hits=%u respawns=%u collisions=%u\n",
+                merit_.frames, merit_.leadingFrames, state_.finishMs,
+                unsigned(merit_.startBoost), merit_.miniTurbos, merit_.offroad, merit_.itemsHit,
+                unsigned(merit_.respawns), merit_.collisions);
     }
 }
 

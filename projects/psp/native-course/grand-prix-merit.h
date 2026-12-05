@@ -1,0 +1,99 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <optional>
+
+namespace PspGrandPrixMerit {
+
+enum Source : unsigned {
+    Timing = 1u << 0,
+    Controller = 1u << 1,
+    Boosts = 1u << 2,
+    Offroad = 1u << 3,
+    ItemHits = 1u << 4,
+    EffectContacts = 1u << 5,
+    DamageCollisions = 1u << 6,
+    Respawns = 1u << 7,
+    AllSources = Timing | Controller | Boosts | Offroad | ItemHits | EffectContacts |
+                 DamageCollisions | Respawns,
+};
+
+struct RaceInputs {
+    uint32_t frames, leadingFrames;
+    uint32_t miniTurbos, itemsHit, offroad, effectContacts, collisions;
+    uint16_t respawns;
+    bool startBoost, wheelController, driftTypeFlag;
+};
+
+// RaceinfoPlayer::ComputeGPRank (805368F8), for offline GP. The
+// special-mode object that contributes the extra +24 statistic is absent.
+inline int RaceMerit(const RaceInputs& in, unsigned referenceFrames)
+{
+    const auto reference = static_cast<float>(referenceFrames);
+    const int time = int(1000.0f * (reference - static_cast<float>(in.frames)) / reference);
+    const int lead = int(150u * in.leadingFrames / referenceFrames);
+    const auto merit = int64_t(time) + lead + 25 * int(in.startBoost) + in.miniTurbos +
+            in.itemsHit - in.offroad - in.effectContacts - in.collisions - 70 * int(in.respawns) +
+            10 * int(in.wheelController) + 25 * int(in.driftTypeFlag);
+    return int(std::clamp<int64_t>(merit, -50, 250));
+}
+
+// Mushroom Cup rows of the supplied Race/Common.szs ranktimeGP.krt.
+// Mirror uses column 2, the same original reference as 150cc.
+constexpr unsigned ReferenceFrames(unsigned course, unsigned engine)
+{
+    if (engine > 3) return 0;
+    constexpr unsigned times[][3]{{8320, 7990, 6670}, {9640, 8650, 7660},
+                                  {11290, 10300, 9310}, {12610, 11620, 10630}};
+    constexpr std::array courses{8u, 1u, 2u, 4u};
+    const auto found = std::ranges::find(courses, course);
+    return found == courses.end() ? 0 : times[found - courses.begin()][std::min(engine, 2u)];
+}
+
+constexpr uint8_t Trophy(unsigned place)
+{
+    return uint8_t(std::min(place - 1, 3u));
+}
+
+constexpr uint8_t Rank(int merit, unsigned points)
+{
+    // PAL StaticR tables at 808900C0 and 808900D8.
+    constexpr std::array meritThresholds{1000, 700, 400, 200, 0};
+    constexpr std::array pointThresholds{60u, 52u, 40u, 20u};
+    const auto meritRank = std::ranges::find_if(meritThresholds, [merit](int limit) {
+        return merit >= limit;
+    }) - meritThresholds.begin();
+    const auto pointsPenalty = std::ranges::find_if(pointThresholds, [points](unsigned limit) {
+        return points >= limit;
+    }) - pointThresholds.begin();
+    return uint8_t(std::min<decltype(meritRank)>(meritRank + pointsPenalty, 7));
+}
+struct FinalAward {
+    uint8_t trophy, rank;
+};
+
+class CupAwards {
+public:
+    bool Record(unsigned round, int merit)
+    {
+        if (round != finished_ || round >= 4 || merit < -50 || merit > 250) return false;
+        ++finished_;
+        merit_ += merit;
+        return true;
+    }
+
+    std::optional<FinalAward> Complete(unsigned finalPlace, unsigned points) const
+    {
+        if (finished_ != 4 || finalPlace == 0 || finalPlace > 12 || points > 60) return {};
+        return FinalAward{Trophy(finalPlace), Rank(merit_, points)};
+    }
+
+private:
+    unsigned finished_ = 0;
+    int merit_ = 0;
+};
+} // namespace PspGrandPrixMerit
+
+extern "C" void PspGrandPrixItemHit(unsigned slot);

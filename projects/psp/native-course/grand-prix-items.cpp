@@ -1,5 +1,6 @@
 #include <limits>
 #include "grand-prix-items.h"
+#include "grand-prix-merit.h"
 #include "race-log.h"
 #if MKW_PSP_BLOOPER_BATCH
 #include "item-pickup-resource.h"
@@ -908,6 +909,11 @@ void GrandPrixItems::UpdatePow(std::span<Kinoko::Kart::KartObject* const> racers
         auto* racer = racers[index];
         if (!racer) continue;
         if (racer->action()->takePowHit()) {
+            if (!powMeritCredited_) {
+                // PowMgr::Update credits once if any racer accepts this wave.
+                PspGrandPrixItemHit(pow_.Owner());
+                powMeritCredited_ = true;
+            }
             slots_[index] = {};
             Log("item-pow-hit", index, raceMs);
         }
@@ -1142,6 +1148,7 @@ GrandPrixItems::ShockResult GrandPrixItems::ApplyShock(unsigned racer, unsigned 
 
 void GrandPrixItems::UseLightning(unsigned racer, unsigned raceMs)
 {
+    bool affected = false;
     // ObjThunder::ApplyToPlayers addresses every opponent by stable racer index.
     for (unsigned opponent = 0; opponent < racerCount_; ++opponent) {
         if (opponent == racer) continue;
@@ -1149,10 +1156,17 @@ void GrandPrixItems::UseLightning(unsigned racer, unsigned raceMs)
         const unsigned duration = 72 + LightningShrinkTicks[LightningShrinkTicks.size() - racerCount_ + targetPlace - 1];
         switch (ApplyShock(opponent, duration)) {
         case ShockResult::Rejected: break;
-        case ShockResult::CancelledMega: Log("item-lightning-cancel-mega", opponent, raceMs); break;
-        case ShockResult::Shrunk: Log("item-lightning-hit", opponent, raceMs); break;
+        case ShockResult::CancelledMega:
+            Log("item-lightning-cancel-mega", opponent, raceMs);
+            affected = true;
+            break;
+        case ShockResult::Shrunk:
+            Log("item-lightning-hit", opponent, raceMs);
+            affected = true;
+            break;
         }
     }
+    if (affected) PspGrandPrixItemHit(racer);
     lightningLockUntil_ = frame_ + LightningLockTicks;
     if (sound_) sound_(soundContext_, 276, racer, nullptr); // ObjThunder::ApplyToPlayers, 807B7C20.
     Log("item-lightning-use", racer, raceMs);
@@ -1183,6 +1197,8 @@ void GrandPrixItems::ApplyBlooper(unsigned racer, unsigned raceMs)
     }
     const auto targets = KartItem::BlooperTargets(racer, places_[racer],
         std::span(racersByPlace).first(racerCount_), std::span(field).first(racerCount_));
+    if (std::ranges::any_of(std::span(targets).first(racerCount_), [](unsigned splats) { return splats != 0; }))
+        PspGrandPrixItemHit(racer);
     for (unsigned target = 0; target < racerCount_; ++target) {
         if (!targets[target]) continue;
         if (target == 0) {
@@ -1440,6 +1456,7 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
     const bool powUsed = accepted && slot.held == PowBlock;
     if (powUsed) {
         pow_.Use(index, std::span(places_).first(racerCount_), frame_);
+        powMeritCredited_ = false;
         Log("item-pow-use", index, raceMs);
         slot = {};
     }

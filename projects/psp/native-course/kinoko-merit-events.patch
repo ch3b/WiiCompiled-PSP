@@ -1,0 +1,110 @@
+--- a/source/game/kart/KartMove.cc
++++ b/source/game/kart/KartMove.cc
+@@ -26,6 +26,12 @@
+
+ #include <egg/math/Math.hh>
+ #include <egg/math/Quat.hh>
++
++#if defined(__PSP__)
++extern "C" void PspGrandPrixMiniTurbo(unsigned slot);
++extern "C" void PspGrandPrixOffroad(unsigned slot);
++extern "C" void PspGrandPrixRespawn(unsigned slot);
++#endif
+
+ namespace Kinoko::Kart {
+
+@@ -720,6 +726,14 @@
+     }
+
+     calcRisingWater();
++#if defined(__PSP__)
++    if (status.onBit(eStatus::TouchingGround) &&
++            status.offBit(eStatus::BeforeRespawn, eStatus::BoostOffroadInvincibility,
++                    eStatus::MegaItem, eStatus::BulletBillItem, eStatus::ThunderCloudItem) &&
++            collide()->surfaceFlags().onBit(KartCollide::eSurfaceFlags::Offroad)) {
++        PspGrandPrixOffroad(param()->playerIdx());
++    }
++#endif
+ }
+
+ /// @addr{0x8058677C}
+@@ -747,6 +761,12 @@
+     if (dist > 0.0f && status().offBit(Kart::eStatus::BoostOffroadInvincibility)) {
+         f32 speedScale = std::min(1.0f, dist / 100.0f);
+         m_kclSpeedFactor = 1.0f - (1.0f - param()->stats().kclSpeed[3]) * speedScale;
++#if defined(__PSP__)
++        if (speedScale >= 0.1f &&
++                status().offBit(eStatus::MegaItem, eStatus::BulletBillItem, eStatus::ThunderCloudItem)) {
++            PspGrandPrixOffroad(param()->playerIdx());
++        }
++#endif
+     }
+ }
+
+@@ -1166,6 +1186,9 @@
+
+     if (status.offBit(eStatus::BeforeRespawn, eStatus::InAction)) {
+         activateBoost(KartBoost::Type::MiniTurbo, mtLength);
++#if defined(__PSP__)
++        PspGrandPrixMiniTurbo(param()->playerIdx());
++#endif
+     }
+
+     m_driftState = DriftState::NotDrifting;
+@@ -2570,6 +2593,9 @@
+ void KartMove::triggerRespawn() {
+     m_timeInRespawn = 0;
+     status().setBit(eStatus::TriggerRespawn);
++#if defined(__PSP__)
++    PspGrandPrixRespawn(param()->playerIdx());
++#endif
+ }
+
+ /// @addr{0x80587B30}
+--- a/source/game/kart/KartState.cc
++++ b/source/game/kart/KartState.cc
+@@ -9,6 +9,10 @@
+
+ #include "game/system/RaceConfig.hh"
+ #include "game/system/RaceManager.hh"
++
++#if defined(__PSP__)
++extern "C" void PspGrandPrixStartBoost(unsigned slot);
++#endif
+
+ namespace Kinoko::Kart {
+
+@@ -413,6 +417,9 @@
+         move()->burnout().start();
+     } else {
+         move()->applyStartBoost(START_BOOST_ENTRIES[idx].frames);
++#if defined(__PSP__)
++        PspGrandPrixStartBoost(param()->playerIdx());
++#endif
+     }
+ }
+
+--- a/source/game/kart/KartCollide.cc
++++ b/source/game/kart/KartCollide.cc
+@@ -16,6 +16,10 @@
+ #include "game/field/obj/ObjectCollidable.hh"
+
+ #include <egg/math/Math.hh>
++
++#if defined(__PSP__)
++extern "C" void PspGrandPrixCollision(unsigned slot);
++#endif
+
+ namespace Kinoko::Kart {
+
+@@ -391,6 +395,10 @@
+                 m_movement += hitDepth;
+
+                 if (newAction != Action::None) {
++#if defined(__PSP__)
++                    // Offline GP increments the stat for authored nonzero reactions.
++                    PspGrandPrixCollision(param()->playerIdx());
++#endif
+                     action()->setHitDepth(objectDirector->hitDepth(i));
+                     action()->start(newAction);
+                 }

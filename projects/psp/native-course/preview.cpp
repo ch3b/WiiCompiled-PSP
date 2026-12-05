@@ -25,6 +25,9 @@
 
 #include "course-format.h"
 #include "guard-clip.h"
+#if MKW_PSP_NATIVE_DRIVE
+#include "grand-prix-merit.h"
+#endif
 
 #ifndef MKW_PSP_KART_BANK
 #define MKW_PSP_KART_BANK 0
@@ -1004,6 +1007,11 @@ bool FileAvailable(const char* path)
 struct GrandPrixSession {
     unsigned round = 0;
     unsigned totals[RaceOrder::MaxRacers]{};
+    PspGrandPrixMerit::CupAwards awards;
+#if MKW_PSP_ORDERED_GP
+    std::optional<PspOpponentLineup::Lineup> lineup;
+    uint32_t lineupSeed = 0;
+#endif
 #if MKW_PSP_QA_DIRECT_COURSE
     bool singleRace = false;
 #endif
@@ -1034,7 +1042,12 @@ static bool RunPreview()
     RaceWipe wipe;
     RacePause pause;
 #if MKW_PSP_ORDERED_GP
-    const bool reserveOrderedArenasFirst = course.id == MushroomCup[0].id;
+    // A cup's result rows must refer to the same twelve racers in each round.
+#if MKW_PSP_QA_DIRECT_COURSE
+    const bool reserveOrderedArenasFirst = !cup.singleRace;
+#else
+    const bool reserveOrderedArenasFirst = true;
+#endif
 #else
     const bool reserveOrderedArenasFirst = FileAvailable("qa-ordered-field") &&
                                           FileAvailable("qa-ordered-arenas-first");
@@ -1065,7 +1078,12 @@ static bool RunPreview()
     uint32_t lineupSeed = 0;
 #if MKW_PSP_ORDERED_GP
     if (reserveOrderedArenasFirst) {
-        lineupSeed = std::rotl(sceKernelGetSystemTimeLow(), 24);
+        if (cup.lineup) {
+            orderedField = cup.lineup;
+            lineupSeed = cup.lineupSeed;
+        } else {
+            lineupSeed = std::rotl(sceKernelGetSystemTimeLow(), 24);
+        }
 #if MKW_PSP_RACE_BENCH
         // Pinned replays provide an explicit ordered-field seed. Normal
         // races keep the local system-counter seed when the file is absent.
@@ -1083,16 +1101,22 @@ static bool RunPreview()
         std::fclose(marker);
         if (!validSeed) return false;
 #endif
-        PspKartBank::Bank bank;
-        if (!bank.Load()) return false;
-        const PspCourseBank::RacerPair player{uint8_t(request.driver), uint8_t(request.vehicle)};
-        orderedField = PspOpponentLineup::Select(bank.Entries(), player, PspRaceDriverWeights,
-                request.unlockedDrivers, request.eligibleOpponentVehicles, lineupSeed);
         if (!orderedField) {
-            RaceLog("ordered-field-selection-failed masks=%08lx,%016llx\n",
-                    static_cast<unsigned long>(request.unlockedDrivers),
-                    static_cast<unsigned long long>(request.eligibleOpponentVehicles));
-            return false;
+            PspKartBank::Bank bank;
+            if (!bank.Load()) return false;
+            const PspCourseBank::RacerPair player{uint8_t(request.driver), uint8_t(request.vehicle)};
+            orderedField = PspOpponentLineup::Select(bank.Entries(), player, PspRaceDriverWeights,
+                    request.unlockedDrivers, request.eligibleOpponentVehicles, lineupSeed);
+            if (!orderedField) {
+                RaceLog("ordered-field-selection-failed masks=%08lx,%016llx\n",
+                        static_cast<unsigned long>(request.unlockedDrivers),
+                        static_cast<unsigned long long>(request.eligibleOpponentVehicles));
+                return false;
+            }
+#if MKW_PSP_ORDERED_GP
+            cup.lineup = orderedField;
+            cup.lineupSeed = lineupSeed;
+#endif
         }
         RaceLog("ordered-field-selection seed=%08lx\n", static_cast<unsigned long>(lineupSeed));
         for (unsigned slot = 0; slot < orderedField->size(); ++slot) {
@@ -1778,16 +1802,26 @@ static bool RunPreview()
                         ++resultCount;
                     }
                     if (resultCount == count) {
+                        if (drawOrderedField && count == RaceOrder::MaxRacers) {
+                            if (const auto merit = driving.CompletedMerit(course.id, request.engine)) {
+                                cup.awards.Record(cup.round, *merit);
+                            } else {
+                                RaceLog("gp-merit-unavailable round=%u sources=%02x\n",
+                                        cup.round + 1, driving.MeritSources());
+                            }
+                        }
                         for (unsigned slot = 0; slot < count; ++slot) {
                             const unsigned rank = driving.RacerPlace(slot);
                             cup.totals[slot] = resultRows[rank - 1].cupPoints;
                         }
                         std::copy_n(resultRows, count, cupRows);
                         std::stable_sort(cupRows, cupRows + count,
-                                [count](const auto& first, const auto& second) {
-                                    return first.cupPoints > second.cupPoints ||
-                                           (count == 2 && first.cupPoints == second.cupPoints &&
-                                            first.local && !second.local);
+                                [](const auto& first, const auto& second) {
+                                    // PAL GPVSLeaderboardTotal::ComparePlayers (8085CC84).
+                                    if (first.cupPoints != second.cupPoints)
+                                        return first.cupPoints > second.cupPoints;
+                                    if (first.local != second.local) return first.local;
+                                    return first.racePoints > second.racePoints;
                                 });
                     } else {
                         resultCount = 0;
@@ -1853,6 +1887,22 @@ static bool RunPreview()
                         RaceLog("gp-next-race from=%u to=%u\n", course.id, MushroomCup[cup.round + 1].id);
                     } else {
                         RaceLog("gp-cup-finished round=%u\n", cup.round + 1);
+                        if (lastCourse && !PspHomeExitRequested()) {
+                            const auto local = std::find_if(cupRows, cupRows + resultCount,
+                                    [](const auto& row) { return row.local; });
+                            if (local != cupRows + resultCount) {
+                                const auto award = cup.awards.Complete(local->rank, local->cupPoints);
+                                if (award) {
+                                    RaceLog("gp-award class=%u cup=%u place=%u points=%u trophy=%u rank=%u\n",
+                                            request.engine, request.cup, local->rank, local->cupPoints,
+                                            unsigned(award->trophy), unsigned(award->rank));
+                                    PspSaveCompletedGrandPrix({request.engine, request.cup, cup.round + 1,
+                                                               award->trophy, award->rank});
+                                } else {
+                                    RaceLog("gp-award-incomplete-merit round=%u\n", cup.round + 1);
+                                }
+                            }
+                        }
                     }
                     break;
                 }

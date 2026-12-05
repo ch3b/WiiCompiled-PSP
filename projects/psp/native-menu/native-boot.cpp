@@ -9,6 +9,9 @@
 
 #include "native-boot.h"
 #include "licence-save-file.h"
+#if MKW_PSP_NATIVE_DRIVE
+#include "grand-prix-save.h"
+#endif
 #include "psp_button_edges.h"
 #include "psp_native_cup_page.h"
 
@@ -38,6 +41,9 @@ namespace {
 using namespace PspNativeMenu;
 PspRaceRequest pendingRace;
 bool racePending = false;
+#if MKW_PSP_NATIVE_DRIVE
+PspLicenceSave::GrandPrixSave grandPrixSave;
+#endif
 
 #if MKW_PSP_NATIVE_BOOT
 constexpr unsigned kWidth = 480, kHeight = 272, kStride = 512;
@@ -707,6 +713,13 @@ public:
         return true;
     }
 
+#if MKW_PSP_NATIVE_DRIVE
+    void BindGrandPrixSave(PspLicenceSave::GrandPrixSave& save) const
+    {
+        save.End();
+        if (Profile().card.occupied) save.Begin(licenceSlot_, Profile().card.miiId, request_);
+    }
+#endif
     bool Launch() const { return launch_; }
     const PspRaceRequest& Request() const { return request_; }
     bool ShowLicence(unsigned slot = 0)
@@ -1406,6 +1419,9 @@ bool RunNativeMenu(bool firstFrameOnly = false)
         if (firstFrameOnly) break;
         if (menu.Launch()) {
             pendingRace = menu.Request();
+#if MKW_PSP_NATIVE_DRIVE
+            menu.BindGrandPrixSave(grandPrixSave);
+#endif
             Log("race-class", pendingRace.engine);
             Log("race-driver", pendingRace.driver);
             Log("race-vehicle", pendingRace.vehicle);
@@ -1431,11 +1447,25 @@ void PspFinishRaceHandoff()
     racePending = false;
 }
 
+PspGrandPrixSaveResult PspSaveCompletedGrandPrix(const PspGrandPrixResult& result)
+{
+#if MKW_PSP_NATIVE_DRIVE
+    const auto saved = grandPrixSave.Complete(result);
+    Log("licence-save-award", unsigned(saved));
+    return saved;
+#else
+    (void)result;
+    return PspGrandPrixSaveResult::Ineligible;
+#endif
+}
+
 extern "C" int PspMenuBoot()
 {
 #if MKW_PSP_NATIVE_DRIVE
     while (!PspHomeExitRequested() && RunNativeMenu() && !PspHomeExitRequested()) {
-        if (!PspRunLuigiDrive(pendingRace)) return 1;
+        const bool ran = PspRunLuigiDrive(pendingRace);
+        grandPrixSave.End();
+        if (!ran) return 1;
 #if MKW_PSP_RACE_BENCH
         if (auto* marker = std::fopen("qa-gp-finish-flow", "rb")) {
             std::fclose(marker);
