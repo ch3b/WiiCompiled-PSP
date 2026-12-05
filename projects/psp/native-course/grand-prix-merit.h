@@ -94,16 +94,31 @@ inline int RaceMerit(const RaceInputs& in, unsigned referenceFrames)
     return int(std::clamp<int64_t>(merit, -50, 250));
 }
 
-// Mushroom Cup rows of the supplied Race/Common.szs ranktimeGP.krt.
-// Mirror uses column 2, the same original reference as 150cc.
+// PAL course-ID rows from Race/Common.szs ranktimeGP.krt. The native
+// Mirror request uses the Wii 150cc column, as for the racing physics.
 constexpr unsigned ReferenceFrames(unsigned course, unsigned engine)
 {
-    if (engine > 3) return 0;
-    constexpr unsigned times[][3]{{8320, 7990, 6670}, {9640, 8650, 7660},
-                                  {11290, 10300, 9310}, {12610, 11620, 10630}};
-    constexpr std::array courses{8u, 1u, 2u, 4u};
-    const auto found = std::ranges::find(courses, course);
-    return found == courses.end() ? 0 : times[found - courses.begin()][std::min(engine, 2u)];
+    constexpr unsigned times[][3]{
+        {10300,  8650,  8650}, { 9640,  8650,  7660},
+        {11290, 10300,  9310}, {14260, 12610, 11950},
+        {12610, 11620, 10630}, {13270, 11950, 11290},
+        {13600, 12610, 11620}, {12940, 11620, 11290},
+        { 8320,  7990,  6670}, {10630,  9970,  8650},
+        {12940, 10960, 10300}, {15580, 14260, 12940},
+        {17230, 15580, 14260}, {16900, 15580, 13930},
+        {13930, 12610, 11620}, {15250, 13930, 12940},
+        { 8980,  8320,  7330}, {11290, 10630,  8980},
+        {13600, 12940, 12412}, {14920, 13270, 12940},
+        { 7330,  6670,  6010}, {12280, 10630,  9640},
+        {14590, 12610, 11620}, {14590, 12280, 11950},
+        { 9970,  8320,  7990}, { 6340,  6340,  5680},
+        {11290, 10630, 10300}, {14920, 13270, 11950},
+        {17230, 15250, 14260}, {15910, 15250, 13270},
+        {15910, 13600, 12940}, {12940, 11950, 10960},
+    };
+    static_assert(sizeof(times) / sizeof(times[0]) == 32);
+    if (course >= 32 || engine > 3) return 0;
+    return times[course][std::min(engine, 2u)];
 }
 
 constexpr uint8_t Trophy(unsigned place)
