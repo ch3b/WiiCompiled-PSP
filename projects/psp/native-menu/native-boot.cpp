@@ -562,6 +562,7 @@ public:
         driverConfirmAt_ = 0;
 #endif
         Log("page", unsigned(screen));
+        if (screen == MenuScreen::Cup && !extras_.cupStatus.empty()) LogCupReadback();
         return true;
     }
 
@@ -734,6 +735,21 @@ private:
         std::snprintf(path, sizeof(path), "cup-%u.movie", page_.Focus());
         cupMovieAt_ = now;
         Log("cup-movie", movie_.Open(path));
+    }
+
+    void LogCupReadback() const
+    {
+        const auto marker = sceIoOpen("qa-gp-observe", PSP_O_RDONLY, 0);
+        if (marker < 0) return;
+        sceIoClose(marker);
+        const unsigned cup = page_.Focus();
+        const auto& result = extras_.cupResults[cup];
+        if (auto* log = std::fopen("native-boot.log", "a")) {
+            std::fprintf(log, "licence-cup-readback slot=%u engine=%u cup=%u played=%u trophy=%u rank=%u\n",
+                         licenceSlot_, request_.engine, cup, unsigned(result.played),
+                         unsigned(result.trophy), unsigned(result.rank));
+            std::fclose(log);
+        }
     }
 
     void LogCourseAssets() const
