@@ -543,7 +543,9 @@ ScePspFVector3 KinokoDrive::Position(unsigned slot) const
 std::optional<PspGrandPrixMerit::MeritRange>
 KinokoDrive::CompletedMerit(unsigned course, unsigned engine) const
 {
-    if (!state_.finishMs) return {};
+    // PAL 80743180 loads the class cadence from 808CB3CC. Only 50cc
+    // disables this positive term, so higher classes need the original producer.
+    if (!state_.finishMs || engine != 0) return {};
     return PspGrandPrixMerit::RaceMeritRange(
         merit_, PspGrandPrixMerit::ReferenceFrames(course, engine), meritSources_);
 }

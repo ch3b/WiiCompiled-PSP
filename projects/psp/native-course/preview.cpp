@@ -1810,7 +1810,8 @@ static bool RunPreview()
                                             cup.round + 1, course.id, request.engine, merit->minimum,
                                             merit->maximum, missing);
                             } else {
-                                RaceLog("gp-merit-unavailable round=%u missing=%02x\n", cup.round + 1, missing);
+                                RaceLog("gp-merit-unavailable round=%u missing=%02x cadence_pending=%u\n",
+                                        cup.round + 1, missing, unsigned(request.engine != 0));
                             }
                         }
                         for (unsigned slot = 0; slot < count; ++slot) {
