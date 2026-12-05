@@ -144,6 +144,11 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
     "${PYTHON:-python3}" "$source_dir/pack-course.py" "$original" "$dest/decode-texture" \
       "$track_dest/course.psp" "${successor_options[@]}"
     manifest+=("Race/Course/$stem.szs" "courses/$track/"{course.psp,race.ui,rival.route})
+    if [[ ${PSP_ORDERED_GP:-0} == 1 ]]; then
+      "${PYTHON:-python3}" "$source_dir/pack-roster-index.py" "$track_dest/course.psp" \
+        "$dest/karts.psp" "$track_dest/course.psp.field"
+      manifest+=("courses/$track/course.psp.field")
+    fi
     if [[ $track == farm && ${PSP_FARM_ACTORS:-0} == 1 ]] ||
        [[ $track == kinoko && ${PSP_GORGE_ACTORS:-0} == 1 ]]; then
       "${PYTHON:-python3}" "$source_dir/pack-course-actors.py" "$original" "$dest/decode-texture" \
@@ -154,7 +159,11 @@ if [[ -n ${KINOKO_SOURCE:-} ]]; then
   course_archive="$1"
   common_archive="$3"
   if [[ ${PSP_GRAND_PRIX_CUP:-1} == 1 ]]; then
-    for track in ${PSP_GP_SUCCESSORS:-farm}; do
+    default_successors=farm
+    if [[ ${PSP_ORDERED_GP:-0} == 1 ]]; then
+      default_successors='farm kinoko factory'
+    fi
+    for track in ${PSP_GP_SUCCESSORS:-$default_successors}; do
       case "$track" in
         farm) pack_track farm farm_course 0 1 2 5 6 ;;
         kinoko) pack_track kinoko kinoko_course 0 1 3 4 5 ;;
