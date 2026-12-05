@@ -22,11 +22,11 @@ enum Source : unsigned {
 
 class ObjectWallEffect {
 public:
-    void Update(float speed, bool beforeRespawn)
+    void Update(float speed, bool beforeRespawn, bool bullet)
     {
         speed_ = speed;
         beforeRespawn_ = beforeRespawn;
-        age_ = std::min(age_ + 1, 100u);
+        if (!bullet) age_ = std::min(age_ + 1, 100u);
     }
 
     bool Contact(bool overZipper, bool zipperBoost, int zipperBoostFrames)
@@ -58,11 +58,12 @@ public:
     }
 
     bool Update(float speed, bool beforeRespawn, bool overZipper,
-                bool zipperBoost, int zipperBoostFrames)
+                bool zipperBoost, int zipperBoostFrames, bool bullet)
     {
-        age_ = std::min(age_ + 1, 100u);
+        // PAL 80693D84 skips the ordinary cooldown tick and contact clear in Bill.
+        if (!bullet) age_ = std::min(age_ + 1, 100u);
         const bool triggers = contact_ && !beforeRespawn && speed > 30.0f && age_ > 30;
-        contact_ = false;
+        if (!bullet) contact_ = false;
         if (!triggers) return false;
         age_ = 0;
         return !overZipper && (!zipperBoost || zipperBoostFrames >= 3);
