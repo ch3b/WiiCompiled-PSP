@@ -45,6 +45,14 @@ private:
 
 class TrackWallEffect {
 public:
+    // PAL 806A66A4 uses movement speed and its own cooldown.
+    bool BushContact(float movementSpeed, bool overZipper, bool zipperBoost, int zipperBoostFrames)
+    {
+        if (!(movementSpeed >= 0.5f) || bushAge_ <= 30) return false;
+        bushAge_ = 0;
+        return !overZipper && (!zipperBoost || zipperBoostFrames >= 3);
+    }
+
     void Contact(unsigned type, unsigned variant)
     {
         // One closest KCL entry reaches PAL Effects::Player::UpdateFromKartCollision.
@@ -61,7 +69,10 @@ public:
                 bool zipperBoost, int zipperBoostFrames, bool bullet)
     {
         // PAL 80693D84 skips the ordinary cooldown tick and contact clear in Bill.
-        if (!bullet) age_ = std::min(age_ + 1, 100u);
+        if (!bullet) {
+            age_ = std::min(age_ + 1, 100u);
+            bushAge_ = std::min(bushAge_ + 1, 100u);
+        }
         const bool triggers = contact_ && !beforeRespawn && speed > 30.0f && age_ > 30;
         if (!bullet) contact_ = false;
         if (!triggers) return false;
@@ -71,6 +82,7 @@ public:
 
 private:
     unsigned age_ = 0;
+    unsigned bushAge_ = 0;
     bool contact_ = false;
 };
 

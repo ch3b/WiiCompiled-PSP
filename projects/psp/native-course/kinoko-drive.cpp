@@ -78,9 +78,17 @@ extern "C" void PspGrandPrixCollision(unsigned slot)
 }
 
 #if MKW_PSP_GP_MERIT_HOOKS
-extern "C" void PspGrandPrixTrackContact(unsigned slot, unsigned type, unsigned variant)
+extern "C" void PspGrandPrixTrackContact(unsigned type, unsigned variant, float movementSpeed,
+                                         bool overZipper, bool zipperBoost, int zipperBoostFrames)
 {
-    if (slot == 0 && localMeritTrackWall) localMeritTrackWall->Contact(type, variant);
+    if (!localMeritTrackWall) return;
+    if (type == 0x0c && variant == 5) {
+        if (localMeritTrackWall->BushContact(movementSpeed, overZipper, zipperBoost,
+                                            zipperBoostFrames))
+            ++localMerit->effectContacts;
+    } else {
+        localMeritTrackWall->Contact(type, variant);
+    }
 }
 
 extern "C" void PspGrandPrixObjectWall(const Kinoko::Kart::KartObject& kart)
