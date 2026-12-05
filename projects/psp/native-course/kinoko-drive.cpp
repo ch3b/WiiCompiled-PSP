@@ -540,12 +540,12 @@ ScePspFVector3 KinokoDrive::Position(unsigned slot) const
     return ToPsp(Kart::KartObjectManager::Instance()->object(slot)->pos());
 }
 
-std::optional<int> KinokoDrive::CompletedMerit(unsigned course, unsigned engine) const
+std::optional<PspGrandPrixMerit::MeritRange>
+KinokoDrive::CompletedMerit(unsigned course, unsigned engine) const
 {
-    if (!state_.finishMs || meritSources_ != PspGrandPrixMerit::AllSources) return {};
-    const auto reference = PspGrandPrixMerit::ReferenceFrames(course, engine);
-    if (!reference) return {};
-    return PspGrandPrixMerit::RaceMerit(merit_, reference);
+    if (!state_.finishMs) return {};
+    return PspGrandPrixMerit::RaceMeritRange(
+        merit_, PspGrandPrixMerit::ReferenceFrames(course, engine), meritSources_);
 }
 
 unsigned KinokoDrive::RacerFinishMs(unsigned slot) const

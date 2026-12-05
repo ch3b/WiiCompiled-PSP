@@ -1803,13 +1803,14 @@ static bool RunPreview()
                     }
                     if (resultCount == count) {
                         if (drawOrderedField && count == RaceOrder::MaxRacers) {
+                            const unsigned missing = PspGrandPrixMerit::AllSources & ~driving.MeritSources();
                             if (const auto merit = driving.CompletedMerit(course.id, request.engine)) {
                                 if (cup.awards.Record(cup.round, *merit))
-                                    RaceLog("gp-merit-record round=%u course=%u engine=%u merit=%d\n",
-                                            cup.round + 1, course.id, request.engine, *merit);
+                                    RaceLog("gp-merit-record round=%u course=%u engine=%u min=%d max=%d missing=%02x\n",
+                                            cup.round + 1, course.id, request.engine, merit->minimum,
+                                            merit->maximum, missing);
                             } else {
-                                RaceLog("gp-merit-unavailable round=%u sources=%02x\n",
-                                        cup.round + 1, driving.MeritSources());
+                                RaceLog("gp-merit-unavailable round=%u missing=%02x\n", cup.round + 1, missing);
                             }
                         }
                         for (unsigned slot = 0; slot < count; ++slot) {

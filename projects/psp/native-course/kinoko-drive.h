@@ -86,7 +86,7 @@ public:
     unsigned RacerPlace(unsigned slot) const { return racerOrder_.Place(slot); }
     ScePspFVector3 Position(unsigned slot) const;
     unsigned RacerFinishMs(unsigned slot) const;
-    std::optional<int> CompletedMerit(unsigned course, unsigned engine) const;
+    std::optional<PspGrandPrixMerit::MeritRange> CompletedMerit(unsigned course, unsigned engine) const;
     unsigned MeritSources() const { return meritSources_; }
     void* AllocateResultAtlas(size_t bytes);
     const DriveState& RivalState() const { return rivalState_; }
