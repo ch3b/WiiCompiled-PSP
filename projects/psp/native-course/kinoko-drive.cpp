@@ -48,6 +48,7 @@ namespace {
 PspGrandPrixMerit::RaceInputs* localMerit = nullptr;
 #if MKW_PSP_GP_MERIT_HOOKS
 PspGrandPrixMerit::ObjectWallEffect* localMeritObjectWall = nullptr;
+PspGrandPrixMerit::TrackWallEffect* localMeritTrackWall = nullptr;
 #endif
 }
 
@@ -77,6 +78,11 @@ extern "C" void PspGrandPrixCollision(unsigned slot)
 }
 
 #if MKW_PSP_GP_MERIT_HOOKS
+extern "C" void PspGrandPrixTrackContact(unsigned slot, unsigned type, unsigned variant)
+{
+    if (slot == 0 && localMeritTrackWall) localMeritTrackWall->Contact(type, variant);
+}
+
 extern "C" void PspGrandPrixObjectWall(const Kinoko::Kart::KartObject& kart)
 {
     if (!localMeritObjectWall || kart.param()->playerIdx() != 0) return;
@@ -871,6 +877,7 @@ void KinokoDrive::Step(const SceCtrlData& input)
         localMerit = &merit_;
 #if MKW_PSP_GP_MERIT_HOOKS
         localMeritObjectWall = &meritObjectWall_;
+        localMeritTrackWall = &meritTrackWall_;
 #endif
     }
     scene_->calc();
@@ -910,6 +917,7 @@ void KinokoDrive::Step(const SceCtrlData& input)
     ReadState();
 #if MKW_PSP_GP_MERIT_HOOKS
     localMeritObjectWall = nullptr;
+    localMeritTrackWall = nullptr;
 #endif
     if (state_.finishMs) localMerit = nullptr;
     if (observeRace_ && ++observeTick_ % 8 == 0 && state_.stage == 2) {
@@ -930,10 +938,16 @@ void KinokoDrive::Step(const SceCtrlData& input)
 #endif
     const auto* karts = Kart::KartObjectManager::Instance();
 #if MKW_PSP_GP_MERIT_HOOKS
-    if (meritPending) {
+    if (meritPending && !state_.finishMs) {
         const auto& player = *karts->object(0);
-        meritObjectWall_.Update(player.velocity().length(),
-                               player.status().onBit(Kart::eStatus::BeforeRespawn));
+        using Kart::eStatus;
+        const auto& status = player.status();
+        const float speed = player.velocity().length();
+        const bool beforeRespawn = status.onBit(eStatus::BeforeRespawn);
+        meritObjectWall_.Update(speed, beforeRespawn);
+        if (meritTrackWall_.Update(speed, beforeRespawn, status.onBit(eStatus::OverZipper),
+                                  status.onBit(eStatus::ZipperBoost), player.move()->zipperBoostTimer()))
+            ++merit_.effectContacts;
     }
 #endif
 #if MKW_PSP_RACE_BENCH

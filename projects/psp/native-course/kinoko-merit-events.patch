@@ -97,18 +97,19 @@
 
 --- a/source/game/kart/KartCollide.cc
 +++ b/source/game/kart/KartCollide.cc
-@@ -16,6 +16,10 @@
+@@ -16,6 +16,11 @@
  #include "game/field/obj/ObjectCollidable.hh"
 
  #include <egg/math/Math.hh>
 +
 +#if defined(__PSP__)
 +extern "C" void PspGrandPrixCollision(unsigned slot);
++extern "C" void PspGrandPrixTrackContact(unsigned slot, unsigned type, unsigned variant);
 +#endif
 
  namespace Kinoko::Kart {
 
-@@ -391,6 +395,10 @@
+@@ -391,6 +396,10 @@
                  m_movement += hitDepth;
 
                  if (newAction != Action::None) {
@@ -119,6 +120,24 @@
                      action()->setHitDepth(objectDirector->hitDepth(i));
                      action()->start(newAction);
                  }
+@@ -953,6 +962,17 @@
+                     colData.roadVelocity = colInfo.roadVelocity;
+                 }
+
++#if defined(__PSP__)
++                if (param()->playerIdx() == 0) {
++                    // Original Kart::Collision::UpdateCollisionsInner queries this mask
++                    // for the closest entry before calling Effects::Mgr.
++                    constexpr Field::KCLTypeMask effectSurfaces = 0xeaf8bdffu;
++                    if (maskOut.on(effectSurfaces)) {
++                        const auto* entry = Field::CollisionDirector::Instance()->findClosestCollisionEntry(effectSurfaces);
++                        if (entry) PspGrandPrixTrackContact(0, entry->baseType(), entry->variant());
++                    }
++                }
++#endif
+                 processBody(colData, hitbox, &colInfo, maskOut);
+             }
+         }
 --- a/source/game/kart/KartAction.cc
 +++ b/source/game/kart/KartAction.cc
 @@ -522,6 +522,15 @@

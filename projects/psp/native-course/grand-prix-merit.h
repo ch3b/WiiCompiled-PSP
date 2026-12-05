@@ -43,6 +43,36 @@ private:
     bool beforeRespawn_ = false;
 };
 
+class TrackWallEffect {
+public:
+    void Contact(unsigned type, unsigned variant)
+    {
+        // One closest KCL entry reaches PAL Effects::Player::UpdateFromKartCollision.
+        switch (type) {
+        case 0x0c: contact_ |= variant != 5; break; // Variant 5 takes OnBushCollision.
+        case 0x0d: contact_ |= variant == 1 || variant == 2; break;
+        case 0x0f: contact_ = true; break;
+        case 0x14: contact_ |= variant == 7; break;
+        case 0x1e: contact_ |= variant == 0 || variant == 3; break;
+        }
+    }
+
+    bool Update(float speed, bool beforeRespawn, bool overZipper,
+                bool zipperBoost, int zipperBoostFrames)
+    {
+        age_ = std::min(age_ + 1, 100u);
+        const bool triggers = contact_ && !beforeRespawn && speed > 30.0f && age_ > 30;
+        contact_ = false;
+        if (!triggers) return false;
+        age_ = 0;
+        return !overZipper && (!zipperBoost || zipperBoostFrames >= 3);
+    }
+
+private:
+    unsigned age_ = 0;
+    bool contact_ = false;
+};
+
 struct RaceInputs {
     uint32_t frames, leadingFrames;
     uint32_t miniTurbos, itemsHit, offroad, effectContacts, collisions;

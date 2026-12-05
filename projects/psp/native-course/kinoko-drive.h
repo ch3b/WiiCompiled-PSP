@@ -146,6 +146,7 @@ private:
     PspGrandPrixMerit::RaceInputs merit_{};
 #if MKW_PSP_GP_MERIT_HOOKS
     PspGrandPrixMerit::ObjectWallEffect meritObjectWall_;
+    PspGrandPrixMerit::TrackWallEffect meritTrackWall_;
 #endif
     unsigned meritSources_ = PspGrandPrixMerit::Timing | PspGrandPrixMerit::Controller;
     bool observeRace_ = false;
