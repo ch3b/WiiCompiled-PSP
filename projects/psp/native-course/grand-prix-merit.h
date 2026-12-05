@@ -113,6 +113,29 @@ inline int RaceMerit(const RaceInputs& in, unsigned referenceFrames)
     return int(std::clamp<int64_t>(merit, -50, 250));
 }
 
+struct MeritRange {
+    int minimum, maximum;
+};
+
+inline std::optional<MeritRange> RaceMeritRange(const RaceInputs& measured, unsigned referenceFrames,
+                                                unsigned sources)
+{
+    constexpr auto unresolvedPenalties = EffectContacts | DamageCollisions;
+    constexpr auto required = AllSources & ~unresolvedPenalties;
+    if (!referenceFrames || (sources & required) != required) return {};
+    if ((sources & unresolvedPenalties) == unresolvedPenalties) {
+        const int merit = RaceMerit(measured, referenceFrames);
+        return MeritRange{merit, merit};
+    }
+
+    // Unresolved contacts can only lower the authored merit. Partial contact counts
+    // are not authoritative, so neither is used for the upper bound when unverified.
+    RaceInputs upper = measured;
+    if (!(sources & EffectContacts)) upper.effectContacts = 0;
+    if (!(sources & DamageCollisions)) upper.collisions = 0;
+    return MeritRange{-50, RaceMerit(upper, referenceFrames)};
+}
+
 // PAL course-ID rows from Race/Common.szs ranktimeGP.krt. The native
 // Mirror request uses the Wii 150cc column, as for the racing physics.
 constexpr unsigned ReferenceFrames(unsigned course, unsigned engine)
@@ -166,21 +189,31 @@ class CupAwards {
 public:
     bool Record(unsigned round, int merit)
     {
-        if (round != finished_ || round >= 4 || merit < -50 || merit > 250) return false;
+        return Record(round, MeritRange{merit, merit});
+    }
+
+    bool Record(unsigned round, MeritRange merit)
+    {
+        if (round != finished_ || round >= 4 ||
+            merit.minimum < -50 || merit.maximum > 250 || merit.minimum > merit.maximum) return false;
         ++finished_;
-        merit_ += merit;
+        minMerit_ += merit.minimum;
+        maxMerit_ += merit.maximum;
         return true;
     }
 
     std::optional<FinalAward> Complete(unsigned finalPlace, unsigned points) const
     {
         if (finished_ != 4 || finalPlace == 0 || finalPlace > 12 || points > 60) return {};
-        return FinalAward{Trophy(finalPlace), Rank(merit_, points)};
+        const auto rank = Rank(minMerit_, points);
+        if (rank != Rank(maxMerit_, points)) return {};
+        return FinalAward{Trophy(finalPlace), rank};
     }
 
 private:
     unsigned finished_ = 0;
-    int merit_ = 0;
+    int minMerit_ = 0;
+    int maxMerit_ = 0;
 };
 } // namespace PspGrandPrixMerit
 
