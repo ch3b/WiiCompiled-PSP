@@ -160,7 +160,7 @@ public:
                 const ContactActor contact{actor.movement.flight.position, radius * actor.launch.scale,
                                            wall.flags, 0, uint8_t(entry.owner), true};
                 if (checkContact(contact, target) && ScheduleLocalContactRemoval(wall.flags, wall.updateFlags))
-                    applyHit(actor.objectId, entry.owner);
+                    applyHit(actor.objectId, entry.owner, AwardsContactMerit(contact.flags, entry.owner, target));
             }
         }
     }

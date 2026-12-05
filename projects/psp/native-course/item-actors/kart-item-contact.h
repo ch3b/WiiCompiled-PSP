@@ -8,6 +8,13 @@
 namespace KartItem {
 constexpr uint32_t ContactOwnerProtected = 0x20000;
 
+// PAL CheckItemCollision 80572A88–80572AB0 credits the item owner
+// after dispatch, except for explicit suppression and self-contact.
+constexpr bool AwardsContactMerit(uint32_t flags, unsigned owner, unsigned target)
+{
+    return !(flags & 0x8000u) && owner != target;
+}
+
 // The local-race removal branch in 807A6D88 latches the removal callback
 // once and leaves it for the following Item::Obj update.
 constexpr bool ScheduleLocalContactRemoval(uint32_t& flags, uint32_t& updateFlags)

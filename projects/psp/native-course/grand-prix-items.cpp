@@ -494,7 +494,7 @@ void GrandPrixItems::Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsig
     if (bananaActorsLoaded_ && bananas_.HasPlacedContacts()) {
         for (unsigned index = 0; index < racerCount_; ++index) {
             if (!racers[index]) continue;
-            bananas_.ResolvePlacedContacts(*racers[index], index, raceMs, KartItem::CheckNativeContact,
+            bananas_.ResolvePlacedContacts(*racers[index], index, raceMs, KartItem::CheckNativeContact, PspGrandPrixItemHit,
                 [](auto& target) { target.action()->start(Kinoko::Kart::Action::SpinOnce); });
         }
     }
@@ -570,7 +570,8 @@ void GrandPrixItems::UpdateShells(std::span<Kinoko::Kart::KartObject* const> rac
             [&](const KartItem::ContactActor& actor, unsigned target) {
                 return KartItem::CheckNativeContact(actor, kart, uint8_t(target));
             },
-            [&](unsigned objectId, unsigned owner) {
+            [&](unsigned objectId, unsigned owner, bool credit) {
+                if (credit) PspGrandPrixItemHit(owner);
                 if (sound_) {
                     const auto& p = kart.pos();
                     const Banana::Vector position{p.x, p.y, p.z};
@@ -649,7 +650,7 @@ void GrandPrixItems::UpdateThrowables(std::span<Kinoko::Kart::KartObject* const>
                 LoseItemFromDamage(target, owner);
                 RaceLog("item-bomb-blast-hit owner=%u target=%u race_ms=%u\n", owner, target, raceMs);
                 return true;
-            });
+            }, PspGrandPrixItemHit);
         }
         throwables_.ResolveFakeBoxContacts(target, checkHull, [&](unsigned owner) {
             // Wii HandleFibCollision (8057325C) cues the struck kart.
@@ -666,7 +667,7 @@ void GrandPrixItems::UpdateThrowables(std::span<Kinoko::Kart::KartObject* const>
             if (!kart->action()->start(Kinoko::Kart::Action::ForwardLaunch)) return false;
             RaceLog("item-fake-box-hit owner=%u target=%u race_ms=%u\n", owner, target, raceMs);
             return true;
-        });
+        }, PspGrandPrixItemHit);
     }
 #endif
 }
@@ -771,6 +772,8 @@ void GrandPrixItems::UpdateBlueShell(std::span<Kinoko::Kart::KartObject* const> 
                 if (KartItem::CheckNativeContact(blast, *kart, uint8_t(target)) &&
                     kart->action()->start(Kinoko::Kart::Action::ExplosionLoseItem)) {
                     flight.blast.MarkHit(target);
+                    if (KartItem::AwardsContactMerit(blast.flags, blueShellOwner_, target))
+                        PspGrandPrixItemHit(blueShellOwner_);
                     LoseItemFromDamage(target, blueShellOwner_);
                     RaceLog("item-blue-hit owner=%u target=%u race_ms=%u\n", blueShellOwner_, target, raceMs);
                 }

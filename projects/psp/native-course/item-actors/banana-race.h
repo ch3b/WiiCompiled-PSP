@@ -353,9 +353,9 @@ public:
         });
     }
 
-    template <class CheckContact, class StartSpin>
+    template <class CheckContact, class Credit, class StartSpin>
     void ResolvePlacedContacts(KartObject& kart, unsigned target, unsigned raceMs,
-                               CheckContact checkContact, StartSpin startSpin)
+                               CheckContact checkContact, Credit credit, StartSpin startSpin)
     {
         // The shared item collision dispatch skips status word 4 bit 3.
         const auto ignoreItems = static_cast<Status>(4 * 32 + 3);
@@ -375,6 +375,7 @@ public:
             }
             RaceLog("item-banana-contact owner=%u target=%u actor=%u race_ms=%u\n",
                     actor.racer, target, unsigned(&actor - actors_.data()), raceMs);
+            if (KartItem::AwardsContactMerit(contact.flags, actor.racer, target)) credit(actor.racer);
             // Banana damage 80573178 rejects status word 2 bit 15.
             const auto rejectsBananaSpin = static_cast<Status>(2 * 32 + 15);
             if (kart.status().offBit(rejectsBananaSpin)) startSpin(kart);

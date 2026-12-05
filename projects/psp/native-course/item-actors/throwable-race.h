@@ -141,8 +141,8 @@ public:
 
     // Normal GP FIB uses the shared hull query and queues local removal
     // after an accepted result from Kart::Collision::HandleFibCollision.
-    template <class CheckHull, class HitKart>
-    void ResolveFakeBoxContacts(unsigned target, CheckHull checkHull, HitKart hitKart)
+    template <class CheckHull, class HitKart, class Credit>
+    void ResolveFakeBoxContacts(unsigned target, CheckHull checkHull, HitKart hitKart, Credit credit)
     {
         for (auto& entry : entries_) {
             if (entry.phase == Phase::Free || entry.objectId != FakeBoxObject || entry.contactUpdateFlags)
@@ -156,13 +156,15 @@ public:
                 flags, 0, uint8_t(entry.owner), true,
             };
             if (!checkHull(contact, target) || !hitKart(entry.owner)) continue;
-            if (ScheduleLocalContactRemoval(flags, entry.contactUpdateFlags))
+            if (ScheduleLocalContactRemoval(flags, entry.contactUpdateFlags)) {
                 entry.launch.flags = flags;
+                if (AwardsContactMerit(contact.flags, entry.owner, target)) credit(entry.owner);
+            }
         }
     }
 
-    template <class CheckHull, class HitKart>
-    void ResolveBombBlastContacts(unsigned target, CheckHull checkHull, HitKart hitKart)
+    template <class CheckHull, class HitKart, class Credit>
+    void ResolveBombBlastContacts(unsigned target, CheckHull checkHull, HitKart hitKart, Credit credit)
     {
         for (auto& entry : entries_) {
             if (entry.phase != Phase::Blast || !entry.blast.CanHit(target)) continue;
@@ -171,7 +173,10 @@ public:
                 entry.launch.flight.position, shape.releasedOuterRadius * entry.blast.scale,
                 entry.launch.flags, 0, uint8_t(entry.owner), true,
             };
-            if (checkHull(contact, target) && hitKart(entry.owner)) entry.blast.MarkHit(target);
+            if (checkHull(contact, target) && hitKart(entry.owner)) {
+                entry.blast.MarkHit(target);
+                if (AwardsContactMerit(contact.flags, entry.owner, target)) credit(entry.owner);
+            }
         }
     }
 
