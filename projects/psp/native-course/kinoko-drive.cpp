@@ -397,6 +397,11 @@ bool KinokoDrive::Load(const float*, float, const PspRaceRequest& request, int r
     // PAL 8058F5B4/805944C0 set the deferred-respawn flag only for player type 4.
     // Offline GP uses local slot 0 (PAL type 0) and counts at 805799AC instead.
     if (grandPrix_) meritSources_ |= PspGrandPrixMerit::Respawns;
+#if MKW_PSP_BULLET_BATCH && MKW_PSP_BLUE_SHELL_BATCH && MKW_PSP_SHELL_BATCH && \
+    MKW_PSP_POWER_BATCH && MKW_PSP_THROWABLE_BATCH && MKW_PSP_BLOOPER_BATCH && MKW_PSP_CLOUD_BATCH
+    // Local GP has the physical, area, kart-contact and timed Cloud credits.
+    if (grandPrix_) meritSources_ |= PspGrandPrixMerit::ItemHits;
+#endif
 #endif
     observeRace_ = Exists("qa-gp-observe");
     resultTimes_.fill(0);
