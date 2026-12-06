@@ -566,6 +566,14 @@ void* KinokoDrive::AllocateResultAtlas(size_t bytes)
     return scene_->currentScene()->heap()->alloc(static_cast<Kinoko::u32>(bytes), 64);
 }
 
+void* KinokoDrive::AllocateRaceArt(size_t bytes, size_t retained)
+{
+    auto* heap = scene_->currentScene()->heap();
+    if (heap->getHeapKind() != EGG::Heap::Kind::Frame ||
+        heap->getAllocatableSize(64) < bytes + retained) return nullptr;
+    return heap->alloc(static_cast<Kinoko::u32>(bytes), 64);
+}
+
 namespace Kinoko::Kart {
 void PspMushroomBoost(const KartMove* move, const EGG::Vector3f& position)
 {

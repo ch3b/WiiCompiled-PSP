@@ -1389,7 +1389,11 @@ static bool RunPreview()
     const bool highBoxArt = FrameFormat == GU_PSM_5650 && driving.GrandPrix() &&
         textureAt + BananaVisual::ScratchBytes <= vramSize && highBox.Load();
     ItemBoxVisual::Model distantBox;
-    const bool distantBoxArt = highBoxArt && distantBox.Load(true);
+    const bool distantBoxArt = highBoxArt && distantBox.Load(true, &driving,
+        [](void* context, size_t bytes) -> uint8_t* {
+            auto& race = *static_cast<KinokoDrive*>(context);
+            return static_cast<uint8_t*>(race.AllocateRaceArt(bytes, RaceLeaderboard::AtlasBytes()));
+        });
     if (driving.GrandPrix()) {
         RaceLog("item-box-high-art loaded=%u\n", unsigned(highBoxArt));
         RaceLog("item-box-distant-art loaded=%u\n", unsigned(distantBoxArt));
