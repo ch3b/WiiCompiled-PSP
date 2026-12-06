@@ -48,6 +48,7 @@ namespace {
 
 #if MKW_PSP_ITEM_AUDIO
 GrandPrixItems* mushroomBoostItems = nullptr;
+bool mushroomBoostBeforeItemStep = false;
 #endif
 PspGrandPrixMerit::RaceInputs* localMerit = nullptr;
 #if MKW_PSP_GP_MERIT_HOOKS
@@ -576,8 +577,9 @@ void PspMushroomBoost(const KartMove* move, const EGG::Vector3f& position)
     const auto& race = System::RaceConfig::Instance()->raceScenario();
     for (unsigned slot = 0; slot < race.playerCount; ++slot) {
         if (objects->object(slot)->move() == move) {
-            if (race.players[slot].type != System::RaceConfig::Player::Type::Ghost)
-                mushroomBoostItems->OnMushroomBoost(slot, {position.x, position.y, position.z});
+            const bool playDashSound = race.players[slot].type != System::RaceConfig::Player::Type::Ghost;
+            mushroomBoostItems->OnMushroomBoost(slot, {position.x, position.y, position.z},
+                                                mushroomBoostBeforeItemStep, playDashSound);
             return;
         }
     }
@@ -925,6 +927,7 @@ void KinokoDrive::Step(const SceCtrlData& input)
     }
 #if MKW_PSP_ITEM_AUDIO
     mushroomBoostItems = grandPrix_ && state_.stage == 2 ? &courseItems_ : nullptr;
+    mushroomBoostBeforeItemStep = true;
 #endif
     scene_->calc();
 #if MKW_PSP_ITEM_AUDIO
@@ -1015,6 +1018,7 @@ void KinokoDrive::Step(const SceCtrlData& input)
             itemPlaces[slot] = RacerPlace(slot);
 #if MKW_PSP_ITEM_AUDIO
         mushroomBoostItems = &courseItems_;
+        mushroomBoostBeforeItemStep = false;
 #endif
         courseItems_.Step(*karts->object(0), raceTimeMs_, place_, std::span(itemPlaces).first(racerCount_));
 #if MKW_PSP_ITEM_AUDIO

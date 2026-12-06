@@ -205,6 +205,15 @@ if [[ -n ${PSP_ITEMS_RESOURCES:-} ]]; then
   if [[ -f "$PSP_ITEMS_RESOURCES/$dash_instruments" && -f "$PSP_ITEMS_RESOURCES/$dash_waves" ]]; then
     item_resources+=("$dash_instruments" "$dash_waves")
   fi
+  mushroom_fx=(boost-sockets.psp mushroom-boost-{child,emitters,ring,textures,turbo}.psp)
+  have_mushroom_fx=1
+  for resource in "${mushroom_fx[@]}"; do
+    if [[ ! -f "$PSP_ITEMS_RESOURCES/$resource" ]]; then have_mushroom_fx=0; break; fi
+  done
+  if [[ $have_mushroom_fx == 1 ]]; then
+    cxx+=(-DMKW_PSP_MUSHROOM_FX=1)
+    item_resources+=("${mushroom_fx[@]}")
+  fi
   for resource in "${item_resources[@]}"; do
     cp "$PSP_ITEMS_RESOURCES/$resource" "$dest/$resource"
     if [[ " ${manifest[*]} " != *" $resource "* ]]; then manifest+=("$resource"); fi

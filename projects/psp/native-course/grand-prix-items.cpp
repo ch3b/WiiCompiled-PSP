@@ -172,11 +172,133 @@ bool HitsBox(Kinoko::Kart::CollisionGroup& group, const ScePspFVector3& position
 }
 
 #if MKW_PSP_ITEM_AUDIO
-void GrandPrixItems::OnMushroomBoost(unsigned racer, Banana::Vector position)
+void GrandPrixItems::OnMushroomBoost(unsigned racer, Banana::Vector position, bool beforeItemStep, bool playDashSound)
 {
-    if (racer < racerCount_ && sound_)
-        sound_(soundContext_, 412, racer, &position);
+    if (racer >= racerCount_) return;
+#if MKW_PSP_MUSHROOM_FX
+    mushroomBoost_[racer].Start(frame_, beforeItemStep);
+    if (!beforeItemStep) SpawnBoostChild(racer);
+#else
+    (void)beforeItemStep;
+#endif
+    if (playDashSound && sound_) sound_(soundContext_, 412, racer, &position);
 }
+#endif
+
+#if MKW_PSP_MUSHROOM_FX
+bool GrandPrixItems::LoadBoostChild()
+{
+    const auto readBank = [](const char* name, auto& data) {
+        auto* file = std::fopen(name, "rb");
+        if (!file) return false;
+        const bool ok = std::fread(data.data(), 1, data.size(), file) == data.size() &&
+                        std::fgetc(file) == EOF;
+        std::fclose(file);
+        return ok;
+    };
+    if (!readBank("mushroom-boost-emitters.psp", boostChildRecords_) ||
+        !readBank("boost-sockets.psp", boostChildSocketData_) ||
+        !boostChildSockets_.Bind(boostChildSocketData_)) return false;
+    const auto data = std::span<const uint8_t>(boostChildRecords_);
+    const auto word = [&](unsigned at) {
+        return unsigned(data[at]) | unsigned(data[at + 1]) << 8 |
+               unsigned(data[at + 2]) << 16 | unsigned(data[at + 3]) << 24;
+    };
+    const unsigned at = word(40), size = word(44);
+    ItemPickup::EmitterRecord child;
+    const unsigned turboOffset = word(24), turboSize = word(28);
+    ItemPickup::EmitterRecord turbo;
+    boostSmokeReady_ = turboOffset <= data.size() && turboSize <= data.size() - turboOffset &&
+        turbo.Bind(data.subspan(turboOffset, turboSize)) && turboStyle_.Bind(turbo) &&
+        boostSmoke_.Bind(data, pickupBank_);
+    return at <= data.size() && size <= data.size() - at &&
+           child.Bind(data.subspan(at, size)) && boostChild_.Bind(child, pickupBank_);
+}
+
+void GrandPrixItems::SpawnBoostChild(unsigned racer)
+{
+    if (!boostChildReady_) return;
+    using namespace Kinoko;
+    const auto* kart = Kart::KartObjectManager::Instance()->object(racer);
+    const unsigned vehicle = unsigned(System::RaceConfig::Instance()->raceScenario().players[racer].vehicle);
+    const auto& body = kart->pose();
+    const BoostEffects::Affine placement{{{body[0, 0], body[0, 1], body[0, 2], body[0, 3]},
+                                          {body[1, 0], body[1, 1], body[1, 2], body[1, 3]},
+                                          {body[2, 0], body[2, 1], body[2, 2], body[2, 3]}}};
+    const auto start = boostSparks_.size();
+    for (unsigned instance = 0; instance < 4; ++instance) {
+        const auto socket = boostChildSockets_.Get(vehicle, instance);
+        if (!socket) continue;
+        const auto transform = BoostEffects::Attach(*socket, placement, placement);
+        const ItemPickup::Vec3 origin{transform[0][3], transform[1][3], transform[2][3]};
+        ItemPickup::NextEffectSeed(itemEffectsSeed_); // Parent initialization.
+        uint32_t childSeed = ItemPickup::NextEffectSeed(itemEffectsSeed_);
+        boostChild_.Start(origin, childSeed, [&](auto spark) {
+            const auto velocity = spark.velocity;
+            const auto direction = [&](unsigned row) {
+                return transform[row][0] * velocity.x + transform[row][1] * velocity.y +
+                       transform[row][2] * velocity.z;
+            };
+            spark.velocity = {direction(0), direction(1), direction(2)};
+            boostSparks_.push_back(spark);
+        });
+    }
+#if MKW_PSP_RACE_BENCH
+    if (qaItemTrace_ && racer == 0)
+        RaceLog("item-boost-child racer=%u tick=%u spawned=%u\n",
+                racer, frame_, unsigned(boostSparks_.size() - start));
+#endif
+}
+void GrandPrixItems::AdvanceMushroomTurbo(std::span<Kinoko::Kart::KartObject* const> racers)
+{
+    using Kind = BoostEffects::SmokeMotion::Kind;
+    if (!boostSmokeReady_) return;
+    std::erase_if(boostTurboParticles_, [&](auto& smoke) { return !boostSmoke_.Tick(smoke.particle); });
+    const auto& players = Kinoko::System::RaceConfig::Instance()->raceScenario().players;
+    for (unsigned racer = 0; racer < racers.size(); ++racer) {
+        const auto& activation = mushroomBoost_[racer];
+        if (!activation.serial || !racers[racer]) continue;
+        const bool restarted = activation.serial != boostTurboSerial_[racer];
+        if (restarted) {
+            // 806A3AC4 kills live rk_miniTurbo before recreating its handles.
+            std::erase_if(boostTurboParticles_, [&](const auto& smoke) { return smoke.racer == racer; });
+            boostTurboSerial_[racer] = activation.serial;
+        }
+        // 8057F3D8 passes the original 90-tick duration to 806A3AC4.
+        // 8069C040 FollowFades at the duration boundary.
+        if (activation.Age(frame_) >= 90) continue;
+        const auto& body = racers[racer]->pose();
+        const BoostEffects::Affine placement{{{body[0, 0], body[0, 1], body[0, 2], body[0, 3]},
+                                              {body[1, 0], body[1, 1], body[1, 2], body[1, 3]},
+                                              {body[2, 0], body[2, 1], body[2, 2], body[2, 3]}}};
+        const unsigned vehicle = unsigned(players[racer].vehicle);
+        unsigned emitted = 0;
+        for (unsigned instance = 0; instance < 4; ++instance) {
+            auto& emitter = boostTurboEmitters_[racer][instance];
+            if (restarted) {
+                const auto socket = boostChildSockets_.Get(vehicle, instance);
+                emitter.socket = socket ? std::optional(BoostEffects::Prepare(*socket)) : std::nullopt;
+                if (emitter.socket) {
+                    emitter.emission = boostSmoke_.NewEmitter(Kind::Turbo);
+                    emitter.seed = ItemPickup::NextEffectSeed(itemEffectsSeed_);
+                }
+            }
+            if (!emitter.socket) continue;
+            const auto sample = emitter.emission.Tick();
+            if (!sample.births) continue;
+            const auto pose = BoostEffects::Attach(*emitter.socket, placement, placement);
+            boostSmoke_.EmitAtSocket(Kind::Turbo, sample, emitter.seed, pose, [&](auto particle) {
+                boostTurboParticles_.push_back({particle, racer});
+                ++emitted;
+            });
+        }
+#if MKW_PSP_RACE_BENCH
+        if (qaItemTrace_ && racer == 0 && restarted)
+            RaceLog("item-mushroom-turbo racer=%u tick=%u spawned=%u\n", racer, frame_, emitted);
+#endif
+    }
+}
+
 #endif
 
 bool GrandPrixItems::Load()
@@ -218,6 +340,9 @@ bool GrandPrixItems::Load()
         std::fclose(file);
         if (complete && pickupBank_.Bind(std::span(pickupData_).first(count)))
             pickupPlayback_.Bind(pickupBank_);
+#if MKW_PSP_MUSHROOM_FX
+            boostChildReady_ = LoadBoostChild();
+#endif
     }
 #endif
     LoadItemRoute();
@@ -367,6 +492,14 @@ void GrandPrixItems::Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsig
                          std::span<const unsigned> fieldPlaces)
 {
     ++frame_;
+#if MKW_PSP_MUSHROOM_FX
+    std::erase_if(boostSparks_, [&](auto& spark) { return !boostChild_.Tick(spark); });
+    if (boostChildReady_) {
+        for (unsigned racer = 0; racer < racerCount_; ++racer)
+            if (mushroomBoost_[racer].serial && mushroomBoost_[racer].tick == frame_)
+                SpawnBoostChild(racer);
+    }
+#endif
     AdvanceBoxes();
 #if MKW_PSP_PICKUP_FX
     pickupPlayback_.Tick();
@@ -487,6 +620,9 @@ void GrandPrixItems::Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsig
         }
         UpdateSlot(*racers[index], slots_[index], raceMs, index);
     }
+#if MKW_PSP_MUSHROOM_FX
+    AdvanceMushroomTurbo(std::span(racers).first(racerCount_));
+#endif
 
     // Wii Player::Update marks the local roulette active each tick (80797FD0).
     // RSARPlayer holds cue 226 while that flag is set (807157E8).

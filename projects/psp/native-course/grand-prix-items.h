@@ -1,5 +1,13 @@
 #pragma once
 
+#if MKW_PSP_MUSHROOM_FX
+#include "boost-activation.h"
+#include "boost-child-motion.h"
+#include "boost-socket-resource.h"
+#include "boost-smoke-motion.h"
+#include "boost-turbo-style.h"
+#endif
+
 #include "item-box-index.h"
 
 #include "pow-sequence.h"
@@ -81,7 +89,24 @@ public:
 
     bool Load();
 #if MKW_PSP_ITEM_AUDIO
-    void OnMushroomBoost(unsigned racer, Banana::Vector position);
+    void OnMushroomBoost(unsigned racer, Banana::Vector position, bool beforeItemStep, bool playDashSound);
+#if MKW_PSP_MUSHROOM_FX
+    const BoostEffects::Activation& MushroomBoost(unsigned racer) const { return mushroomBoost_[racer]; }
+    template<class Draw>
+    void ForEachBoostTurbo(Draw draw) const
+    {
+        for (const auto& smoke : boostTurboParticles_) {
+            const auto& particle = smoke.particle;
+            draw(particle.position, particle.age, turboStyle_.Sample(particle.age, particle.birthScale));
+        }
+    }
+    template<class Draw>
+    void ForEachBoostSpark(Draw draw) const
+    {
+        for (const auto& spark : boostSparks_)
+            draw(spark.position, spark.age, spark.life, boostChild_.Sample(spark));
+    }
+#endif
 #endif
     void Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsigned position = 1,
               std::span<const unsigned> fieldPlaces = {});
@@ -292,6 +317,33 @@ private:
     bool itemRouteLoaded_ = false;
     bool bananaActorsLoaded_ = false;
     unsigned boxCount_ = 0, frame_ = 0, lightningLockUntil_ = 0;
+#if MKW_PSP_MUSHROOM_FX
+    std::array<BoostEffects::Activation, PositionCount> mushroomBoost_{};
+    bool LoadBoostChild();
+    void SpawnBoostChild(unsigned racer);
+    void AdvanceMushroomTurbo(std::span<Kinoko::Kart::KartObject* const> racers);
+    struct TurboEmitter {
+        BoostEffects::SmokeEmission emission;
+        std::optional<BoostEffects::PreparedSocket> socket;
+        uint32_t seed;
+    };
+    struct TurboParticle {
+        BoostEffects::SmokeMotion::Particle particle;
+        unsigned racer;
+    };
+    BoostEffects::SmokeMotion boostSmoke_;
+    BoostEffects::TurboStyle turboStyle_;
+    std::array<std::array<TurboEmitter, 4>, PositionCount> boostTurboEmitters_{};
+    std::array<unsigned, PositionCount> boostTurboSerial_{};
+    std::vector<TurboParticle> boostTurboParticles_;
+    bool boostSmokeReady_ = false;
+    BoostEffects::ChildMotion boostChild_;
+    BoostEffects::SocketBank boostChildSockets_;
+    std::array<uint8_t, 5520> boostChildRecords_{};
+    std::array<uint8_t, 8 + 36 * 48> boostChildSocketData_{};
+    std::vector<BoostEffects::ChildMotion::Spark> boostSparks_;
+    bool boostChildReady_ = false;
+#endif
     bool powMeritCredited_ = false;
     std::array<bool, PositionCount> lightningRecoveryPending_{};
     std::array<KartItem::ShockTetherDrop, PositionCount> shockDrops_{};

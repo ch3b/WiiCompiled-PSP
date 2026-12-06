@@ -1,5 +1,9 @@
 #if MKW_PSP_ITEM_AUDIO
 #include "race-item-sound.h"
+#if MKW_PSP_MUSHROOM_FX
+#include "boost-socket-resource.h"
+#include "race-boost-ring.h"
+#endif
 #endif
 #if MKW_PSP_BLOOPER_BATCH
 #include "race-blooper-visual.h"
@@ -1358,6 +1362,21 @@ static bool RunPreview()
 #if MKW_PSP_KINOKO
 #if MKW_PSP_ITEM_AUDIO
     ItemSound::RaceAudio itemAudio;
+#if MKW_PSP_MUSHROOM_FX
+    std::array<uint8_t, 8 + 36 * 48> boostSocketBytes{};
+    BoostEffects::SocketBank boostSockets;
+    bool boostSocketTrace = false;
+    static BoostEffects::RingArt boostRing;
+    const bool boostRingReady = driving.GrandPrix() && boostRing.Load();
+    if (driving.GrandPrix()) {
+        if (auto* socketFile = std::fopen("boost-sockets.psp", "rb")) {
+            const bool complete = std::fread(boostSocketBytes.data(), 1, boostSocketBytes.size(), socketFile)
+                                  == boostSocketBytes.size() && std::fgetc(socketFile) == EOF;
+            std::fclose(socketFile);
+            boostSocketTrace = complete && boostSockets.Bind(boostSocketBytes);
+        }
+    }
+#endif
     if (driving.GrandPrix() && itemAudio.Load()) {
         const_cast<GrandPrixItems&>(driving.CourseItems()).BindSound(
             &itemAudio, ItemSound::RaceAudio::Play, ItemSound::RaceAudio::Hold,
@@ -2656,6 +2675,60 @@ static bool RunPreview()
         if (bulletOwner < RaceOrder::MaxRacers)
             triangles += bulletModel.Draw(driving.BulletModel(bulletOwner), items.BulletVisualTick(bulletOwner) - 1,
                                           frustum.right, frustum.up);
+#endif
+#if MKW_PSP_MUSHROOM_FX
+        if (!results && boostRingReady && boostSocketTrace) {
+            for (unsigned racer = 0; racer < driving.RacerCount(); ++racer) {
+                const auto& activation = items.MushroomBoost(racer);
+                if (!activation.serial) continue;
+                const auto age = activation.Age(items.Tick());
+                if (age >= 8) continue;
+                KinokoDrive::RacerModelIds ids{};
+                if (!driving.RacerModel(racer, ids)) continue;
+                const auto model = driving.Model(racer);
+                const BoostEffects::Affine placement{{{model.x.x, model.y.x, model.z.x, model.w.x * 100.f},
+                                                      {model.x.y, model.y.y, model.z.y, model.w.y * 100.f},
+                                                      {model.x.z, model.y.z, model.z.z, model.w.z * 100.f}}};
+                for (unsigned instance = 0; instance < 4; ++instance) {
+                    const auto socket = boostSockets.Get(ids.vehicle, instance);
+                    if (!socket) continue;
+                    const auto pose = BoostEffects::Attach(*socket, placement, placement);
+                    const ScePspFVector3 center{pose[0][3] * .01f, pose[1][3] * .01f, pose[2][3] * .01f};
+                    const auto submitted = boostRing.Draw(age, center, frustum.right, frustum.up);
+                    triangles += submitted;
+                }
+            }
+        }
+        if (!results && boostRingReady) {
+            unsigned turboTriangles = 0;
+            items.ForEachBoostTurbo([&](ItemPickup::Vec3 point, unsigned age, const ItemPickup::ParticleVisual& visual) {
+                const ScePspFVector3 center{point.x * .01f, point.y * .01f, point.z * .01f};
+                Batch bounds{};
+                bounds.center[0] = center.x;
+                bounds.center[1] = center.y;
+                bounds.center[2] = center.z;
+                const float width = visual.size[0] * visual.scale[0], height = visual.size[1] * visual.scale[1];
+                bounds.radius = .005f * std::hypot(width, height);
+                if (frustum.Includes(bounds))
+                    turboTriangles += boostRing.DrawTurbo(age, width, height, center, frustum.right, frustum.up);
+            });
+            triangles += turboTriangles;
+            unsigned childTriangles = 0;
+            items.ForEachBoostSpark([&](ItemPickup::Vec3 point, unsigned age, unsigned life,
+                                       const ItemPickup::ParticleVisual& visual) {
+                const ScePspFVector3 center{point.x * .01f, point.y * .01f, point.z * .01f};
+                Batch bounds{};
+                bounds.center[0] = center.x;
+                bounds.center[1] = center.y;
+                bounds.center[2] = center.z;
+                const float width = visual.size[0] * visual.scale[0], height = visual.size[1] * visual.scale[1];
+                bounds.radius = .005f * std::hypot(width, height);
+                if (frustum.Includes(bounds))
+                    childTriangles += boostRing.DrawChild(age, life, width, height,
+                                                         center, frustum.right, frustum.up);
+            });
+            triangles += childTriangles;
+        }
 #endif
         if (!results) lakitu.Draw(kart, frustum.right, frustum.up);
 #if MKW_PSP_PICKUP_FX
