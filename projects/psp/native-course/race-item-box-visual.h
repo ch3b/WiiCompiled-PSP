@@ -18,24 +18,29 @@ namespace ItemBoxVisual {
 
 class Model {
 public:
-    bool Load(bool distant = false)
+    bool Load(bool distant = false, void* context = nullptr,
+              uint8_t* (*allocate)(void*,size_t) = nullptr)
     {
         using File = std::unique_ptr<std::FILE, decltype(&std::fclose)>;
         File file(std::fopen(distant ? "itembox-distant.psp" : "itembox-high.psp", "rb"), &std::fclose);
         Header h{};
         const unsigned imageCount = distant ? 3 : images_.size();
         const unsigned imageBytes = imageCount * sizeof(Image);
-        if (!file || std::fread(&h, sizeof(h), 1, file.get()) != 1 ||
-            std::memcmp(h.magic, distant ? "WCBOXLO1" : "WCBOXHI1", 8) || h.size > 200000 ||
+        if (!file || std::fread(&h, sizeof(h), 1, file.get()) != 1) return false;
+        const bool distantGx = distant && std::memcmp(h.magic, "WCBOXLO2", 8) == 0;
+        if ((!distantGx && std::memcmp(h.magic, distant ? "WCBOXLO1" : "WCBOXHI1", 8)) ||
+            h.size > (distantGx ? 220000u : 200000u) ||
             h.parts != parts_.size() || h.images != imageCount || h.textureTable != sizeof(h) + sizeof(parts_) ||
             h.size < h.textureTable + imageBytes)
             return false;
-        Bytes data(static_cast<uint8_t*>(memalign(64, h.size)), &std::free);
-        if (!data || std::fseek(file.get(), 0, SEEK_SET) != 0 ||
-            std::fread(data.get(), h.size, 1, file.get()) != 1 || std::fgetc(file.get()) != EOF)
+        Bytes data(nullptr, &std::free);
+        if (!(distantGx && allocate)) data.reset(static_cast<uint8_t*>(memalign(64, h.size)));
+        auto* blob = distantGx && allocate ? allocate(context, h.size) : data.get();
+        if (!blob || std::fseek(file.get(), 0, SEEK_SET) != 0 ||
+            std::fread(blob, h.size, 1, file.get()) != 1 || std::fgetc(file.get()) != EOF)
             return false;
-        std::memcpy(parts_.data(), data.get() + sizeof(h), sizeof(parts_));
-        std::memcpy(images_.data(), data.get() + h.textureTable, imageBytes);
+        std::memcpy(parts_.data(), blob + sizeof(h), sizeof(parts_));
+        std::memcpy(images_.data(), blob + h.textureTable, imageBytes);
         constexpr std::array<unsigned, 3> counts{564, 564, 6}, cull{1, 2, 0};
         const std::array<unsigned, 3> writeDepth{1, distant ? 1u : 0u, 1};
         constexpr std::array<unsigned, 6> widths{32, 32, 128, 32, 128, 32};
@@ -54,8 +59,13 @@ public:
                 !Contains(h.size, images_[k].offset, width * height * pixelBytes))
                 return false;
         }
-        sceKernelDcacheWritebackRange(data.get(), h.size);
-        bytes_ = std::move(data);
+        constexpr unsigned mipBytes = (128 * 128 + 64 * 64) * 2;
+        if (distantGx && (h.reserved % 16 || h.reserved < images_[1].offset + 256 * 256 * 2 ||
+                          !Contains(h.size, h.reserved, mipBytes))) return false;
+        distantMips_ = distantGx ? h.reserved : 0;
+        sceKernelDcacheWritebackRange(blob, h.size);
+        bytes_ = blob;
+        ownedBytes_ = std::move(data);
         return true;
     }
 
@@ -96,9 +106,24 @@ public:
         sceGuFrontFace(GU_CCW);
         sceGuEnable(GU_BLEND);
         sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0xffffffffu, 0xffffffffu);
-        BindTexture(1, GU_REPEAT, GU_PSM_5551);
-        sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+        if (distantMips_) {
+            sceGuTexMode(GU_PSM_5650, 2, 0, GU_FALSE);
+            sceGuTexImage(0, 256, 256, 256, bytes_ + images_[1].offset);
+            sceGuTexImage(1, 128, 128, 128, bytes_ + distantMips_);
+            sceGuTexImage(2, 64, 64, 64, bytes_ + distantMips_ + 128 * 128 * 2);
+            sceGuTexWrap(GU_REPEAT, GU_REPEAT);
+            sceGuTexFilter(GU_LINEAR_MIPMAP_LINEAR, GU_LINEAR);
+            sceGuTexLevelMode(GU_TEXTURE_AUTO, -2.f);
+            sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+        } else {
+            BindTexture(1, GU_REPEAT, GU_PSM_5551);
+            sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+        }
         Emit(1, shell);
+        if (distantMips_) {
+            sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+            sceGuTexLevelMode(GU_TEXTURE_AUTO, 0.f);
+        }
 
         sceGuDisable(GU_BLEND);
         sceGuDisable(GU_CULL_FACE);
@@ -269,7 +294,7 @@ private:
     {
         const auto& image = images_[k];
         sceGuTexMode(format, 0, 0, GU_FALSE);
-        sceGuTexImage(0, image.width, image.height, image.width, bytes_.get() + image.offset);
+        sceGuTexImage(0, image.width, image.height, image.width, bytes_ + image.offset);
         sceGuTexWrap(wrap, wrap);
     }
 
@@ -278,10 +303,12 @@ private:
         const auto& part = parts_[i];
         sceGumLoadMatrix(&matrix);
         sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_NORMAL_32BITF | GU_VERTEX_32BITF |
-                        GU_TRANSFORM_3D, part.count, nullptr, bytes_.get() + part.offset);
+                        GU_TRANSFORM_3D, part.count, nullptr, bytes_ + part.offset);
     }
 
-    Bytes bytes_{nullptr, &std::free};
+    const uint8_t* bytes_ = nullptr;
+    Bytes ownedBytes_{nullptr, &std::free};
+    unsigned distantMips_ = 0;
     std::array<Part, 3> parts_{};
     std::array<Image, 6> images_{};
 };

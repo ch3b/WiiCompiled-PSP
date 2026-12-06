@@ -89,6 +89,7 @@ public:
     std::optional<PspGrandPrixMerit::MeritRange> CompletedMerit(unsigned course, unsigned engine) const;
     unsigned MeritSources() const { return meritSources_; }
     void* AllocateResultAtlas(size_t bytes);
+    void* AllocateRaceArt(size_t bytes, size_t retained);
     const DriveState& RivalState() const { return rivalState_; }
     unsigned Place() const { return place_; }
 #if MKW_PSP_RACE_BENCH
