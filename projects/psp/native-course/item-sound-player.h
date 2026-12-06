@@ -27,6 +27,8 @@ public:
         return !failed_;
     }
 
+    unsigned SequenceTick() const { return sequenceTick_; }
+
     void Render(std::span<int16_t> output)
     {
         for (auto& sample : output) {
@@ -105,6 +107,7 @@ private:
         sequenceClock_ += 120 * 48;
         if (sequenceClock_ >= rate_ * 60) {
             sequenceClock_ -= rate_ * 60;
+            ++sequenceTick_;
             TickSequence();
         }
         return mix;
@@ -439,6 +442,7 @@ private:
     uint32_t random_ = 0;
     unsigned activeVoices_ = 0;
     float ambientPan_ = 0.f;
+    unsigned sequenceTick_ = 0;
     unsigned rate_ = 0, sequenceClock_ = 0, envelopeClock_ = 0, unsupported_ = 0;
     bool failed_ = false;
 };

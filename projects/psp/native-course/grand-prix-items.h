@@ -80,6 +80,9 @@ public:
     }
 
     bool Load();
+#if MKW_PSP_ITEM_AUDIO
+    void OnMushroomBoost(unsigned racer, Banana::Vector position);
+#endif
     void Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsigned position = 1,
               std::span<const unsigned> fieldPlaces = {});
     std::span<const GrandPrixItemBox> Boxes() const { return {boxes_.data(), boxCount_}; }

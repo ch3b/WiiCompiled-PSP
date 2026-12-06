@@ -200,6 +200,11 @@ if [[ -n ${PSP_ITEMS_RESOURCES:-} ]]; then
                   banana.psp blooper-ink.psp bomb.psp bombCore.psp gesso.psp
                   item-sine.bin itemBoxNise.psp itembox-{distant,high}.psp kart_killer.psp
                   koura_{green,red}.psp kumo.psp pickup-textures.psp pickup.ef togezo_koura.psp)
+  dash_instruments=audio-vehicle-dash-instruments.psp
+  dash_waves=audio-vehicle-dash-waves.psp
+  if [[ -f "$PSP_ITEMS_RESOURCES/$dash_instruments" && -f "$PSP_ITEMS_RESOURCES/$dash_waves" ]]; then
+    item_resources+=("$dash_instruments" "$dash_waves")
+  fi
   for resource in "${item_resources[@]}"; do
     cp "$PSP_ITEMS_RESOURCES/$resource" "$dest/$resource"
     if [[ " ${manifest[*]} " != *" $resource "* ]]; then manifest+=("$resource"); fi

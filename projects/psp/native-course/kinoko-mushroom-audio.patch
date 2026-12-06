@@ -1,0 +1,19 @@
+--- a/source/game/kart/KartMove.cc
++++ b/source/game/kart/KartMove.cc
+@@ -2161,6 +2161,8 @@
+ }
+
+ /// @addr{0x8057F3D8}
++extern void PspMushroomBoost(const KartMove*, const EGG::Vector3f&);
++
+ void KartMove::activateMushroom() {
+     constexpr s16 MUSHROOM_DURATION = 90;
+
+@@ -2175,6 +2177,7 @@
+     m_mushroomBoostTimer = MUSHROOM_DURATION;
+     status.setBit(eStatus::MushroomBoost);
+     setOffroadInvincibility(MUSHROOM_DURATION);
++    PspMushroomBoost(this, pos());
+ }
+
+ /// @addr{0x8057F96C}
