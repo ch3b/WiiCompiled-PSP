@@ -115,6 +115,8 @@ public:
     std::span<const GrandPrixItemBoxBreak> BoxBreaks() const { return {boxBreaks_.data(), boxCount_}; }
 #if MKW_PSP_BLOOPER_BATCH
     GrandPrixBlooperCue BlooperCue(unsigned racer) const { return blooperCues_[racer]; }
+    bool BlooperTargetModel(unsigned weight, bool rearView, ScePspFVector3 viewForward,
+                            KartItem::Model& model, unsigned& clip) const;
     bool BlooperStartModel(KartItem::Model& model) const
     {
         constexpr unsigned StartFrames = 70; // Original gesso.brres start CHR0.

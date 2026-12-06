@@ -1369,6 +1369,37 @@ void GrandPrixItems::UseLightning(unsigned racer, unsigned raceMs)
 }
 
 #if MKW_PSP_BLOOPER_BATCH
+bool GrandPrixItems::BlooperTargetModel(unsigned weight, bool rearView, ScePspFVector3 viewForward,
+                                        KartItem::Model& model, unsigned& clip) const
+{
+    using Phase = KartItem::BlooperScreen::Phase;
+    const auto phase = blooperScreen_.Current();
+    if (phase != Phase::Attack && phase != Phase::AttackEnd) return false;
+
+    // 807A99DC–807A99E8 reads the target driver's weight-specific distance
+    // and scale from StaticR 808A5860 and 808A586C.
+    constexpr float Distance[]{85.f, 100.f, 140.f};
+    constexpr float Scale[]{.39f, .41f, .44f};
+    if (weight >= std::size(Distance)) return false;
+
+    const auto& target = *Kinoko::Kart::KartObjectManager::Instance()->object(0);
+    constexpr auto up = Vector3f::ey;
+    const auto direction = rearView ? Vector3f{-viewForward.x, -viewForward.y, -viewForward.z}
+                                    : target.move()->dir() * -1.f;
+    auto right = up.cross(direction);
+    if (right.squaredLength() <= std::numeric_limits<float>::epsilon()) return false;
+    right.normalise();
+    const auto back = right.cross(up);
+    // GessoScreen::UpdateModel (807A88F8) uses a Y offset of 180
+    // and local Z equal to negative distance for an active target.
+    const auto position = (target.pos() + up * 180.f - back * Distance[weight]) * WiiToPsp;
+    const auto pack = [](const Vector3f& v) { return ScePspFVector3{v.x, v.y, v.z}; };
+    model = {6, pack(position), pack(right), pack(up), pack(back), Scale[weight],
+             blooperScreen_.AnimationTick(frame_)};
+    clip = phase == Phase::Attack ? 1 : 2; // gesso.psp packs start, attack, attack_end.
+    return true;
+}
+
 void GrandPrixItems::ApplyBlooper(unsigned racer, unsigned raceMs)
 {
     std::array<unsigned, PositionCount> racersByPlace;

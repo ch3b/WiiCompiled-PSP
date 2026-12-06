@@ -1415,7 +1415,7 @@ static bool RunPreview()
 #endif
 #if MKW_PSP_BLOOPER_BATCH
     BlooperInk::Visual blooperInk;
-    ItemModelVisual::Model<3, 1> blooperBody;
+    ItemModelVisual::Model<3, 2> blooperBody;
     bool blooperBodyReady = false, blooperBodyAttempted = false;
     unsigned lastInkFrame = 0;
     bool blooperInkReady = false, blooperLoadAttempted = false;
@@ -2775,16 +2775,25 @@ static bool RunPreview()
                 });
 #endif
 #if MKW_PSP_BLOOPER_BATCH
-        KartItem::Model blooperStart;
-        if (!results && items.BlooperStartModel(blooperStart)) {
+        KartItem::Model blooperStart, blooperTarget;
+        unsigned targetClip = 0;
+        const bool drawStart = !results && items.BlooperStartModel(blooperStart);
+        const bool drawTarget = !results && request.driver < std::size(PspRaceDriverWeights)
+                && items.BlooperTargetModel(PspRaceDriverWeights[request.driver], rearView, frustum.forward,
+                                           blooperTarget, targetClip);
+        if (drawStart || drawTarget) {
             if (!std::exchange(blooperBodyAttempted, true)) {
                 blooperBodyReady = blooperBody.Load("gesso.psp");
                 RaceLog("item-blooper-body loaded=%u\n", unsigned(blooperBodyReady));
             }
             if (blooperBodyReady) {
                 blooperBody.BeginFrame();
-                triangles += blooperBody.Draw(blooperStart, frustum.right, frustum.up,
-                                              0, float(blooperStart.animationTick));
+                if (drawStart)
+                    triangles += blooperBody.Draw(blooperStart, frustum.right, frustum.up,
+                                                 0, float(blooperStart.animationTick));
+                if (drawTarget)
+                    triangles += blooperBody.Draw(blooperTarget, frustum.right, frustum.up,
+                                                 targetClip, float(blooperTarget.animationTick));
             }
         }
         const auto ink = items.BlooperCue(0);
