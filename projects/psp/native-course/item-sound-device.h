@@ -12,6 +12,7 @@ namespace ItemSound {
 class Device {
 public:
     static constexpr unsigned BoxCue = 244, BoxCount = 64;
+    static constexpr unsigned VehicleDashCue = 412, RenderedCueCapacity = VehicleDashCue + 1;
 
     struct Bank {
         unsigned id;
@@ -173,10 +174,16 @@ private:
 
     void Apply(Event event)
     {
+        Slot* restart = nullptr;
         if (event.operation != Operation::Play) {
             for (auto& slot : players_) {
                 if (!slot.active || slot.owner != event.owner || slot.cue != event.cue) continue;
-                if (event.operation == Operation::PlayNew) return;
+                if (event.operation == Operation::PlayNew) {
+                    // KartActor::PlayBoostSound restarts a matching dash through sequence tick 48.
+                    if (event.cue != VehicleDashCue || slot.player.SequenceTick() > 48) return;
+                    restart = &slot;
+                    break;
+                }
                 if (event.operation == Operation::Update) {
                     slot.gain = event.gain;
                     slot.player.SetAmbientPan(event.pan);
@@ -201,8 +208,8 @@ private:
         if (cue.sequence.empty()) return;
         for (const auto& bank : banks_) {
             if (cue.bank != bank.id) continue;
-            Slot* target = nullptr;
-            for (auto& slot : players_) {
+            Slot* target = restart;
+            if (!target) for (auto& slot : players_) {
                 if (!slot.active) {
                     target = &slot;
                     break;
@@ -333,7 +340,7 @@ private:
         bool active = false, unreported = false, held = false;
     };
     std::array<Slot, PlayerCount> players_{};
-    std::array<std::atomic<unsigned>, 296> rendered_{};
+    std::array<std::atomic<unsigned>, RenderedCueCapacity> rendered_{};
     std::array<std::atomic<uint32_t>, 2> boxMask_{};
     std::atomic<unsigned> boxUpdates_{0};
     // A single rendered frame may run multiple 12-racer simulation ticks.

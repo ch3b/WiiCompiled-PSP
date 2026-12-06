@@ -45,6 +45,10 @@
 #include <pspkernel.h>
 
 namespace {
+
+#if MKW_PSP_ITEM_AUDIO
+GrandPrixItems* mushroomBoostItems = nullptr;
+#endif
 PspGrandPrixMerit::RaceInputs* localMerit = nullptr;
 #if MKW_PSP_GP_MERIT_HOOKS
 PspGrandPrixMerit::ObjectWallEffect* localMeritObjectWall = nullptr;
@@ -561,6 +565,27 @@ void* KinokoDrive::AllocateResultAtlas(size_t bytes)
     return scene_->currentScene()->heap()->alloc(static_cast<Kinoko::u32>(bytes), 64);
 }
 
+namespace Kinoko::Kart {
+void PspMushroomBoost(const KartMove* move, const EGG::Vector3f& position)
+{
+#if MKW_PSP_ITEM_AUDIO
+    if (!mushroomBoostItems) return;
+    const auto* objects = KartObjectManager::Instance();
+    const auto& race = System::RaceConfig::Instance()->raceScenario();
+    for (unsigned slot = 0; slot < race.playerCount; ++slot) {
+        if (objects->object(slot)->move() == move) {
+            if (race.players[slot].type != System::RaceConfig::Player::Type::Ghost)
+                mushroomBoostItems->OnMushroomBoost(slot, {position.x, position.y, position.z});
+            return;
+        }
+    }
+#else
+    (void)move;
+    (void)position;
+#endif
+}
+} // namespace Kinoko::Kart
+
 bool KinokoDrive::RacerModel(unsigned slot, RacerModelIds& ids) const
 {
     if (slot >= racerCount_) return false;
@@ -896,7 +921,13 @@ void KinokoDrive::Step(const SceCtrlData& input)
         localMeritTrackWall = &meritTrackWall_;
 #endif
     }
+#if MKW_PSP_ITEM_AUDIO
+    mushroomBoostItems = grandPrix_ && state_.stage == 2 ? &courseItems_ : nullptr;
+#endif
     scene_->calc();
+#if MKW_PSP_ITEM_AUDIO
+    mushroomBoostItems = nullptr;
+#endif
 #if MKW_PSP_CLOUD_BATCH || MKW_PSP_BULLET_BATCH || MKW_PSP_POWER_BATCH
     kartContactItems = nullptr;
 #endif
@@ -980,7 +1011,13 @@ void KinokoDrive::Step(const SceCtrlData& input)
         std::array<unsigned, 12> itemPlaces{};
         for (unsigned slot = 0; slot < racerCount_; ++slot)
             itemPlaces[slot] = RacerPlace(slot);
+#if MKW_PSP_ITEM_AUDIO
+        mushroomBoostItems = &courseItems_;
+#endif
         courseItems_.Step(*karts->object(0), raceTimeMs_, place_, std::span(itemPlaces).first(racerCount_));
+#if MKW_PSP_ITEM_AUDIO
+        mushroomBoostItems = nullptr;
+#endif
     }
     localMerit = nullptr;
     if (meritPending && state_.finishMs) {

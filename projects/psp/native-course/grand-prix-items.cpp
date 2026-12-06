@@ -171,6 +171,14 @@ bool HitsBox(Kinoko::Kart::CollisionGroup& group, const ScePspFVector3& position
 }
 }
 
+#if MKW_PSP_ITEM_AUDIO
+void GrandPrixItems::OnMushroomBoost(unsigned racer, Banana::Vector position)
+{
+    if (racer < racerCount_ && sound_)
+        sound_(soundContext_, 412, racer, &position);
+}
+#endif
+
 bool GrandPrixItems::Load()
 {
     const Field::ObjectFlowTable objects("ObjFlow.bin");
