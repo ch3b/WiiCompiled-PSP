@@ -1,6 +1,6 @@
 # PSP consolidated checkpoint, 6 December 2026
 
-The 450-file package was built from `ecbbbf06` with PSP SDK v20261202
+The 450-file package was built from `a5667c2f` with PSP SDK v20261202
 and Kinoko `f9585995`. It adds a persistent 12-racer roster and an
 exact-size course index on all four Mushroom Cup tracks, guarded 50cc
 award saving, Star and Mega local sound routing, Mushroom dash audio
@@ -15,19 +15,20 @@ consolidated native cooker supports legacy distant banks and produces
 ordered indexes for the three successor courses. Keep benchmark and
 direct-course modes disabled for normal play.
 
-An occupied 50cc Mushroom Cup ran to completion in PPSSPP at 333 MHz
-using regular inputs and a normal, unpinned lineup. Rank E persisted
-after a cold restart. Finishing 12th earned no trophy. The replay
-verified the save checksum, byte-identical finish/restart files and
-unchanged unrelated Licence bytes.
+The first round now allocates the exact course payload before reserving
+physics. In a normal-input PPSSPP run at 333 MHz with a live lineup seed,
+all four Mushroom Cup races completed with a 12-racer field. The player
+won with 60 points. Gold and two stars persisted through a cold restart.
+The replay verified the save checksum, byte-identical finish/restart
+files, and unchanged unrelated Licence bytes.
 
 EBOOT SHA-256
-`07660554d404812c5c9ea0a393a45ec08b1d0000b4163712e536f87d65a9a9d7`.
+`7037c84bb1b557012672a4925768912f96ba71115c8d6c5049220a88669007af`.
 Package manifest SHA-256
-`df173b0b62ae0672a6ee9bf62317235ac2017c41718aa98aa6e09693cdc54614`.
+`17fcaeee66ba0fcd2ae82f441a77f63b0fd9d351167487b136cb06f57a2843f4`.
 
-Trophy persistence, higher-class awards, other roster seeds and
-physical PSP verification remain open. The award writer leaves the
-record unchanged when unresolved merit counters could alter the rank.
+Higher-class awards, other roster seeds, and physical PSP verification
+remain open. The award writer leaves the record unchanged when unresolved
+merit counters could alter the rank.
 The standalone exhaust update, near-box diagnostic renderer and
 physically unmeasured collision optimization remain separate.
