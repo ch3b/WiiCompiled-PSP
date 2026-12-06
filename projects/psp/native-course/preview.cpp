@@ -1426,6 +1426,16 @@ static bool RunPreview()
     static std::array<ShellVisual::Model, 2> shellModels;
     std::array<bool, 2> shellArt{};
     static ShellVisual::BlueModel blueModel;
+    struct ShellRaceStorage {
+        std::array<ShellVisual::Model, 2>& models;
+        ShellVisual::BlueModel& blue;
+
+        ~ShellRaceStorage()
+        {
+            for (auto& model : models) model.ReleaseRaceStorage();
+            blue.ReleaseRaceStorage();
+        }
+    } shellRaceStorage{shellModels, blueModel};
 #if MKW_PSP_BULLET_BATCH
     BulletVisual::Model bulletModel;
     bool bulletArt = false, bulletLoadAttempted = false;
@@ -1433,9 +1443,15 @@ static bool RunPreview()
     bool blueArt = false;
     if (FrameFormat == GU_PSM_5650 && driving.GrandPrix() &&
             textureAt + BananaVisual::ScratchBytes <= vramSize) {
-        shellArt[0] = shellModels[0].Load("koura_green.psp");
-        shellArt[1] = shellModels[1].Load("koura_red.psp");
-        blueArt = blueModel.Load("togezo_koura.psp");
+        const auto allocate = [](void* context, size_t bytes) -> uint8_t* {
+            auto& race = *static_cast<KinokoDrive*>(context);
+            return static_cast<uint8_t*>(race.AllocateRaceArt(bytes, RaceLeaderboard::AtlasBytes()));
+        };
+        shellArt[0] = shellModels[0].Load("koura_green.psp", &driving, allocate);
+        shellArt[1] = shellModels[1].Load("koura_red.psp", &driving, allocate);
+        blueArt = blueModel.Load("togezo_koura.psp", &driving, allocate);
+        RaceLog("shell-art green=%u red=%u blue=%u\n",
+                unsigned(shellArt[0]), unsigned(shellArt[1]), unsigned(blueArt));
     }
     const bool needsItemScratch = bananaArt || shellArt[0] || shellArt[1] || blueArt
 #if MKW_PSP_HIGH_ITEM_BOX

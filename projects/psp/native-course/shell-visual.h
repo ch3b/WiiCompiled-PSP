@@ -36,8 +36,11 @@ public:
     static constexpr unsigned TriangleCount = (Count + Wings) / 3;
 
 public:
-    bool Load(const char* name)
+    using RaceAllocate = uint8_t* (*)(void*, size_t);
+
+    bool Load(const char* name, void* race = nullptr, RaceAllocate allocate = nullptr)
     {
+        data_.reset();
         auto* file = std::fopen(name, "rb");
         if (!file) return false;
         Header header{};
@@ -72,7 +75,14 @@ public:
         for (unsigned level = 0; valid && level < 3; ++level)
             valid = Fits(header, header.base[level], (BaseWidth * BaseWidth * 4) >> (2 * level)) &&
                     Fits(header, header.highlight[level], (32 * 32 * 4) >> (2 * level));
-        Buffer buffer(valid ? static_cast<uint8_t*>(memalign(16, header.size)) : nullptr);
+        if (!valid) {
+            std::fclose(file);
+            return false;
+        }
+        auto* memory = static_cast<uint8_t*>(memalign(16, header.size));
+        const bool ownsMemory = memory != nullptr;
+        if (!memory && allocate) memory = allocate(race, header.size);
+        Buffer buffer(memory, Free{ownsMemory});
         const bool loaded = buffer &&
             std::fread(buffer.get() + headerSize, 1, header.size - headerSize, file) ==
                 header.size - headerSize;
@@ -100,6 +110,11 @@ public:
     }
 
     float Radius() const { return radius_; }
+
+    void ReleaseRaceStorage()
+    {
+        if (!data_.get_deleter().ownsMemory) data_.reset();
+    }
 
     [[nodiscard]] std::span<const ScePspFVector3> Shadow() const
     {
@@ -195,7 +210,8 @@ public:
 
 private:
     struct Free {
-        void operator()(uint8_t* buffer) const { std::free(buffer); }
+        bool ownsMemory;
+        void operator()(uint8_t* buffer) const { if (ownsMemory) std::free(buffer); }
     };
     using Buffer = std::unique_ptr<uint8_t, Free>;
 
@@ -266,7 +282,7 @@ private:
 
     Header header_{};
     float radius_ = 0.f;
-    Buffer data_;
+    Buffer data_{nullptr, Free{true}};
     unsigned wingOffset_ = 0;
     uint32_t wingMip_[3]{};
     alignas(16) std::array<Vertex, Count + Wings> diffuse_{}, coverage_{};

@@ -36,7 +36,10 @@ def vertices(bank, mesh, layer):
     colors = channel(bank, mesh["colors"]).reshape(-1, 4)
     uv = channel(bank, mesh["texcoords"][0]).reshape(-1, 2)
     uv[:, 1] = 1.0 - uv[:, 1]
-    uv *= np.asarray(layer["scale"]) / [2 if layer[axis] == 2 else 1 for axis in ("uwrap", "vwrap")]
+    uv *= np.asarray(layer["scale"])
+    # Wii Maya texture matrix 8006B290 applies (1 - scaleT) before mirror wrapping.
+    uv[:, 1] += 1.0 - layer["scale"][1]
+    uv /= [2 if layer[axis] == 2 else 1 for axis in ("uwrap", "vwrap")]
     return b"".join(VERTEX.pack(*st, *rgba, *normal, *(point * .01))
                     for st, rgba, normal, point in zip(uv, colors, normals, positions, strict=True))
 
@@ -78,7 +81,9 @@ def main():
     if (stage_inputs(body_material) != [(15, 8, 10, 6, 7, 4, 5, 7), (15, 8, 1, 0, 7, 7, 7, 0)] or
             stage_inputs(wings_material) != [(15, 8, 10, 15, 7, 4, 5, 7)] or
             any(m["cullmode"] != 2 or m["blend_enabled"] or not m["depth_update"]
-                for m in (body_material, wings_material))):
+                for m in (body_material, wings_material)) or
+            any(layer["rotation"] != 0 or layer["translation"] != [0.0, 0.0]
+                for layer in (base, wing_layer))):
         raise ValueError("Blue Shell materials do not match the native shell/wing draw passes")
     output = bytearray(HEADER.size)
     positions = [vertices(mesh_bank, mesh, layer) for mesh, layer in ((body, base), (wings, wing_layer))]
