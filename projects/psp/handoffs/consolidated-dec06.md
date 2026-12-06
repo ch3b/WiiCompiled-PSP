@@ -32,3 +32,18 @@ remain open. The award writer leaves the record unchanged when unresolved
 merit counters could alter the rank.
 The standalone exhaust update, near-box diagnostic renderer and
 physically unmeasured collision optimization remain separate.
+
+## Shell update
+
+`7d3b4e03` corrects the Green, Red and Blue shell body texture coordinates
+and allows shell art to use the race heap when libc allocation fails.
+Rebuild the three shell resources from the supplied local assets. The
+450-file combined package verified all three models loaded and all twelve
+racers moved through the normal Luigi Circuit start in PPSSPP at 333 MHz.
+The complete held Green Shell was verified separately in the earlier
+diagnostic with ordinary depth and stencil coverage.
+
+Shell update EBOOT SHA-256
+`10e93acec0919869ed1220367097de4640af8d6c1008639c1320f3411f2746d5`.
+Manifest SHA-256
+`d1b521c5c4368a21145d2c16d89aac842eb837ee50bc0b526c09a55c9a712056`.
