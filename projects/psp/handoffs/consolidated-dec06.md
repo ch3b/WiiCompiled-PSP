@@ -47,3 +47,18 @@ Shell update EBOOT SHA-256
 `10e93acec0919869ed1220367097de4640af8d6c1008639c1320f3411f2746d5`.
 Manifest SHA-256
 `d1b521c5c4368a21145d2c16d89aac842eb837ee50bc0b526c09a55c9a712056`.
+
+## Inventory and Mega update
+
+`a770cbb0` separates item inventory from attached actors and applies
+the live Mega size to kart models and wheels. Rebuild Kinoko with the
+updated patch list. The combined package uses the same 450 files and
+reached the Luigi Circuit green flag at 333 MHz in PPSSPP with all
+12 racers, normal throttle and a byte-identical occupied save. The
+overlapping Banana/Mushroom sequence and Mega growth/restoration were
+verified in separate targeted emulator packages.
+
+Inventory and Mega update EBOOT SHA-256
+`0f866008745225db307d2b8a97af23798dd464e51f0366b7b47ff99dc5508051`.
+Manifest SHA-256
+`dab4d0984447d9e11e3c8b0378f91c5caae4552958d371316b618f604d6c9f25`.
