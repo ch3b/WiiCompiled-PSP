@@ -42,7 +42,9 @@ for patch in kinoko-gorge-poses.patch kinoko-psp-rsqrt.patch kinoko-psp-fused-ma
     git -C "$kinoko" apply "$source_dir/$patch"
   fi
 done
+kinoko_cxx_flags='-ffp-contract=off -ffunction-sections -fdata-sections -flto=4 -Wno-error'
 if [[ ${PSP_GP_MERIT_HOOKS:-0} == 1 ]]; then
+  kinoko_cxx_flags+=' -DMKW_PSP_GP_MERIT_HOOKS=1'
   patch="$source_dir/kinoko-merit-events.patch"
   if ! git -C "$kinoko" apply --reverse --check "$patch" >/dev/null 2>&1; then
     git -C "$kinoko" apply "$patch"
@@ -58,5 +60,5 @@ set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 CMAKE
 cmake -S "$kinoko" -B "$output" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   "-DCMAKE_TOOLCHAIN_FILE=$output/psp-toolchain.cmake" \
-  '-DCMAKE_CXX_FLAGS=-ffp-contract=off -ffunction-sections -fdata-sections -flto=4 -Wno-error'
+  "-DCMAKE_CXX_FLAGS=$kinoko_cxx_flags"
 cmake --build "$output" --target libkinoko

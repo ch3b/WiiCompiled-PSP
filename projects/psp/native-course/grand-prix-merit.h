@@ -100,8 +100,8 @@ struct RaceInputs {
     bool startBoost, wheelController, driftTypeFlag;
 };
 
-// RaceinfoPlayer::ComputeGPRank (805368F8), for offline GP. The
-// special-mode object that contributes the extra +24 statistic is absent.
+// RaceinfoPlayer::ComputeGPRank (805368F8), for offline GP. The extra
+// +24 statistic is disabled by the original cadence in 50cc.
 inline int RaceMerit(const RaceInputs& in, unsigned referenceFrames)
 {
     const auto reference = static_cast<float>(referenceFrames);

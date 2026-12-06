@@ -1,143 +1,3 @@
---- a/source/game/kart/KartMove.cc
-+++ b/source/game/kart/KartMove.cc
-@@ -26,6 +26,12 @@
-
- #include <egg/math/Math.hh>
- #include <egg/math/Quat.hh>
-+
-+#if defined(__PSP__)
-+extern "C" void PspGrandPrixMiniTurbo(unsigned slot);
-+extern "C" void PspGrandPrixOffroad(unsigned slot);
-+extern "C" void PspGrandPrixRespawn(unsigned slot);
-+#endif
-
- namespace Kinoko::Kart {
-
-@@ -720,6 +726,14 @@
-     }
-
-     calcRisingWater();
-+#if defined(__PSP__)
-+    if (status.onBit(eStatus::TouchingGround) &&
-+            status.offBit(eStatus::BeforeRespawn, eStatus::BoostOffroadInvincibility,
-+                    eStatus::MegaItem, eStatus::BulletBillItem, eStatus::ThunderCloudItem) &&
-+            collide()->surfaceFlags().onBit(KartCollide::eSurfaceFlags::Offroad)) {
-+        PspGrandPrixOffroad(param()->playerIdx());
-+    }
-+#endif
- }
-
- /// @addr{0x8058677C}
-@@ -747,6 +761,12 @@
-     if (dist > 0.0f && status().offBit(Kart::eStatus::BoostOffroadInvincibility)) {
-         f32 speedScale = std::min(1.0f, dist / 100.0f);
-         m_kclSpeedFactor = 1.0f - (1.0f - param()->stats().kclSpeed[3]) * speedScale;
-+#if defined(__PSP__)
-+        if (speedScale >= 0.1f &&
-+                status().offBit(eStatus::MegaItem, eStatus::BulletBillItem, eStatus::ThunderCloudItem)) {
-+            PspGrandPrixOffroad(param()->playerIdx());
-+        }
-+#endif
-     }
- }
-
-@@ -1166,6 +1186,9 @@
-
-     if (status.offBit(eStatus::BeforeRespawn, eStatus::InAction)) {
-         activateBoost(KartBoost::Type::MiniTurbo, mtLength);
-+#if defined(__PSP__)
-+        PspGrandPrixMiniTurbo(param()->playerIdx());
-+#endif
-     }
-
-     m_driftState = DriftState::NotDrifting;
-@@ -2570,6 +2593,9 @@
- void KartMove::triggerRespawn() {
-     m_timeInRespawn = 0;
-     status().setBit(eStatus::TriggerRespawn);
-+#if defined(__PSP__)
-+    PspGrandPrixRespawn(param()->playerIdx());
-+#endif
- }
-
- /// @addr{0x80587B30}
---- a/source/game/kart/KartMove.hh
-+++ b/source/game/kart/KartMove.hh
-@@ -369,6 +369,8 @@
-     [[nodiscard]] KartJump *jump() const {
-         return m_jump;
-     }
-+
-+    [[nodiscard]] s16 zipperBoostTimer() const { return m_zipperBoostTimer; }
-
-     [[nodiscard]] KartHalfPipe *halfPipe() const {
-         return m_halfPipe;
---- a/source/game/kart/KartState.cc
-+++ b/source/game/kart/KartState.cc
-@@ -9,6 +9,10 @@
-
- #include "game/system/RaceConfig.hh"
- #include "game/system/RaceManager.hh"
-+
-+#if defined(__PSP__)
-+extern "C" void PspGrandPrixStartBoost(unsigned slot);
-+#endif
-
- namespace Kinoko::Kart {
-
-@@ -413,6 +417,9 @@
-         move()->burnout().start();
-     } else {
-         move()->applyStartBoost(START_BOOST_ENTRIES[idx].frames);
-+#if defined(__PSP__)
-+        PspGrandPrixStartBoost(param()->playerIdx());
-+#endif
-     }
- }
-
---- a/source/game/kart/KartCollide.cc
-+++ b/source/game/kart/KartCollide.cc
-@@ -16,6 +16,11 @@
- #include "game/field/obj/ObjectCollidable.hh"
-
- #include <egg/math/Math.hh>
-+
-+#if defined(__PSP__)
-+extern "C" void PspGrandPrixCollision(unsigned slot);
-+extern "C" void PspGrandPrixTrackContact(unsigned slot, unsigned type, unsigned variant);
-+#endif
-
- namespace Kinoko::Kart {
-
-@@ -391,6 +396,10 @@
-                 m_movement += hitDepth;
-
-                 if (newAction != Action::None) {
-+#if defined(__PSP__)
-+                    // Offline GP increments the stat for authored nonzero reactions.
-+                    PspGrandPrixCollision(param()->playerIdx());
-+#endif
-                     action()->setHitDepth(objectDirector->hitDepth(i));
-                     action()->start(newAction);
-                 }
-@@ -953,6 +962,17 @@
-                     colData.roadVelocity = colInfo.roadVelocity;
-                 }
-
-+#if defined(__PSP__)
-+                if (param()->playerIdx() == 0) {
-+                    // Original Kart::Collision::UpdateCollisionsInner queries this mask
-+                    // for the closest entry before calling Effects::Mgr.
-+                    constexpr Field::KCLTypeMask effectSurfaces = 0xeaf8bdffu;
-+                    if (maskOut.on(effectSurfaces)) {
-+                        const auto* entry = Field::CollisionDirector::Instance()->findClosestCollisionEntry(effectSurfaces);
-+                        if (entry) PspGrandPrixTrackContact(0, entry->baseType(), entry->variant());
-+                    }
-+                }
-+#endif
-                 processBody(colData, hitbox, &colInfo, maskOut);
-             }
-         }
 --- a/source/game/kart/KartAction.cc
 +++ b/source/game/kart/KartAction.cc
 @@ -522,6 +522,15 @@
@@ -221,6 +81,200 @@
              nullptr,                      ///< @ref Action::ShortCrushLoseItem
              &KartAction::endSpin,         ///< @ref Action::SpinShrink
              nullptr,                      ///< @ref Action::CrushRespawn
+--- a/source/game/kart/KartCollide.cc
++++ b/source/game/kart/KartCollide.cc
+@@ -16,6 +16,12 @@
+ #include "game/field/obj/ObjectCollidable.hh"
+
+ #include <egg/math/Math.hh>
++
++#if defined(__PSP__)
++extern "C" void PspGrandPrixCollision(unsigned slot);
++extern "C" void PspGrandPrixTrackContact(unsigned type, unsigned variant, float movementSpeed,
++                                         bool overZipper, bool zipperBoost, int zipperBoostFrames);
++#endif
+
+ namespace Kinoko::Kart {
+
+@@ -383,7 +389,21 @@
+
+             if (reaction == Reaction::SpinShrink && (m_shrinkTimer == 0)) {
+                 m_shrinkTimer = SHRINK_DURATION;
++#if defined(__PSP__) && MKW_PSP_GP_MERIT_HOOKS
++                // PAL 80572068 uses the return of the shrink application for 805722BC.
++                if (status().offBit(eStatus::TriggerRespawn, static_cast<eStatus>(40),
++                            eStatus::InRespawn, eStatus::AfterRespawn, static_cast<eStatus>(82),
++                            static_cast<eStatus>(83), static_cast<eStatus>(89), eStatus::StarItem,
++                            eStatus::CannonStart, eStatus::InCannon, eStatus::BulletBillItem)) {
++                    if (status().onBit(eStatus::MegaItem))
++                        move()->cancelMegaFromShock();
++                    else
++                        move()->activateShrink();
++                    PspGrandPrixCollision(param()->playerIdx());
++                }
++#else
+                 move()->activateShrink();
++#endif
+                 move()->applyForce(30.0f, objColKart->GetHitDirection(i), false);
+             } else if (reaction != Reaction::SmallBump && reaction != Reaction::BigBump) {
+                 const EGG::Vector3f &hitDepth = objectDirector->hitDepth(i);
+@@ -392,7 +412,13 @@
+
+                 if (newAction != Action::None) {
+                     action()->setHitDepth(objectDirector->hitDepth(i));
+-                    action()->start(newAction);
++                    const bool accepted = action()->start(newAction);
++#if defined(__PSP__)
++                    // PAL 805721B0 skips the 805722BC counter if the action was rejected.
++                    if (accepted) PspGrandPrixCollision(param()->playerIdx());
++#else
++                    (void)accepted;
++#endif
+                 }
+             }
+         }
+@@ -953,6 +979,22 @@
+                     colData.roadVelocity = colInfo.roadVelocity;
+                 }
+
++#if defined(__PSP__)
++                if (param()->playerIdx() == 0) {
++                    // Original Kart::Collision::UpdateCollisionsInner queries this mask
++                    // for the closest entry before calling Effects::Mgr.
++                    constexpr Field::KCLTypeMask effectSurfaces = 0xeaf8bdffu;
++                    if (maskOut.on(effectSurfaces)) {
++                        const auto* entry = Field::CollisionDirector::Instance()->findClosestCollisionEntry(effectSurfaces);
++                        if (entry) {
++                            const auto &kartStatus = status();
++                            PspGrandPrixTrackContact(entry->baseType(), entry->variant(),
++                                    move()->speed(), kartStatus.onBit(eStatus::OverZipper),
++                                    kartStatus.onBit(eStatus::ZipperBoost), move()->zipperBoostTimer());
++                        }
++                    }
++                }
++#endif
+                 processBody(colData, hitbox, &colInfo, maskOut);
+             }
+         }
+--- a/source/game/kart/KartMove.cc
++++ b/source/game/kart/KartMove.cc
+@@ -26,6 +26,12 @@
+
+ #include <egg/math/Math.hh>
+ #include <egg/math/Quat.hh>
++
++#if defined(__PSP__)
++extern "C" void PspGrandPrixMiniTurbo(unsigned slot);
++extern "C" void PspGrandPrixOffroad(unsigned slot);
++extern "C" void PspGrandPrixRespawn(unsigned slot);
++#endif
+
+ namespace Kinoko::Kart {
+
+@@ -720,6 +726,14 @@
+     }
+
+     calcRisingWater();
++#if defined(__PSP__)
++    if (status.onBit(eStatus::TouchingGround) &&
++            status.offBit(eStatus::BeforeRespawn, eStatus::BoostOffroadInvincibility,
++                    eStatus::MegaItem, eStatus::BulletBillItem, eStatus::ThunderCloudItem) &&
++            collide()->surfaceFlags().onBit(KartCollide::eSurfaceFlags::Offroad)) {
++        PspGrandPrixOffroad(param()->playerIdx());
++    }
++#endif
+ }
+
+ /// @addr{0x8058677C}
+@@ -747,6 +761,12 @@
+     if (dist > 0.0f && status().offBit(Kart::eStatus::BoostOffroadInvincibility)) {
+         f32 speedScale = std::min(1.0f, dist / 100.0f);
+         m_kclSpeedFactor = 1.0f - (1.0f - param()->stats().kclSpeed[3]) * speedScale;
++#if defined(__PSP__)
++        if (speedScale >= 0.1f &&
++                status().offBit(eStatus::MegaItem, eStatus::BulletBillItem, eStatus::ThunderCloudItem)) {
++            PspGrandPrixOffroad(param()->playerIdx());
++        }
++#endif
+     }
+ }
+
+@@ -1166,6 +1186,9 @@
+
+     if (status.offBit(eStatus::BeforeRespawn, eStatus::InAction)) {
+         activateBoost(KartBoost::Type::MiniTurbo, mtLength);
++#if defined(__PSP__)
++        PspGrandPrixMiniTurbo(param()->playerIdx());
++#endif
+     }
+
+     m_driftState = DriftState::NotDrifting;
+@@ -2570,6 +2593,9 @@
+ void KartMove::triggerRespawn() {
+     m_timeInRespawn = 0;
+     status().setBit(eStatus::TriggerRespawn);
++#if defined(__PSP__)
++    PspGrandPrixRespawn(param()->playerIdx());
++#endif
+ }
+
+ /// @addr{0x80587B30}
+--- a/source/game/kart/KartMove.hh
++++ b/source/game/kart/KartMove.hh
+@@ -369,6 +369,8 @@
+     [[nodiscard]] KartJump *jump() const {
+         return m_jump;
+     }
++
++    [[nodiscard]] s16 zipperBoostTimer() const { return m_zipperBoostTimer; }
+
+     [[nodiscard]] KartHalfPipe *halfPipe() const {
+         return m_halfPipe;
+--- a/source/game/kart/KartState.cc
++++ b/source/game/kart/KartState.cc
+@@ -9,6 +9,13 @@
+
+ #include "game/system/RaceConfig.hh"
+ #include "game/system/RaceManager.hh"
++
++#if defined(__PSP__)
++extern "C" void PspGrandPrixStartBoost(unsigned slot);
++#if MKW_PSP_GP_MERIT_HOOKS
++extern "C" void PspGrandPrixCollision(unsigned slot);
++#endif
++#endif
+
+ namespace Kinoko::Kart {
+
+@@ -248,6 +255,18 @@
+             m_status.setBit(eStatus::WallCollisionStart);
+
+             if (wallKclType() == Field::KColType::SpecialWall && wallKclVariant() == 0) {
++#if defined(__PSP__) && MKW_PSP_GP_MERIT_HOOKS
++                // PAL 8059501C–805951C8. Some source status producers have no native binding yet.
++                if (m_status.offBit(eStatus::TriggerRespawn, static_cast<eStatus>(40),
++                            eStatus::InRespawn, eStatus::AfterRespawn, static_cast<eStatus>(82),
++                            static_cast<eStatus>(83), static_cast<eStatus>(89),
++                            eStatus::BeforeRespawn, eStatus::SpecialWallPenaltyInhibited,
++                            eStatus::InAction, eStatus::CannonStart, eStatus::InCannon,
++                            eStatus::StarItem, eStatus::MegaItem, eStatus::BulletBillItem,
++                            static_cast<eStatus>(131))) {
++                    PspGrandPrixCollision(param()->playerIdx());
++                }
++#endif
+                 if (m_status.offBit(eStatus::TriggerRespawn, eStatus::InRespawn,
+                             eStatus::AfterRespawn, eStatus::BeforeRespawn, eStatus::InAction,
+                             eStatus::CannonStart, eStatus::InCannon)) {
+@@ -413,6 +432,9 @@
+         move()->burnout().start();
+     } else {
+         move()->applyStartBoost(START_BOOST_ENTRIES[idx].frames);
++#if defined(__PSP__)
++        PspGrandPrixStartBoost(param()->playerIdx());
++#endif
+     }
+ }
+
 --- a/source/game/kart/Status.hh
 +++ b/source/game/kart/Status.hh
 @@ -79,6 +79,7 @@
@@ -231,6 +285,14 @@
      JumpPadFixedSpeed = 84,
      MovingWaterDecaySpeed = 85,
      JumpPadDisableYsusForce = 86,
+@@ -100,6 +101,7 @@
+     CpuAutomaticSteering = 132, ///< CPU driving strategy selects the automatic steering action.
+     AutoDrift = 133, ///< True if auto transmission, false if manual.
+     KartContactDisabled = 134, ///< Fifth status word, bit 6, checked by kart pair detection.
++    SpecialWallPenaltyInhibited = 135, ///< PAL 8059507C tests this bit before counting the wall penalty.
+
+     FlagMax, ///< Internal. Total number of bits in the status.
+ };
 --- a/source/game/field/ObjectDirector.cc
 +++ b/source/game/field/ObjectDirector.cc
 @@ -1,4 +1,7 @@
