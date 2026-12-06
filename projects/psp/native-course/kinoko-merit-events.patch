@@ -83,20 +83,30 @@
              nullptr,                      ///< @ref Action::CrushRespawn
 --- a/source/game/kart/KartCollide.cc
 +++ b/source/game/kart/KartCollide.cc
-@@ -16,6 +16,12 @@
+@@ -16,6 +16,16 @@
  #include "game/field/obj/ObjectCollidable.hh"
 
  #include <egg/math/Math.hh>
 +
 +#if defined(__PSP__)
 +extern "C" void PspGrandPrixCollision(unsigned slot);
++#if MKW_PSP_GP_MERIT_HOOKS
++extern "C" void PspGrandPrixBodyCandidate();
++extern "C" void PspGrandPrixObjectReaction(unsigned slot, unsigned reaction);
++#endif
 +extern "C" void PspGrandPrixTrackContact(unsigned type, unsigned variant, float movementSpeed,
 +                                         bool overZipper, bool zipperBoost, int zipperBoostFrames);
 +#endif
 
  namespace Kinoko::Kart {
 
-@@ -383,7 +389,21 @@
+@@ -380,10 +390,27 @@
+         if (reaction != Reaction::None && reaction != Reaction::UNK_7) {
+             size_t handlerIdx = static_cast<std::underlying_type_t<Reaction>>(reaction);
+             Action newAction = (this->*OBJECT_COLLISION_HANDLERS[handlerIdx])(i);
++#if defined(__PSP__) && MKW_PSP_GP_MERIT_HOOKS
++            PspGrandPrixObjectReaction(param()->playerIdx(), unsigned(reaction));
++#endif
 
              if (reaction == Reaction::SpinShrink && (m_shrinkTimer == 0)) {
                  m_shrinkTimer = SHRINK_DURATION;
@@ -118,7 +128,7 @@
                  move()->applyForce(30.0f, objColKart->GetHitDirection(i), false);
              } else if (reaction != Reaction::SmallBump && reaction != Reaction::BigBump) {
                  const EGG::Vector3f &hitDepth = objectDirector->hitDepth(i);
-@@ -392,7 +412,13 @@
+@@ -392,7 +419,13 @@
 
                  if (newAction != Action::None) {
                      action()->setHitDepth(objectDirector->hitDepth(i));
@@ -133,7 +143,20 @@
                  }
              }
          }
-@@ -953,6 +979,22 @@
+@@ -944,6 +977,12 @@
+
+         if (Field::CollisionDirector::Instance()->checkSphereCachedFullPush(hitbox.radius(),
+                     hitbox.worldPos(), hitbox.lastPos(), flags, &colInfo, &maskOut, 0)) {
++#if defined(__PSP__) && MKW_PSP_GP_MERIT_HOOKS
++            // PAL 806A1660 combines the full contact mask with a selected variant.
++            constexpr Field::KCLTypeMask meritCandidateSurfaces = 0x4010b000u;
++            if (param()->playerIdx() == 0 && maskOut.on(meritCandidateSurfaces))
++                PspGrandPrixBodyCandidate();
++#endif
+             if (!accumulateBodyCollision(colData, hitbox, minMax, posRel, count, maskOut,
+                         colInfo)) {
+                 bVar1 = true;
+@@ -953,6 +992,22 @@
                      colData.roadVelocity = colInfo.roadVelocity;
                  }
 
@@ -232,25 +255,29 @@
          return m_halfPipe;
 --- a/source/game/kart/KartState.cc
 +++ b/source/game/kart/KartState.cc
-@@ -9,6 +9,13 @@
-
+@@ -10,6 +10,16 @@
  #include "game/system/RaceConfig.hh"
  #include "game/system/RaceManager.hh"
-+
+
 +#if defined(__PSP__)
 +extern "C" void PspGrandPrixStartBoost(unsigned slot);
 +#if MKW_PSP_GP_MERIT_HOOKS
 +extern "C" void PspGrandPrixCollision(unsigned slot);
++#if MKW_PSP_GP_MERIT_HOOKS
++extern "C" void PspGrandPrixDamageCandidate(unsigned slot, bool specialWall);
 +#endif
 +#endif
-
++#endif
++
  namespace Kinoko::Kart {
 
-@@ -248,6 +255,18 @@
+ struct StartBoostEntry {
+@@ -248,6 +258,19 @@
              m_status.setBit(eStatus::WallCollisionStart);
 
              if (wallKclType() == Field::KColType::SpecialWall && wallKclVariant() == 0) {
 +#if defined(__PSP__) && MKW_PSP_GP_MERIT_HOOKS
++                PspGrandPrixDamageCandidate(param()->playerIdx(), true);
 +                // PAL 8059501C–805951C8. Some source status producers have no native binding yet.
 +                if (m_status.offBit(eStatus::TriggerRespawn, static_cast<eStatus>(40),
 +                            eStatus::InRespawn, eStatus::AfterRespawn, static_cast<eStatus>(82),
@@ -265,7 +292,7 @@
                  if (m_status.offBit(eStatus::TriggerRespawn, eStatus::InRespawn,
                              eStatus::AfterRespawn, eStatus::BeforeRespawn, eStatus::InAction,
                              eStatus::CannonStart, eStatus::InCannon)) {
-@@ -413,6 +432,9 @@
+@@ -413,6 +436,9 @@
          move()->burnout().start();
      } else {
          move()->applyStartBoost(START_BOOST_ENTRIES[idx].frames);

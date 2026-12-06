@@ -52,6 +52,7 @@ bool mushroomBoostBeforeItemStep = false;
 #endif
 PspGrandPrixMerit::RaceInputs* localMerit = nullptr;
 #if MKW_PSP_GP_MERIT_HOOKS
+PspGrandPrixMerit::CollisionCandidates* localMeritCandidates = nullptr;
 PspGrandPrixMerit::ObjectWallEffect* localMeritObjectWall = nullptr;
 PspGrandPrixMerit::TrackWallEffect* localMeritTrackWall = nullptr;
 #endif
@@ -83,15 +84,36 @@ extern "C" void PspGrandPrixCollision(unsigned slot)
 }
 
 #if MKW_PSP_GP_MERIT_HOOKS
+extern "C" void PspGrandPrixBodyCandidate()
+{
+    if (localMeritCandidates) ++localMeritCandidates->bodyMask;
+}
+
+extern "C" void PspGrandPrixDamageCandidate(unsigned slot, bool specialWall)
+{
+    if (slot != 0 || !localMeritCandidates) return;
+    auto& candidates = *localMeritCandidates;
+    ++(specialWall ? candidates.specialWall : candidates.objectDamage);
+}
+
+extern "C" void PspGrandPrixObjectReaction(unsigned slot, unsigned reaction)
+{
+    if (PspGrandPrixMerit::ObjectDamageCandidate(reaction))
+        PspGrandPrixDamageCandidate(slot, false);
+}
+
 extern "C" void PspGrandPrixTrackContact(unsigned type, unsigned variant, float movementSpeed,
                                          bool overZipper, bool zipperBoost, int zipperBoostFrames)
 {
     if (!localMeritTrackWall) return;
     if (type == 0x0c && variant == 5) {
+        ++localMeritCandidates->bush;
         if (localMeritTrackWall->BushContact(movementSpeed, overZipper, zipperBoost,
                                             zipperBoostFrames))
             ++localMerit->effectContacts;
     } else {
+        if (PspGrandPrixMerit::TrackWallEffect::RegularContact(type, variant))
+            ++localMeritCandidates->trackWall;
         localMeritTrackWall->Contact(type, variant);
     }
 }
@@ -99,6 +121,8 @@ extern "C" void PspGrandPrixTrackContact(unsigned type, unsigned variant, float 
 extern "C" void PspGrandPrixObjectWall(const Kinoko::Kart::KartObject& kart)
 {
     if (!localMeritObjectWall || kart.param()->playerIdx() != 0) return;
+    ++localMeritCandidates->objectWall;
+    localMeritCandidates->objectWallCooldown.Contact(localMerit->frames);
     using Kinoko::Kart::eStatus;
     const auto& status = kart.status();
     if (localMeritObjectWall->Contact(status.onBit(eStatus::OverZipper),
@@ -551,8 +575,12 @@ KinokoDrive::CompletedMerit(unsigned course, unsigned engine) const
     // PAL 80743180 loads the class cadence from 808CB3CC. Only 50cc
     // disables this positive term, so higher classes need the original producer.
     if (!state_.finishMs || engine != 0) return {};
+    PspGrandPrixMerit::PenaltyLimits limits;
+#if MKW_PSP_GP_MERIT_HOOKS
+    limits = PspGrandPrixMerit::MushroomCollisionLimits(course, merit_, meritCandidates_);
+#endif
     return PspGrandPrixMerit::RaceMeritRange(
-        merit_, PspGrandPrixMerit::ReferenceFrames(course, engine), meritSources_);
+        merit_, PspGrandPrixMerit::ReferenceFrames(course, engine), meritSources_, limits);
 }
 
 unsigned KinokoDrive::RacerFinishMs(unsigned slot) const
@@ -929,6 +957,7 @@ void KinokoDrive::Step(const SceCtrlData& input)
         merit_.leadingFrames += place_ == 1;
         localMerit = &merit_;
 #if MKW_PSP_GP_MERIT_HOOKS
+        localMeritCandidates = &meritCandidates_;
         localMeritObjectWall = &meritObjectWall_;
         localMeritTrackWall = &meritTrackWall_;
 #endif
@@ -976,6 +1005,7 @@ void KinokoDrive::Step(const SceCtrlData& input)
     }
     ReadState();
 #if MKW_PSP_GP_MERIT_HOOKS
+    localMeritCandidates = nullptr;
     localMeritObjectWall = nullptr;
     localMeritTrackWall = nullptr;
 #endif

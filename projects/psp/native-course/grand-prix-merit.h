@@ -57,16 +57,22 @@ public:
         return !cachedOverZipper_ && !overZipper && (!zipperBoost || zipperBoostFrames >= 3);
     }
 
-    void Contact(unsigned type, unsigned variant)
+    static bool RegularContact(unsigned type, unsigned variant)
     {
         // One closest KCL entry reaches PAL Effects::Player::UpdateFromKartCollision.
         switch (type) {
-        case 0x0c: contact_ |= variant != 5; break; // Variant 5 takes OnBushCollision.
-        case 0x0d: contact_ |= variant == 1 || variant == 2; break;
-        case 0x0f: contact_ = true; break;
-        case 0x14: contact_ |= variant == 7; break;
-        case 0x1e: contact_ |= variant == 0 || variant == 3; break;
+        case 0x0c: return variant != 5; // Variant 5 takes OnBushCollision.
+        case 0x0d: return variant == 1 || variant == 2;
+        case 0x0f: return true;
+        case 0x14: return variant == 7;
+        case 0x1e: return variant == 0 || variant == 3;
+        default: return false;
         }
+    }
+
+    void Contact(unsigned type, unsigned variant)
+    {
+        contact_ |= RegularContact(type, variant);
     }
 
     bool Update(float speed, bool beforeRespawn, bool overZipper,
@@ -117,8 +123,73 @@ struct MeritRange {
     int minimum, maximum;
 };
 
+// PAL object reaction member table at 808B551C. Only these handlers
+// return an action, or use the separate reaction-20 shrink path.
+constexpr bool ObjectDamageCandidate(unsigned reaction)
+{
+    switch (reaction) {
+    case 9: case 10: case 11: case 13: case 14: case 15: case 16: case 17:
+    case 20: case 21: case 25: case 30: case 31: case 32:
+        return true;
+    default:
+        return false;
+    }
+}
+
+class ObjectWallCooldownBound {
+public:
+    void Contact(uint32_t tick)
+    {
+        // PAL Effects::Player object wall age +1973 is incremented once per
+        // normal update. The penalty requires age > 30 and resets the age.
+        // Taking the earliest candidate maximizes the number of eligible events.
+        if (count_ && tick - lastTick_ < 31) return;
+        lastTick_ = tick;
+        ++count_;
+    }
+
+    uint32_t Count() const { return count_; }
+
+private:
+    uint32_t lastTick_ = 0;
+    uint32_t count_ = 0;
+};
+
+struct CollisionCandidates {
+    uint32_t bodyMask = 0;
+    uint32_t trackWall = 0;
+    uint32_t bush = 0;
+    uint32_t objectWall = 0;
+    ObjectWallCooldownBound objectWallCooldown;
+    uint32_t objectDamage = 0;
+    uint32_t specialWall = 0;
+};
+
+struct PenaltyLimits {
+    std::optional<uint32_t> effectContacts;
+    std::optional<uint32_t> collisions;
+};
+
+// The collision archive and reaction audit covers these 50cc courses only.
+inline PenaltyLimits MushroomCollisionLimits(unsigned course, const RaceInputs& measured,
+                                              const CollisionCandidates& contacts)
+{
+    if (course != 8 && course != 1 && course != 2 && course != 4) return {};
+
+    const uint64_t effect = uint64_t(contacts.bodyMask) + contacts.objectWallCooldown.Count();
+    const uint64_t damage = uint64_t(contacts.objectDamage) + contacts.specialWall;
+    PenaltyLimits limits;
+    if (contacts.trackWall <= contacts.bodyMask && contacts.bush <= contacts.bodyMask &&
+            contacts.objectWallCooldown.Count() <= contacts.objectWall &&
+            effect <= UINT32_MAX && measured.effectContacts <= effect)
+        limits.effectContacts = uint32_t(effect);
+    if (damage <= UINT32_MAX && measured.collisions <= damage)
+        limits.collisions = uint32_t(damage);
+    return limits;
+}
+
 inline std::optional<MeritRange> RaceMeritRange(const RaceInputs& measured, unsigned referenceFrames,
-                                                unsigned sources)
+                                                unsigned sources, PenaltyLimits limits = {})
 {
     constexpr auto unresolvedPenalties = EffectContacts | DamageCollisions;
     constexpr auto required = AllSources & ~unresolvedPenalties;
@@ -133,7 +204,17 @@ inline std::optional<MeritRange> RaceMeritRange(const RaceInputs& measured, unsi
     RaceInputs upper = measured;
     if (!(sources & EffectContacts)) upper.effectContacts = 0;
     if (!(sources & DamageCollisions)) upper.collisions = 0;
-    return MeritRange{-50, RaceMerit(upper, referenceFrames)};
+    const int maximum = RaceMerit(upper, referenceFrames);
+    RaceInputs lower = upper;
+    if (!(sources & EffectContacts)) {
+        if (!limits.effectContacts) return MeritRange{-50, maximum};
+        lower.effectContacts = *limits.effectContacts;
+    }
+    if (!(sources & DamageCollisions)) {
+        if (!limits.collisions) return MeritRange{-50, maximum};
+        lower.collisions = *limits.collisions;
+    }
+    return MeritRange{RaceMerit(lower, referenceFrames), maximum};
 }
 
 // PAL course-ID rows from Race/Common.szs ranktimeGP.krt. The native

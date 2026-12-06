@@ -146,6 +146,7 @@ private:
     unsigned observeTick_ = 0;
     PspGrandPrixMerit::RaceInputs merit_{};
 #if MKW_PSP_GP_MERIT_HOOKS
+    PspGrandPrixMerit::CollisionCandidates meritCandidates_{};
     PspGrandPrixMerit::ObjectWallEffect meritObjectWall_;
     PspGrandPrixMerit::TrackWallEffect meritTrackWall_;
 #endif

@@ -1058,8 +1058,10 @@ static bool RunPreview()
 #endif
     constexpr unsigned firstTexture = 2 * FrameBytes + DepthBytes;
     RaceUiVram uiVram{reinterpret_cast<uintptr_t>(sceGeEdramGetAddr()), firstTexture, sceGeEdramGetSize()};
+    const bool courseBeforePhysics = cup.round == 0;
     if (reserveOrderedArenasFirst) {
-        if (!KinokoDrive::PrepareOrderedPhysicsArena("before-course", true)) return false;
+        if (!courseBeforePhysics && !KinokoDrive::PrepareOrderedPhysicsArena("before-course", true))
+            return false;
     } else if (!hud.Load(course.hud) || !pause.Load()) {
         return false;
     }
@@ -1221,7 +1223,8 @@ static bool RunPreview()
     }
     unsigned pauseVramStart = 0, pauseVramEnd = 0;
     if (reserveOrderedArenasFirst) {
-        KinokoDrive::PrepareOrderedPhysicsArena("after-course-before-hud", false);
+        if (!KinokoDrive::PrepareOrderedPhysicsArena("after-course-before-hud", courseBeforePhysics))
+            return false;
         const bool hudLoaded = hud.Load(course.hud, &uiVram);
         pauseVramStart = (uiVram.next + 63u) & ~63u;
         if (!hudLoaded || !pause.Load(&uiVram)) {
