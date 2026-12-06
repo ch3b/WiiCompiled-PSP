@@ -78,7 +78,10 @@ public:
             audio.device_.Release(cue, racer);
             return;
         }
-        const auto [gain, pan] = audio.MixSettings(cue, position);
+        // ItemAlterationMgr routes the local Star and Mega state to the item player.
+        // Other karts use their positional KartActor for the same cues.
+        const bool localItemMusic = racer == 0 && (cue == 270 || cue == 274);
+        const auto [gain, pan] = audio.MixSettings(cue, localItemMusic ? nullptr : position);
         audio.device_.Hold(cue, racer, gain, pan);
     }
 
