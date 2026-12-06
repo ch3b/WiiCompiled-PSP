@@ -62,3 +62,18 @@ Inventory and Mega update EBOOT SHA-256
 `0f866008745225db307d2b8a97af23798dd464e51f0366b7b47ff99dc5508051`.
 Manifest SHA-256
 `dab4d0984447d9e11e3c8b0378f91c5caae4552958d371316b618f604d6c9f25`.
+
+## Blooper update
+
+`e2eda847` draws the original local-target Blooper attack and exit.
+No package assets changed. Both forward-view poses were captured under
+a controlled effect stimulus in a separate 333 MHz PPSSPP diagnostic.
+The exact 450-file release package passed normal menu-to-race startup,
+12-racer movement, and unchanged occupied Licence save verification.
+Rear-view rendering, natural acquisition in the visual replay, audio
+and physical PSP behavior remain unverified.
+
+Blooper update EBOOT SHA-256
+`8d6ed44947810ef7719694c650b15ada2a0e75f0f57f4e73865ca1f1a5769a9d`.
+Manifest SHA-256
+`baf57ecf905df0257ba0e02c9e7bf02ca8cc6b25b87adc928539385cadc9a1b0`.
