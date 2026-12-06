@@ -2230,7 +2230,12 @@ static bool RunPreview()
         rivalBounds.center[0] = rivalPosition.x;
         rivalBounds.center[1] = rivalPosition.y;
         rivalBounds.center[2] = rivalPosition.z;
-        rivalBounds.radius = 3.0f;
+        constexpr float baseRacerRadius = 3.0f;
+        const auto racerRadius = [&](unsigned slot) {
+            const auto scale = driving.ModelScale(slot);
+            return baseRacerRadius * std::max({1.f, scale.x, scale.y, scale.z});
+        };
+        if (rivalSlot) rivalBounds.radius = racerRadius(1);
         const bool rivalVisible = rivalSlot && frustum.Includes(rivalBounds);
         std::array<unsigned, RaceOrder::MaxRacers> orderedDriverFrames{};
         std::array<bool, RaceOrder::MaxRacers> orderedVisible{};
@@ -2244,7 +2249,7 @@ static bool RunPreview()
                 bounds.center[0] = pose.w.x;
                 bounds.center[1] = pose.w.y;
                 bounds.center[2] = pose.w.z;
-                bounds.radius = rivalBounds.radius;
+                bounds.radius = racerRadius(slot);
                 orderedVisible[slot] = frustum.Includes(bounds);
                 if (orderedVisible[slot]) orderedDriverFrames[slot] = driving.DriverFrame(slot);
             }
@@ -2382,6 +2387,9 @@ static bool RunPreview()
                         }
                         sceGumRotateX(driving.WheelSpin(part - 1, player));
                     }
+                    // Apply the Wii model scale in part-local axes after tire steering and spin.
+                    auto scale = driving.ModelScale(player);
+                    if (scale.x != 1.f || scale.y != 1.f || scale.z != 1.f) sceGumScale(&scale);
 #else
                     auto position = kart.position;
                     sceGumTranslate(&position);

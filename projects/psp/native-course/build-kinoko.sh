@@ -30,7 +30,7 @@ if ! git -C "$kinoko" apply --reverse --check -C0 "$ordered_patch" >/dev/null 2>
   git -C "$kinoko" apply --check "$ordered_patch"
   git -C "$kinoko" apply "$ordered_patch"
 fi
-for patch in kinoko-banana-action.patch kinoko-item-course-contact.patch     kinoko-race-item-movement.patch kinoko-mushroom-audio.patch kinoko-item-kart-hull.patch; do
+for patch in kinoko-banana-action.patch kinoko-item-course-contact.patch     kinoko-race-item-movement.patch kinoko-mushroom-audio.patch kinoko-item-kart-hull.patch kinoko-split-held.patch; do
   if git -C "$kinoko" apply --check "$source_dir/$patch" >/dev/null 2>&1; then
     git -C "$kinoko" apply "$source_dir/$patch"
   else

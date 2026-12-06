@@ -64,6 +64,7 @@ public:
     const DriveState& State() const { return state_; }
     KinokoView View(bool rear = false) const;
     ScePspFMatrix4 Model(unsigned player = 0) const;
+    ScePspFVector3 ModelScale(unsigned player) const;
 #if MKW_PSP_BULLET_BATCH
     ScePspFMatrix4 BulletModel(unsigned player) const;
 #endif

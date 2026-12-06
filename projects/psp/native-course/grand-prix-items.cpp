@@ -303,6 +303,8 @@ void GrandPrixItems::AdvanceMushroomTurbo(std::span<Kinoko::Kart::KartObject* co
 
 bool GrandPrixItems::Load()
 {
+    attachedAwards_.fill(Empty);
+    attachedAtInput_ = 0;
     const Field::ObjectFlowTable objects("ObjFlow.bin");
     const auto* itemBox = objects.set(objects.slot(Field::ObjectId::Itembox));
     if (!itemBox || Kinoko::parse<int16_t>(itemBox->mode) != static_cast<int>(Field::CollisionMode::Sphere))
@@ -609,15 +611,15 @@ void GrandPrixItems::Step(Kinoko::Kart::KartObject& kart, unsigned raceMs, unsig
         if (!racers[index]) continue;
         if (bananaActorsLoaded_) {
 #if MKW_PSP_TRIPLE_BANANA_BATCH
-            const bool active = bananas_.TripleCount(index) != 0;
             const bool pressed = !shockDrops_[index].Active() &&
                 Kinoko::Item::ItemDirector::Instance()->kartItem(index).itemPressAccepted();
             bananas_.StepOwner(*racers[index], index, raceMs, pressed, !shockDrops_[index].Active());
-            if (active && !bananas_.TripleCount(index)) slots_[index] = {};
 #else
             bananas_.StepOwner(*racers[index], index, raceMs, false, !shockDrops_[index].Active());
 #endif
         }
+        if (attachedAwards_[index] != Empty && !HeldActorCount(index))
+            attachedAwards_[index] = Empty;
         UpdateSlot(*racers[index], slots_[index], raceMs, index);
     }
 #if MKW_PSP_MUSHROOM_FX
@@ -700,7 +702,6 @@ void GrandPrixItems::UpdateShells(std::span<Kinoko::Kart::KartObject* const> rac
                 RaceLog("item-shell-release object=%u racer=%u target=%u race_ms=%u\n",
                         actor.objectId, index, actor.target, raceMs);
             });
-        if (slots_[index].shellTripleActive && !shellHolder_.Tethered(index)) slots_[index] = {};
     }
 #if MKW_PSP_SHELL_KART_HULL
     if (!shellHolder_.HasLaunchedContacts()) return;
@@ -1205,9 +1206,15 @@ void GrandPrixItems::LoseItemFromDamage(unsigned racer, unsigned attacker)
     if (slot.rolling) {
         slot = {};
         RaceLog("item-damage-roulette-clear racer=%u attacker=%u frame=%u\n", racer, attacker, frame_);
-        return;
     }
-    if (slot.held == Empty || slot.held == ThunderCloud) return;
+    if (slot.held != Empty && slot.held != ThunderCloud) {
+        const unsigned lost = slot.held;
+        if (HasNativeCharges(lost))
+            Kinoko::Item::ItemDirector::Instance()->kartItem(racer).inventory().clear();
+        slot = {};
+        RaceLog("item-damage-inventory-clear racer=%u attacker=%u id=%u frame=%u\n",
+                racer, attacker, lost, frame_);
+    }
 
     // PlayerObj::LoseItem checks each held entity against the source
     // kart. Keep remaining chain or orbit entries through a partial hit.
@@ -1222,8 +1229,8 @@ void GrandPrixItems::LoseItemFromDamage(unsigned racer, unsigned attacker)
             });
         if (detached) {
             RaceLog("item-damage-tether-detach racer=%u attacker=%u item=%u count=%u frame=%u\n",
-                    racer, attacker, slot.held, detached, frame_);
-            if (!holder.Tethered(racer)) slot = {};
+                    racer, attacker, unsigned(attachedAwards_[racer]), detached, frame_);
+            if (!holder.Tethered(racer)) attachedAwards_[racer] = Empty;
         }
 #endif
         return true;
@@ -1233,14 +1240,8 @@ void GrandPrixItems::LoseItemFromDamage(unsigned racer, unsigned attacker)
     if (loseTether(shellHolder_)) return;
 #endif
 #if MKW_PSP_THROWABLE_BATCH
-    if (loseTether(throwables_)) return;
+    loseTether(throwables_);
 #endif
-    const unsigned lost = slot.held;
-    if (HasNativeCharges(lost))
-        Kinoko::Item::ItemDirector::Instance()->kartItem(racer).inventory().clear();
-    slot = {};
-    RaceLog("item-damage-inventory-clear racer=%u attacker=%u id=%u frame=%u\n",
-            racer, attacker, lost, frame_);
 }
 #endif
 
@@ -1254,6 +1255,25 @@ unsigned GrandPrixItems::HeldActorCount(unsigned racer) const
     held += unsigned(throwables_.Tethered(racer));
 #endif
     return held;
+}
+
+void GrandPrixItems::StoreAttachment(unsigned racer, Slot& slot)
+{
+    attachedAwards_[racer] = static_cast<uint8_t>(slot.held);
+    slot = {};
+}
+
+void GrandPrixItems::PrepareItemInput()
+{
+    attachedAtInput_ = 0;
+    auto* director = Kinoko::Item::ItemDirector::Instance();
+    for (unsigned racer = 0; racer < racerCount_; ++racer) {
+        const bool attached = attachedAwards_[racer] != Empty && HeldActorCount(racer);
+        attachedAtInput_ |= unsigned(attached) << racer;
+        // Item::Player::Update 80797E44 resolves an attached actor before
+        // considering the pending inventory or a roulette press.
+        director->kartItem(racer).setInventoryUseBlocked(attached);
+    }
 }
 
 void GrandPrixItems::UpdateShockDrops(Kinoko::Kart::KartObject& kart, unsigned racer, unsigned raceMs)
@@ -1280,7 +1300,7 @@ void GrandPrixItems::UpdateShockDrops(Kinoko::Kart::KartObject& kart, unsigned r
 #endif
 #endif
     }
-    if (!HeldActorCount(racer)) slots_[racer] = {};
+    if (!HeldActorCount(racer)) attachedAwards_[racer] = Empty;
     RaceLog("item-shock-drop racer=%u remaining=%u frame=%u race_ms=%u\n",
             racer, count - 1, frame_, raceMs);
 }
@@ -1311,15 +1331,13 @@ GrandPrixItems::ShockResult GrandPrixItems::ApplyShock(unsigned racer, unsigned 
     }
     kart.move()->applyShrink(duration);
     lightningRecoveryPending_[racer] = kart.status().onBit(eStatus::Shocked);
-    if (HeldActorCount(racer)) {
-        // PlayerObj::LoseItem schedules held reason-12 drops at 807954BC.
-        shockDrops_[racer].Start();
-        return ShockResult::Shrunk;
-    }
+    // PlayerObj::LoseItem schedules held reason-12 drops at 807954BC.
+    if (HeldActorCount(racer)) shockDrops_[racer].Start();
 #if MKW_PSP_CLOUD_BATCH
     if (racer == cloudOwner_ && slots_[racer].held == ThunderCloud)
         return ShockResult::Shrunk;
 #endif
+    Kinoko::Item::ItemDirector::Instance()->kartItem(racer).inventory().clear();
     slots_[racer] = {};
     return ShockResult::Shrunk;
 }
@@ -1542,7 +1560,8 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
     auto& inventory = kartItem.inventory();
     const bool respawning = kart.status().onBit(Kinoko::Kart::eStatus::BeforeRespawn,
                                                 Kinoko::Kart::eStatus::InRespawn);
-    const bool accepted = kartItem.itemPressAccepted() && !respawning && !shockDrops_[index].Active();
+    const bool accepted = kartItem.itemPressAccepted() && !respawning &&
+            !(attachedAtInput_ & (1u << index)) && !shockDrops_[index].Active();
 #if MKW_PSP_BULLET_BATCH
     UpdateBullet(kart, index, raceMs);
     if (accepted && slot.held == BulletBill && UseBullet(kart, index, raceMs)) slot = {};
@@ -1561,7 +1580,7 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
         const unsigned object = AwardObjects[slot.held].object;
         if (throwables_.Attach(object, index, throwableSamples_[index])) {
             RaceLog("item-throwable-attach object=%u racer=%u race_ms=%u\n", object, index, raceMs);
-            slot = {};
+            StoreAttachment(index, slot);
             holdingThrowable = true;
         }
     }
@@ -1571,12 +1590,12 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
         auto& shell = shellSamples_[index];
         if (slot.held < 2 && shellHolder_.Attach(slot.held, index, shell.frame, shell.stickY)) {
             RaceLog("item-shell-attach object=%u racer=%u race_ms=%u\n", slot.held, index, raceMs);
-            slot = {};
+            StoreAttachment(index, slot);
         } else if (slot.held >= 16 && slot.held <= 17 &&
                    shellHolder_.AttachTriple(AwardObjects[slot.held].object, index, shell.orbit, shell.stickY)) {
-            slot.shellTripleActive = true;
             RaceLog("item-triple-shell-attach object=%u racer=%u race_ms=%u\n",
                     unsigned(AwardObjects[slot.held].object), index, raceMs);
+            StoreAttachment(index, slot);
         }
     }
 #endif
@@ -1585,12 +1604,12 @@ void GrandPrixItems::UpdateSlot(Kinoko::Kart::KartObject& kart, Slot& slot,
 #if MKW_PSP_SHELL_BATCH
         if (!shellHolder_.Tethered(index))
 #endif
-            bananas_.AttachTriple(kart, index, raceMs);
+            if (bananas_.AttachTriple(kart, index, raceMs)) StoreAttachment(index, slot);
     }
 #endif
     if (bananaActorsLoaded_ && accepted && !holdingThrowable && slot.held == BananaItem &&
         bananas_.Attach(kart, index, raceMs)) {
-        slot = {};
+        StoreAttachment(index, slot);
     }
 #if MKW_PSP_POWER_BATCH
     if (accepted && slot.held == 0x09) {
@@ -1783,12 +1802,6 @@ unsigned GrandPrixItems::RollAward(unsigned position, unsigned tableIndex) const
     const auto countSlot = [&](const Slot& slot, unsigned racer) {
 #if MKW_PSP_CLOUD_BATCH
         if (racer == cloudOwner_ && slot.held == ThunderCloud) return;
-#endif
-#if MKW_PSP_TRIPLE_BANANA_BATCH
-        if (bananas_.TripleCount(racer)) return;
-#endif
-#if MKW_PSP_SHELL_BATCH
-        if (slot.shellTripleActive) return;
 #endif
         const unsigned item = slot.rolling ? slot.award : slot.held;
         if (item >= AwardObjects.size()) return;

@@ -177,6 +177,7 @@ public:
 #endif
         return count;
     }
+    void PrepareItemInput();
     unsigned HudItem(unsigned mushrooms) const;
     float Spin() const;
     unsigned AnimationTick() const { return frame_; }
@@ -193,9 +194,7 @@ private:
         unsigned age = 0, preview = Empty, award = Empty, held = Empty;
         unsigned goldenTicks = 0, goldenReadyAt = 0;
         bool rolling = false, revealing = false;
-#if MKW_PSP_SHELL_BATCH
-        bool shellTripleActive = false;
-#endif
+
     };
     struct ItemTable {
         std::array<std::array<uint8_t, ItemCount>, PositionCount> weights{};
@@ -235,6 +234,7 @@ private:
     enum class ShockResult { Rejected, CancelledMega, Shrunk };
     ShockResult ApplyShock(unsigned racer, unsigned duration);
     unsigned HeldActorCount(unsigned racer) const;
+    void StoreAttachment(unsigned racer, Slot& slot);
     void UpdateShockDrops(Kinoko::Kart::KartObject& kart, unsigned racer, unsigned raceMs);
     void UseLightning(unsigned racer, unsigned raceMs);
 #if MKW_PSP_POWER_BATCH || MKW_PSP_BULLET_BATCH || MKW_PSP_BLUE_SHELL_BATCH || MKW_PSP_THROWABLE_BATCH
@@ -270,6 +270,8 @@ private:
     ItemBoxVisual::BoxIndex boxIndex_;
     std::array<ItemTable, 2> tables_{};
     std::array<Slot, PositionCount> slots_{};
+    std::array<uint8_t, PositionCount> attachedAwards_{};
+    unsigned attachedAtInput_ = 0;
     std::array<unsigned, PositionCount> places_{};
     PowSequence pow_;
 #if MKW_PSP_CLOUD_BATCH

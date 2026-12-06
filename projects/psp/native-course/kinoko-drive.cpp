@@ -966,6 +966,7 @@ void KinokoDrive::Step(const SceCtrlData& input)
     mushroomBoostItems = grandPrix_ && state_.stage == 2 ? &courseItems_ : nullptr;
     mushroomBoostBeforeItemStep = true;
 #endif
+    if (grandPrix_ && state_.stage == 2) courseItems_.PrepareItemInput();
     scene_->calc();
 #if MKW_PSP_ITEM_AUDIO
     mushroomBoostItems = nullptr;
@@ -1369,6 +1370,12 @@ ScePspFMatrix4 KinokoDrive::Model(unsigned player) const
             {pose[0, 1], pose[1, 1], pose[2, 1], 0},
             {pose[0, 2], pose[1, 2], pose[2, 2], 0},
             {pose[0, 3] * WiiToPsp, pose[1, 3] * WiiToPsp, pose[2, 3] * WiiToPsp, 1}};
+}
+
+ScePspFVector3 KinokoDrive::ModelScale(unsigned player) const
+{
+    const auto& scale = Kart::KartObjectManager::Instance()->object(player)->scale();
+    return {scale.x, scale.y, scale.z};
 }
 
 #if MKW_PSP_BULLET_BATCH
